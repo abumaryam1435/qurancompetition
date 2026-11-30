@@ -52,13 +52,19 @@ import {
   Monitor,
   Video,
   Crown,
+  History,
 } from 'lucide-react';
 import LiveShareControlPanel from './LiveShareControlPanel';
 import LiveExecutiveDashboard from './LiveExecutiveDashboard';
 import LiveBroadcastStudio from './LiveBroadcastStudio';
+import DeletedCompetitionsRestoreModal from './DeletedCompetitionsRestoreModal';
 import { ensureLiveShareConfig } from '../../utils/liveShareUrl';
 import DhahirahCommitteeRestoreCard from './DhahirahCommitteeRestoreCard';
 import { exportCommitteesDistributionPDF } from '../../utils/committeesPdfExport';
+import {
+  archiveDeletedCompetitionToCloud,
+  listDeletedCompetitionBackupsFromCloud,
+} from '../../utils/firebase';
 import * as XLSX from 'xlsx';
 import { surahNames } from '../../utils/quranData';
 import {
@@ -2043,6 +2049,8 @@ export default function CompetitionManager({
     token: string;
   } | null>(null);
   const [broadcastCompId, setBroadcastCompId] = useState<string | null>(null);
+  const [showRestoreArchiveModal, setShowRestoreArchiveModal] = useState<boolean>(false);
+  const [deletedArchiveCount, setDeletedArchiveCount] = useState<number>(0);
 
   const handleChangeSetupPdfColumns = (next: SetupPdfColumnConfig) => {
     setSetupPdfColumns(next);
@@ -2052,10 +2060,62 @@ export default function CompetitionManager({
   const setupPdfColCounts = countVisibleSetupPdfColumns(setupPdfColumns);
 
   React.useEffect(() => {
+    let isMounted = true;
+    listDeletedCompetitionBackupsFromCloud()
+      .then(list => {
+        if (isMounted) setDeletedArchiveCount(list.length);
+      })
+      .catch(() => {});
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  React.useEffect(() => {
     if (resetToListTrigger !== undefined && resetToListTrigger > 0) {
       setIsViewingDetails(false);
     }
   }, [resetToListTrigger]);
+
+  const handleDeleteCompetitionWithBackup = async (id: string) => {
+    const targetComp = competitions.find(c => c.id === id);
+    if (!targetComp) return;
+
+    const archiveResult = await archiveDeletedCompetitionToCloud(
+      targetComp,
+      'حذف مسابقة من لوحة المشرف'
+    );
+
+    if (!archiveResult.savedToCloud) {
+      throw new Error(
+        'تعذر حفظ النسخة الاحتياطية للمسابقة في فايربيس قبل الحذف. يرجى التحقق من الاتصال بالإنترنت ثم إعادة المحاولة لضمان عدم فقدان المسابقة.'
+      );
+    }
+
+    updateCompetitions(competitions.filter(c => c.id !== id));
+    if (activeCompetitionId === id) {
+      setActiveCompetitionId(null);
+      setIsViewingDetails(false);
+    }
+    setDeletedArchiveCount(prev => prev + 1);
+    showToast(
+      `تم حفظ نسخة احتياطية كاملة في فايربيس وحذف مسابقة «${targetComp.name}» بنجاح (يمكن استعادتها من سجل الاستعادة)`,
+      'success'
+    );
+  };
+
+  const handleRestoreCompetitionFromArchive = (restoredComp: Competition) => {
+    const hasSameId = competitions.some(c => String(c.id) === String(restoredComp.id));
+    const compToInsert: Competition = hasSameId
+      ? {
+          ...restoredComp,
+          id: String(Date.now()),
+          name: `${restoredComp.name} (مستعادة)`,
+        }
+      : { ...restoredComp };
+
+    updateCompetitions([compToInsert, ...competitions]);
+  };
 
   const activeCompetition = competitions.find(c => c.id === activeCompetitionId);
 
@@ -2304,6 +2364,15 @@ export default function CompetitionManager({
           showToast={showToast}
         />
       )}
+
+      <DeletedCompetitionsRestoreModal
+        isOpen={showRestoreArchiveModal}
+        onClose={() => setShowRestoreArchiveModal(false)}
+        existingCompetitions={competitions}
+        onRestoreCompetition={handleRestoreCompetitionFromArchive}
+        showToast={showToast}
+        onEntriesCountChange={setDeletedArchiveCount}
+      />
     </>
   );
 
@@ -2320,13 +2389,9 @@ export default function CompetitionManager({
           onToggleActive={id => handleToggleCompetitionActive(id)}
           onOpenLiveShare={id => setLiveShareModalCompId(id)}
           onStartBroadcast={id => handleStartLiveBroadcast(id)}
-          onDelete={id => {
-            updateCompetitions(competitions.filter(c => c.id !== id));
-            if (activeCompetitionId === id) {
-              setActiveCompetitionId(null);
-              setIsViewingDetails(false);
-            }
-          }}
+          onDelete={handleDeleteCompetitionWithBackup}
+          deletedArchiveCount={deletedArchiveCount}
+          onOpenRestoreArchive={() => setShowRestoreArchiveModal(true)}
         />
         {liveShareOverlays}
       </>
@@ -2628,6 +2693,8 @@ function CompetitionGeneralSettings({
   onOpenLiveShare,
   onStartBroadcast,
   onDelete,
+  deletedArchiveCount,
+  onOpenRestoreArchive,
 }: {
   competitions: Competition[];
   onCreate: (
@@ -2639,7 +2706,9 @@ function CompetitionGeneralSettings({
   onToggleActive: (id: string) => void;
   onOpenLiveShare: (id: string) => void;
   onStartBroadcast: (id: string) => void;
-  onDelete: (id: string) => void;
+  onDelete: (id: string) => Promise<void>;
+  deletedArchiveCount: number;
+  onOpenRestoreArchive: () => void;
 }) {
   const [showAddForm, setShowAddForm] = useState<boolean>(competitions.length === 0);
   const [newName, setNewName] = useState('');
@@ -2683,18 +2752,35 @@ function CompetitionGeneralSettings({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowAddForm(prev => !prev)}
-          className={`min-h-[48px] px-5 py-2.5 rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition active:scale-95 shadow-md cursor-pointer shrink-0 ${
-            showAddForm
-              ? 'bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200'
-              : 'bg-emerald-700 hover:bg-emerald-800 text-white'
-          }`}
-        >
-          <Plus size={19} className={showAddForm ? 'rotate-45 transition-transform' : 'transition-transform'} />
-          <span>{showAddForm ? 'إغلاق نموذج الإضافة' : 'إضافة مسابقة جديدة'}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0 w-full sm:w-auto">
+          <button
+            type="button"
+            onClick={onOpenRestoreArchive}
+            className="flex-1 sm:flex-initial min-h-[48px] px-3.5 sm:px-4 py-2.5 rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition active:scale-95 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/50 dark:hover:bg-amber-900/60 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-800 cursor-pointer"
+            title="عرض سجل المسابقات المحذوفة واستعادتها من فايربيس"
+          >
+            <History size={17} className="shrink-0" />
+            <span>سجل الاستعادة</span>
+            {deletedArchiveCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-md bg-amber-600 text-white text-[10px] font-black leading-none">
+                {deletedArchiveCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowAddForm(prev => !prev)}
+            className={`flex-1 sm:flex-initial min-h-[48px] px-4 sm:px-5 py-2.5 rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition active:scale-95 shadow-md cursor-pointer shrink-0 ${
+              showAddForm
+                ? 'bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200'
+                : 'bg-emerald-700 hover:bg-emerald-800 text-white'
+            }`}
+          >
+            <Plus size={19} className={showAddForm ? 'rotate-45 transition-transform' : 'transition-transform'} />
+            <span>{showAddForm ? 'إغلاق نموذج الإضافة' : 'إضافة مسابقة جديدة'}</span>
+          </button>
+        </div>
       </div>
 
       {/* نموذج إضافة مسابقة جديدة يظهر أعلى القائمة عند النقر على زر "إضافة مسابقة جديدة" */}
@@ -3047,18 +3133,20 @@ function CompetitionGeneralSettings({
         </div>
       )}
 
-      {/* نافذة التأكيد المميزة لحذف المسابقة */}
+      {/* نافذة التأكيد المحمية لحذف المسابقة مع الحفظ التلقائي في فايربيس */}
       <ConfirmDeleteModal
         isOpen={!!deleteTargetComp}
-        title="تأكيد حذف المسابقة نهائياً"
-        message="هل أنت متأكد من حذف هذه المسابقة؟ سيتم حذف جميع المستويات وبنود الخصومات والمقيمين والمشاركين وكافة التقييمات المرتبطة بها."
+        title="تأكيد حذف المسابقة مع حفظ نسخة في فايربيس"
+        message="لحماية المسابقة من الحذف بالخطأ، يرجى تأكيد رغبتك في حذف هذه المسابقة وجميع بياناتها الحالية (المستويات، اللجان، المقيمين، المشاركين، التقييمات)."
         itemTitle={deleteTargetComp?.name}
-        confirmLabel="نعم، حذف المسابقة"
-        cancelLabel="إلغاء التراجع"
-        onConfirm={() => {
+        requireConfirmWord="حذف"
+        backupNote="سيتم تلقائياً حفظ نسخة احتياطية كاملة من هذه المسابقة في سجل الاستعادة بفايربيس قبل حذفها، ويمكنك استعادتها بالكامل في أي وقت."
+        confirmLabel="حفظ نسخة وحذف المسابقة"
+        busyLabel="جاري الحفظ في فايربيس..."
+        cancelLabel="إلغاء وتراجع"
+        onConfirm={async () => {
           if (deleteTargetComp) {
-            onDelete(deleteTargetComp.id);
-            setDeleteTargetComp(null);
+            await onDelete(deleteTargetComp.id);
           }
         }}
         onClose={() => setDeleteTargetComp(null)}

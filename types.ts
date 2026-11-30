@@ -174,3 +174,20 @@ export interface FullBackupData {
   isDistributable?: boolean;
   isPublishedConnected?: boolean;
 }
+
+export interface DeletedCompetitionBackupMeta {
+  backupId: string;
+  competitionId: string;
+  competitionName: string;
+  seasonText?: string;
+  deletedAt: number;
+  deletedAtIso: string;
+  reason?: string;
+  levelsCount: number;
+  committeesCount: number;
+  evaluatorsCount: number;
+  participantsCount: number;
+  evaluationsCount: number;
+  source?: 'cloud' | 'local';
+}
+

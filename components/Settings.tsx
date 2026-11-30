@@ -3,7 +3,10 @@ import { AppContext } from '../App';
 import { DEFAULT_APP_NAME } from '../constants';
 import { Logo } from './Logo';
 import { MobileInstallModal } from './MobileInstallModal';
+import ConfirmDeleteModal from './ConfirmDeleteModal';
+import DeletedCompetitionsRestoreModal from './competition/DeletedCompetitionsRestoreModal';
 import { usePWAInstall } from '../utils/usePWAInstall';
+import type { Competition } from '../types';
 import {
   Cloud,
   CheckCircle2,
@@ -17,6 +20,7 @@ import {
   Upload,
   Download,
   Trash2,
+  History,
 } from 'lucide-react';
 
 export const Settings: React.FC = () => {
@@ -46,6 +50,7 @@ export const Settings: React.FC = () => {
   const [statusMsg, setStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [showInstallModal, setShowInstallModal] = useState(false);
+  const [showRestoreArchiveModal, setShowRestoreArchiveModal] = useState(false);
 
   const logoInputRef = useRef<HTMLInputElement>(null);
   const backupInputRef = useRef<HTMLInputElement>(null);
@@ -54,6 +59,20 @@ export const Settings: React.FC = () => {
   const showFeedback = (type: 'success' | 'error', text: string) => {
     setStatusMsg({ type, text });
     setTimeout(() => setStatusMsg(null), 4500);
+  };
+
+  const handleRestoreCompetitionFromArchive = (restoredComp: Competition) => {
+    const hasSameId = competitions.some(c => String(c.id) === String(restoredComp.id));
+    const compToInsert: Competition = hasSameId
+      ? {
+          ...restoredComp,
+          id: String(Date.now()),
+          name: `${restoredComp.name} (مستعادة)`,
+        }
+      : { ...restoredComp };
+
+    updateCompetitions([compToInsert, ...competitions]);
+    showFeedback('success', `تمت استعادة مسابقة «${compToInsert.name}» بنجاح بجميع بياناتها`);
   };
 
   const handleSaveAppName = (e: React.FormEvent) => {
@@ -389,44 +408,52 @@ export const Settings: React.FC = () => {
             </button>
           </div>
 
-          {!showResetConfirm ? (
-            <button
-              type="button"
-              onClick={() => setShowResetConfirm(true)}
-              className="w-full sm:w-auto min-h-[46px] px-4 py-2.5 rounded-xl bg-red-50 dark:bg-red-950/50 hover:bg-red-100 text-red-700 dark:text-red-300 font-bold text-xs sm:text-sm transition active:scale-95 sm:mr-auto flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <Trash2 size={16} />
-              <span>مسح جميع بيانات المسابقات</span>
-            </button>
-          ) : (
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto sm:mr-auto bg-red-50 dark:bg-red-950/60 p-2.5 rounded-xl border border-red-200 dark:border-red-800">
-              <span className="text-xs font-bold text-red-800 dark:text-red-200 px-2 text-center sm:text-right">
-                هل أنت متأكد من مسح كافة البيانات؟
-              </span>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    deleteAllData();
-                    setShowResetConfirm(false);
-                    showFeedback('success', 'تم مسح جميع البيانات وإعادة الضبط');
-                  }}
-                  className="min-h-[40px] px-3 py-2 rounded-lg bg-red-600 text-white font-bold text-xs active:scale-95 cursor-pointer"
-                >
-                  نعم، مسح الكل
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowResetConfirm(false)}
-                  className="min-h-[40px] px-3 py-2 rounded-lg bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold text-xs active:scale-95 cursor-pointer"
-                >
-                  إلغاء
-                </button>
-              </div>
-            </div>
-          )}
+          <button
+            type="button"
+            onClick={() => setShowRestoreArchiveModal(true)}
+            className="w-full sm:w-auto min-h-[46px] px-4 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-900/60 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-800 font-bold text-xs sm:text-sm transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <History size={16} />
+            <span>سجل استعادة المسابقات (فايربيس)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowResetConfirm(true)}
+            className="w-full sm:w-auto min-h-[46px] px-4 py-2.5 rounded-xl bg-red-50 dark:bg-red-950/50 hover:bg-red-100 text-red-700 dark:text-red-300 font-bold text-xs sm:text-sm transition active:scale-95 sm:mr-auto flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <Trash2 size={16} />
+            <span>مسح جميع بيانات المسابقات</span>
+          </button>
         </div>
       </div>
+
+      <ConfirmDeleteModal
+        isOpen={showResetConfirm}
+        title="تأكيد مسح جميع بيانات المسابقات"
+        message="هل أنت متأكد من مسح كافة المسابقات الحالية وإعادة ضبط التطبيق؟ لحمايتك من فقدان البيانات، يجب كتابة كلمة التأكيد أدناه."
+        itemTitle={`سيتم مسح (${competitions.length}) مسابقة من القائمة الحالية`}
+        requireConfirmWord="حذف"
+        backupNote="قبل المسح، سيقوم النظام تلقائياً بحفظ نسخة احتياطية كاملة لكل مسابقة موجودة في سجل الاستعادة بفايربيس لتتمكن من استعادتها لاحقاً."
+        confirmLabel="حفظ النسخ ومسح الكل"
+        busyLabel="جاري حفظ النسخ في فايربيس..."
+        cancelLabel="إلغاء وتراجع"
+        onConfirm={async () => {
+          await deleteAllData();
+          showFeedback(
+            'success',
+            'تم حفظ نسخة احتياطية للمسابقات في فايربيس ومسح جميع البيانات وإعادة الضبط'
+          );
+        }}
+        onClose={() => setShowResetConfirm(false)}
+      />
+
+      <DeletedCompetitionsRestoreModal
+        isOpen={showRestoreArchiveModal}
+        onClose={() => setShowRestoreArchiveModal(false)}
+        existingCompetitions={competitions}
+        onRestoreCompetition={handleRestoreCompetitionFromArchive}
+      />
 
       {showInstallModal && <MobileInstallModal onClose={() => setShowInstallModal(false)} />}
     </div>

@@ -6,11 +6,13 @@ import {
   doc,
   setDoc,
   getDoc,
+  deleteDoc,
   onSnapshot,
   getDocFromServer,
   Unsubscribe,
 } from 'firebase/firestore';
 import { getAuth, Auth } from 'firebase/auth';
+import type { Competition, DeletedCompetitionBackupMeta } from '../types';
 
 export enum OperationType {
   CREATE = 'create',
@@ -518,6 +520,17 @@ class FirestoreRealtimeDbAdapter {
         deletedAt: now,
         deletedAtIso: new Date(now).toISOString(),
       });
+
+      // حفظ سجل استعادة تلقائي في فايربيس لكل مسابقة أُزيلت ولم تُؤرشف خلال الثواني الأخيرة
+      for (const removedComp of removedCompetitions) {
+        if (!removedComp || !removedComp.id) continue;
+        const lastArchivedAt = recentlyArchivedCompetitionIds.get(String(removedComp.id)) || 0;
+        if (now - lastArchivedAt < 15000) continue;
+        await archiveDeletedCompetitionToCloud(
+          removedComp as Competition,
+          'نسخة أمان تلقائية عند إزالة المسابقة'
+        );
+      }
     } catch (err) {
       console.warn('Safety backup snapshot skipped:', err);
     }
@@ -1239,3 +1252,330 @@ export const smartParseFirebaseConfig = (_input: string): any => {
 export const createSupervisorAutoCloudConfig = (_supervisorIdentifier?: string) => {
   return HARDCODED_FIREBASE_CONFIG;
 };
+
+/* ============================================================================
+ * سجل النسخ الاحتياطية للمسابقات المحذوفة في Firebase Firestore
+ * يُحفظ كل سجل مسابقة محذوفة في مستند مستقل (appData/deleted_comp_<id>)
+ * مع فهرس خفيف (appData/deleted_competitions_index) لضمان الاستعادة الفورية
+ * ============================================================================ */
+
+const DELETED_COMPETITIONS_INDEX_DOC = 'deleted_competitions_index';
+const DELETED_COMPETITION_DOC_PREFIX = 'deleted_comp_';
+const DELETED_COMPETITIONS_LOCAL_ARCHIVE_KEY = 'quran_deleted_competitions_archive_v1';
+const MAX_DELETED_ARCHIVE_ENTRIES = 100;
+const recentlyArchivedCompetitionIds = new Map<string, number>();
+
+interface LocalDeletedArchiveStore {
+  entries: DeletedCompetitionBackupMeta[];
+  payloads: Record<string, Competition>;
+}
+
+const readLocalDeletedArchive = (): LocalDeletedArchiveStore => {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return { entries: [], payloads: {} };
+    }
+    const raw = window.localStorage.getItem(DELETED_COMPETITIONS_LOCAL_ARCHIVE_KEY);
+    if (!raw) return { entries: [], payloads: {} };
+    const parsed = JSON.parse(raw);
+    return {
+      entries: Array.isArray(parsed?.entries) ? parsed.entries : [],
+      payloads: parsed?.payloads && typeof parsed.payloads === 'object' ? parsed.payloads : {},
+    };
+  } catch {
+    return { entries: [], payloads: {} };
+  }
+};
+
+const writeLocalDeletedArchive = (store: LocalDeletedArchiveStore): boolean => {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return false;
+    window.localStorage.setItem(DELETED_COMPETITIONS_LOCAL_ARCHIVE_KEY, JSON.stringify(store));
+    return true;
+  } catch {
+    // إذا امتلأت الذاكرة المحلية نحتفظ بأحدث 5 نسخ محلية فقط
+    try {
+      const trimmedEntries = store.entries.slice(0, 5);
+      const trimmedPayloads: Record<string, Competition> = {};
+      trimmedEntries.forEach(entry => {
+        if (store.payloads[entry.backupId]) {
+          trimmedPayloads[entry.backupId] = store.payloads[entry.backupId];
+        }
+      });
+      window.localStorage.setItem(
+        DELETED_COMPETITIONS_LOCAL_ARCHIVE_KEY,
+        JSON.stringify({ entries: trimmedEntries, payloads: trimmedPayloads })
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+};
+
+const buildDeletedCompetitionMeta = (
+  comp: Competition,
+  backupId: string,
+  now: number,
+  reason: string,
+  source: 'cloud' | 'local'
+): DeletedCompetitionBackupMeta => {
+  const levels = Array.isArray(comp.levels) ? comp.levels : [];
+  const committeesCount = levels.reduce(
+    (sum, lvl) => sum + (Array.isArray(lvl?.committees) ? lvl.committees.length : 0),
+    0
+  );
+  return {
+    backupId,
+    competitionId: String(comp.id || ''),
+    competitionName: String(comp.name || 'مسابقة بدون اسم'),
+    seasonText: comp.seasonText ? String(comp.seasonText) : undefined,
+    deletedAt: now,
+    deletedAtIso: new Date(now).toISOString(),
+    reason,
+    levelsCount: levels.length,
+    committeesCount,
+    evaluatorsCount: Array.isArray(comp.evaluators) ? comp.evaluators.length : 0,
+    participantsCount: Array.isArray(comp.participants) ? comp.participants.length : 0,
+    evaluationsCount: Array.isArray(comp.evaluations) ? comp.evaluations.length : 0,
+    source,
+  };
+};
+
+const setDocWithTransientRetry = async (
+  docRef: ReturnType<typeof doc>,
+  payload: Record<string, any>
+): Promise<void> => {
+  try {
+    await setDoc(docRef, payload);
+  } catch (err: any) {
+    const msg = String(err?.message || err || '');
+    if (
+      msg.includes('missing stream token') ||
+      msg.includes('Unexpected state') ||
+      msg.includes('INTERNAL ASSERTION FAILED')
+    ) {
+      await new Promise(resolve => setTimeout(resolve, 600));
+      await setDoc(docRef, payload);
+      return;
+    }
+    throw err;
+  }
+};
+
+export const archiveDeletedCompetitionToCloud = async (
+  comp: Competition,
+  reason: string = 'حذف مسابقة'
+): Promise<{
+  ok: boolean;
+  savedToCloud: boolean;
+  savedLocally: boolean;
+  meta: DeletedCompetitionBackupMeta;
+  error?: string;
+}> => {
+  const now = Date.now();
+  const safeCompId = String(comp?.id || 'comp').replace(/[^a-zA-Z0-9_-]/g, '');
+  const backupId = `${now}_${safeCompId}_${Math.random().toString(36).slice(2, 7)}`;
+  const sanitizedComp = sanitizeForFirebase(comp) as Competition;
+  const baseMeta = buildDeletedCompetitionMeta(sanitizedComp, backupId, now, reason, 'cloud');
+
+  // تسجيل منع التكرار المؤقت قبل أي كتابة سحابية لاحقة
+  recentlyArchivedCompetitionIds.set(String(comp?.id || ''), now);
+
+  // 1) حفظ نسخة احتياطية محلية فورية كطبقة أمان إضافية
+  const localStore = readLocalDeletedArchive();
+  const localMeta: DeletedCompetitionBackupMeta = { ...baseMeta, source: 'local' };
+  const nextLocalEntries = [
+    localMeta,
+    ...localStore.entries.filter(e => e.backupId !== backupId),
+  ].slice(0, 20);
+  const nextLocalPayloads: Record<string, Competition> = {
+    ...localStore.payloads,
+    [backupId]: sanitizedComp,
+  };
+  const savedLocally = writeLocalDeletedArchive({
+    entries: nextLocalEntries,
+    payloads: nextLocalPayloads,
+  });
+
+  // 2) رفع النسخة الاحتياطية الكاملة إلى Firebase Firestore في مستند مستقل + تحديث الفهرس
+  try {
+    const payloadDocRef = doc(rawFirestore, 'appData', `${DELETED_COMPETITION_DOC_PREFIX}${backupId}`);
+    await setDocWithTransientRetry(payloadDocRef, {
+      backupId,
+      meta: sanitizeForFirebase(baseMeta),
+      competition: sanitizedComp,
+      deletedAt: now,
+      deletedAtIso: baseMeta.deletedAtIso,
+    });
+
+    const indexDocRef = doc(rawFirestore, 'appData', DELETED_COMPETITIONS_INDEX_DOC);
+    let existingEntries: DeletedCompetitionBackupMeta[] = [];
+    try {
+      const serverSnap = await getDocFromServer(indexDocRef);
+      if (serverSnap.exists()) {
+        existingEntries = normalizeToArray(serverSnap.data()?.entries);
+      }
+    } catch {
+      try {
+        const cachedSnap = await getDoc(indexDocRef);
+        if (cachedSnap.exists()) {
+          existingEntries = normalizeToArray(cachedSnap.data()?.entries);
+        }
+      } catch {
+        existingEntries = [];
+      }
+    }
+
+    const mergedEntries = [
+      baseMeta,
+      ...existingEntries.filter(e => e && e.backupId && e.backupId !== backupId),
+    ]
+      .sort((a, b) => Number(b.deletedAt || 0) - Number(a.deletedAt || 0))
+      .slice(0, MAX_DELETED_ARCHIVE_ENTRIES);
+
+    await setDocWithTransientRetry(indexDocRef, {
+      entries: sanitizeForFirebase(mergedEntries),
+      updatedAt: now,
+      updatedAtIso: baseMeta.deletedAtIso,
+    });
+
+    // تحديث العلامة المحلية لتشير أنها محفوظة سحابياً
+    const updatedLocal = readLocalDeletedArchive();
+    writeLocalDeletedArchive({
+      entries: updatedLocal.entries.map(e =>
+        e.backupId === backupId ? { ...e, source: 'cloud' } : e
+      ),
+      payloads: updatedLocal.payloads,
+    });
+
+    return {
+      ok: true,
+      savedToCloud: true,
+      savedLocally,
+      meta: baseMeta,
+    };
+  } catch (err: any) {
+    console.error('Failed to archive deleted competition to Firebase:', err);
+    return {
+      ok: false,
+      savedToCloud: false,
+      savedLocally,
+      meta: localMeta,
+      error: err?.message ? String(err.message) : 'تعذر الاتصال بقاعدة بيانات فايربيس',
+    };
+  }
+};
+
+export const listDeletedCompetitionBackupsFromCloud = async (): Promise<
+  DeletedCompetitionBackupMeta[]
+> => {
+  const byId = new Map<string, DeletedCompetitionBackupMeta>();
+
+  // قراءة النسخ المحلية أولاً كقاعدة احتياطية
+  const localStore = readLocalDeletedArchive();
+  localStore.entries.forEach(entry => {
+    if (entry?.backupId) {
+      byId.set(entry.backupId, { ...entry, source: entry.source || 'local' });
+    }
+  });
+
+  // قراءة سجل فايربيس السحابي وتفضيله على المحلي
+  try {
+    const indexDocRef = doc(rawFirestore, 'appData', DELETED_COMPETITIONS_INDEX_DOC);
+    let snap;
+    try {
+      snap = await getDocFromServer(indexDocRef);
+    } catch {
+      snap = await getDoc(indexDocRef);
+    }
+    if (snap.exists()) {
+      const cloudEntries = normalizeToArray(snap.data()?.entries) as DeletedCompetitionBackupMeta[];
+      cloudEntries.forEach(entry => {
+        if (entry?.backupId) {
+          byId.set(entry.backupId, { ...entry, source: 'cloud' });
+        }
+      });
+    }
+  } catch (err) {
+    console.warn('Could not read deleted competitions index from Firebase:', err);
+  }
+
+  return Array.from(byId.values()).sort(
+    (a, b) => Number(b.deletedAt || 0) - Number(a.deletedAt || 0)
+  );
+};
+
+export const loadDeletedCompetitionBackupFromCloud = async (
+  backupId: string
+): Promise<Competition | null> => {
+  if (!backupId) return null;
+
+  try {
+    const payloadDocRef = doc(rawFirestore, 'appData', `${DELETED_COMPETITION_DOC_PREFIX}${backupId}`);
+    let snap;
+    try {
+      snap = await getDocFromServer(payloadDocRef);
+    } catch {
+      snap = await getDoc(payloadDocRef);
+    }
+    if (snap.exists()) {
+      const data = snap.data();
+      if (data?.competition && typeof data.competition === 'object') {
+        return data.competition as Competition;
+      }
+    }
+  } catch (err) {
+    console.warn('Could not load deleted competition payload from Firebase:', err);
+  }
+
+  // Fallback إلى النسخة المحلية إن وجدت
+  const localStore = readLocalDeletedArchive();
+  return localStore.payloads[backupId] || null;
+};
+
+export const purgeDeletedCompetitionBackupFromCloud = async (
+  backupId: string
+): Promise<boolean> => {
+  if (!backupId) return false;
+
+  // حذف من الأرشيف المحلي أولاً
+  const localStore = readLocalDeletedArchive();
+  const nextPayloads = { ...localStore.payloads };
+  delete nextPayloads[backupId];
+  writeLocalDeletedArchive({
+    entries: localStore.entries.filter(e => e.backupId !== backupId),
+    payloads: nextPayloads,
+  });
+
+  try {
+    const payloadDocRef = doc(rawFirestore, 'appData', `${DELETED_COMPETITION_DOC_PREFIX}${backupId}`);
+    await deleteDoc(payloadDocRef).catch(() => {});
+
+    const indexDocRef = doc(rawFirestore, 'appData', DELETED_COMPETITIONS_INDEX_DOC);
+    let existingEntries: DeletedCompetitionBackupMeta[] = [];
+    try {
+      const snap = await getDocFromServer(indexDocRef);
+      if (snap.exists()) {
+        existingEntries = normalizeToArray(snap.data()?.entries);
+      }
+    } catch {
+      const snap = await getDoc(indexDocRef).catch(() => null);
+      if (snap && snap.exists()) {
+        existingEntries = normalizeToArray(snap.data()?.entries);
+      }
+    }
+
+    const remaining = existingEntries.filter(e => e?.backupId !== backupId);
+    await setDocWithTransientRetry(indexDocRef, {
+      entries: sanitizeForFirebase(remaining),
+      updatedAt: Date.now(),
+      updatedAtIso: new Date().toISOString(),
+    });
+    return true;
+  } catch (err) {
+    console.error('Failed to purge deleted competition backup from Firebase:', err);
+    return false;
+  }
+};
+

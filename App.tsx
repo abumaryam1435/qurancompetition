@@ -30,6 +30,7 @@ import {
   disconnectFirebase,
   smartParseFirebaseConfig,
   persistCompetitionsDirectlyToCloud,
+  archiveDeletedCompetitionToCloud,
 } from './utils/firebase';
 import { initSwipeNavigation } from './utils/navigationHistory';
 import {
@@ -214,7 +215,7 @@ export interface AppContextType {
   isSyncing: boolean;
   theme: 'light' | 'dark';
   toggleTheme: () => void;
-  deleteAllData: () => void;
+  deleteAllData: () => Promise<void>;
   customLogo: string | null;
   setCustomLogo: (logo: string | null) => void;
   importFullBackup: (backupData: FullBackupData) => void;
@@ -1137,6 +1138,17 @@ const App: React.FC = () => {
   }, [showToast]);
 
   const deleteAllData = useCallback(async () => {
+    const existingComps = data.competitions || [];
+    for (const comp of existingComps) {
+      const res = await archiveDeletedCompetitionToCloud(comp, 'مسح جميع بيانات المسابقات');
+      if (!res.savedToCloud) {
+        const errText =
+          'تعذر حفظ النسخة الاحتياطية للمسابقات في فايربيس قبل المسح. يرجى التحقق من الاتصال بالإنترنت وإعادة المحاولة.';
+        showToast(errText, 'error');
+        throw new Error(errText);
+      }
+    }
+
     const supervisor = (data.users || []).find(u => u.role === UserRole.SUPERVISOR) || INITIAL_USERS[0];
     setData({
       users: [supervisor],
@@ -1149,8 +1161,13 @@ const App: React.FC = () => {
       supervisorPassword: '123',
       customLogo: null,
     });
-    showToast('تم مسح جميع بيانات المسابقات وإعادة ضبط المصنع بنجاح', 'success');
-  }, [data.users, writeData, showToast]);
+    showToast(
+      existingComps.length > 0
+        ? `تم حفظ نسخة احتياطية لـ (${existingComps.length}) مسابقة في سجل الاستعادة بفايربيس ومسح البيانات بنجاح`
+        : 'تم مسح جميع بيانات المسابقات وإعادة ضبط المصنع بنجاح',
+      'success'
+    );
+  }, [data.users, data.competitions, writeData, showToast]);
 
   const updateCompetitions = useCallback(
     (newCompetitions: Competition[]) => {
