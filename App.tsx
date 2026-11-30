@@ -29,9 +29,13 @@ import {
   sanitizeForFirebase,
   disconnectFirebase,
   smartParseFirebaseConfig,
+  persistCompetitionsDirectlyToCloud,
 } from './utils/firebase';
 import { initSwipeNavigation } from './utils/navigationHistory';
-import { ensureOfficialDhahirahCommitteesApplied } from './utils/dhahirahCommitteeDistribution';
+import {
+  ensureOfficialDhahirahCommitteesApplied,
+  needsOfficialDhahirahCloudRepair,
+} from './utils/dhahirahCommitteeDistribution';
 import LiveExecutiveDashboard from './components/competition/LiveExecutiveDashboard';
 import LiveCameraOperatorPage from './components/competition/LiveCameraOperatorPage';
 import {
@@ -88,6 +92,13 @@ const normalizeCompetition = (c: any): Competition =>
     name: c?.name || 'مسابقة قرآنية',
     seasonText: c?.seasonText || 'الموسم الثالث عشر - لعام 1447 هـ / 2026 م',
     isActive: Boolean(c?.isActive),
+    evaluatorPasswordMode:
+      c?.evaluatorPasswordMode === 'individual' ? 'individual' : 'shared',
+    sharedEvaluatorPassword:
+      c?.sharedEvaluatorPassword !== undefined &&
+      String(c.sharedEvaluatorPassword).trim() !== ''
+        ? String(c.sharedEvaluatorPassword).trim()
+        : '1234',
     passageMode:
       c?.passageMode === 'international' || c?.passageMode === 'manual' || c?.passageMode === 'random'
         ? c.passageMode
@@ -548,6 +559,7 @@ const App: React.FC = () => {
   });
 
   const isProcessingQueue = useRef(false);
+  const autoRepairedDhahirahIdsRef = useRef<Set<string>>(new Set());
 
   const writeData = useCallback(
     async (path: string, value: any) => {
@@ -606,8 +618,25 @@ const App: React.FC = () => {
           if (value === null) await db.ref(path).remove();
           else await db.ref(path).set(sanitizeForFirebase(value));
           setFirebaseConnectionStatus('connected');
-        } catch (err) {
-          setSyncQueue(prev => [...prev.filter(t => t.path !== path), { path, value, timestamp: Date.now() }]);
+        } catch (err: any) {
+          const msg = String(err?.message || err || '');
+          if (msg.includes('exceeds the maximum allowed size') || msg.includes('1048576')) {
+            const id = Date.now() + Math.random();
+            setToasts(prev => [
+              ...prev,
+              {
+                id,
+                type: 'error',
+                message:
+                  'تعذر الحفظ السحابي لتجاوز حجم بيانات المسابقات 1 ميجابايت. احذف المسابقات التجريبية الزائدة بعد حفظ نسخة احتياطية.',
+              },
+            ]);
+            setTimeout(() => {
+              setToasts(prev => prev.filter(t => t.id !== id));
+            }, 6000);
+          } else {
+            setSyncQueue(prev => [...prev.filter(t => t.path !== path), { path, value, timestamp: Date.now() }]);
+          }
         }
       } else if (firebaseConfigState && (firebaseConfigState.apiKey || firebaseConfigState.databaseURL)) {
         setSyncQueue(prev => [...prev.filter(t => t.path !== path), { path, value, timestamp: Date.now() }]);
@@ -712,6 +741,14 @@ const App: React.FC = () => {
         const remainingTasks: SyncTask[] = [];
         for (const task of currentQueue) {
           try {
+            if (
+              (task.path === 'data/competitions' || task.path === 'data') &&
+              typeof db.getLastCompUpdatedAt === 'function' &&
+              db.getLastCompUpdatedAt() > Number(task.timestamp || 0)
+            ) {
+              // تخطي أي مهمة قديمة مخزنة محلياً حتى لا تمسح مسابقات أحدث موجودة في السحابة
+              continue;
+            }
             if (task.value === null) {
               await db.ref(task.path).remove();
             } else {
@@ -848,7 +885,17 @@ const App: React.FC = () => {
           return { ...prev, users: INITIAL_USERS };
         }
         if (key === 'competitions') {
+          const repairCandidates = incomingList.filter(
+            rawComp =>
+              rawComp &&
+              !autoRepairedDhahirahIdsRef.current.has(String(rawComp.id)) &&
+              needsOfficialDhahirahCloudRepair(rawComp)
+          );
           const normalizedComps = incomingList.map(normalizeCompetition);
+          if (repairCandidates.length > 0) {
+            repairCandidates.forEach(c => autoRepairedDhahirahIdsRef.current.add(String(c.id)));
+            persistCompetitionsDirectlyToCloud(normalizedComps).catch(() => {});
+          }
           setActiveCompetitionIdState(prevId => {
             if (prevId && normalizedComps.some(c => c.id === prevId)) return prevId;
             const active = normalizedComps.find(c => c.isActive);

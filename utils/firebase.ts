@@ -497,6 +497,32 @@ class FirestoreRealtimeDbAdapter {
     this.notify('.info/connected', false);
   }
 
+  public getLastCompUpdatedAt(): number {
+    return this.lastCompUpdatedAt;
+  }
+
+  private async saveSafetyBackupIfCompetitionsRemoved(prevList: any[], nextList: any[]) {
+    try {
+      if (!Array.isArray(prevList) || prevList.length === 0) return;
+      const nextIds = new Set(nextList.map((c: any) => String(c?.id)));
+      const removedCompetitions = prevList.filter((c: any) => !nextIds.has(String(c?.id)));
+      if (removedCompetitions.length === 0) return;
+      const now = Date.now();
+      await this.safeWriteDoc('appData', 'competitions_last_backup', {
+        list: sanitizeForFirebase(prevList),
+        removedCompetitions: removedCompetitions.map((c: any) => ({
+          id: c?.id ?? null,
+          name: String(c?.name || ''),
+          participantsCount: Array.isArray(c?.participants) ? c.participants.length : 0,
+        })),
+        deletedAt: now,
+        deletedAtIso: new Date(now).toISOString(),
+      });
+    } catch (err) {
+      console.warn('Safety backup snapshot skipped:', err);
+    }
+  }
+
   private async safeWriteDoc(
     collectionName: string,
     docId: string,
@@ -699,6 +725,10 @@ class FirestoreRealtimeDbAdapter {
       },
 
       set: async (value: any) => {
+        const prevCompetitionsSnapshot =
+          cleanPath === 'data/competitions' || cleanPath.startsWith('data/competitions/')
+            ? normalizeToArray(this.memoryCache['data/competitions'])
+            : [];
         const sanitized = sanitizeForFirebase(value);
         this.memoryCache[cleanPath] = sanitized;
         this.notify(cleanPath, sanitized);
@@ -706,6 +736,9 @@ class FirestoreRealtimeDbAdapter {
         try {
           if (cleanPath === 'data/competitions') {
             const listToSave = normalizeToArray(sanitized);
+            if (prevCompetitionsSnapshot.length > listToSave.length) {
+              await this.saveSafetyBackupIfCompetitionsRemoved(prevCompetitionsSnapshot, listToSave);
+            }
             const now = Date.now();
             this.lastCompUpdatedAt = now;
             this.memoryCache['data/competitions'] = listToSave;
@@ -724,10 +757,16 @@ class FirestoreRealtimeDbAdapter {
             });
           } else if (cleanPath.startsWith('data/competitions/')) {
             const subId = cleanPath.replace('data/competitions/', '');
-            let currentList: any[] = normalizeToArray(this.memoryCache['data/competitions']);
+            let currentList: any[] = [...prevCompetitionsSnapshot];
             const index = currentList.findIndex((item: any) => String(item?.id) === String(subId));
             if (value === null) {
               currentList = currentList.filter((item: any) => String(item?.id) !== String(subId));
+              if (prevCompetitionsSnapshot.length > currentList.length) {
+                await this.saveSafetyBackupIfCompetitionsRemoved(
+                  prevCompetitionsSnapshot,
+                  currentList
+                );
+              }
             } else if (index > -1) {
               currentList[index] = sanitized;
             } else {
@@ -995,10 +1034,71 @@ class FirestoreRealtimeDbAdapter {
       this.isFlushingPending = false;
     }
   }
+  public async persistCompetitionsDirectly(
+    list: any[]
+  ): Promise<{ ok: boolean; byteSize: number; error?: string }> {
+    const sanitizedList = normalizeToArray(sanitizeForFirebase(list));
+    const now = Date.now();
+    const payload = {
+      list: sanitizedList,
+      updatedAt: now,
+    };
+
+    let byteSize = 0;
+    try {
+      byteSize =
+        typeof TextEncoder !== 'undefined'
+          ? new TextEncoder().encode(JSON.stringify(payload)).length
+          : JSON.stringify(payload).length;
+    } catch {
+      byteSize = 0;
+    }
+
+    if (byteSize > 1020000) {
+      return {
+        ok: false,
+        byteSize,
+        error: `حجم بيانات المسابقات (${Math.round(byteSize / 1024)} كيلوبايت) يتجاوز الحد الأقصى المسموح به في المستند السحابي (1024 كيلوبايت). يرجى تصدير نسخة احتياطية ثم حذف المسابقات التجريبية الزائدة ليكتمل الحفظ السحابي.`,
+      };
+    }
+
+    try {
+      this.lastCompUpdatedAt = now;
+      this.memoryCache['data/competitions'] = sanitizedList;
+      this.notify('data/competitions', sanitizedList);
+      if (broadcastChannel) {
+        try {
+          broadcastChannel.postMessage({
+            path: 'data/competitions',
+            value: sanitizedList,
+            updatedAt: now,
+          });
+        } catch {}
+      }
+
+      await withTimeout(this.safeWriteDoc('appData', 'competitions', payload), 12000);
+      return { ok: true, byteSize };
+    } catch (err: any) {
+      const msg = String(err?.message || err || 'تعذر الاتصال بقاعدة البيانات السحابية');
+      if (msg.includes('exceeds the maximum allowed size') || msg.includes('1048576')) {
+        return {
+          ok: false,
+          byteSize,
+          error:
+            'تجاوز حجم بيانات المسابقات الحد الأقصى للمستند السحابي (1 ميجابايت). يرجى حذف المسابقات التجريبية الزائدة بعد أخذ نسخة احتياطية ثم إعادة الحفظ.',
+        };
+      }
+      return { ok: false, byteSize, error: msg };
+    }
+  }
 }
 
 // إنشاء مثيل وحيد للمحول الفوري المباشر لقاعدة بيانات Firestore
 const realtimeAdapterInstance = new FirestoreRealtimeDbAdapter();
+
+export const persistCompetitionsDirectlyToCloud = (list: any[]) => {
+  return realtimeAdapterInstance.persistCompetitionsDirectly(list);
+};
 
 export const commitParticipantEvaluationToCloud = (
   compId: number | string,

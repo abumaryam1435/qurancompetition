@@ -134,6 +134,8 @@ export interface CompetitionLiveShareConfig {
   updatedAt?: number;
 }
 
+export type EvaluatorPasswordMode = 'shared' | 'individual';
+
 export interface Competition {
   id: string;
   name: string;
@@ -145,6 +147,8 @@ export interface Competition {
   participants: CompetitionParticipant[];
   evaluations: CompetitionEvaluation[];
   isActive: boolean;
+  evaluatorPasswordMode?: EvaluatorPasswordMode;
+  sharedEvaluatorPassword?: string;
   passageMode?: PassageSelectionMode;
   previewLinesPerSegment?: number;
   manualPassages?: ManualPassageRange[];

@@ -1,6 +1,6 @@
 import React, { useState, useContext, useMemo, useEffect } from 'react';
 import { AppContext } from '../App';
-import { User, UserRole, CompetitionEvaluator } from '../types';
+import { User, UserRole, CompetitionEvaluator, EvaluatorPasswordMode } from '../types';
 import {
   DEFAULT_APP_NAME,
   REMEMBERED_LOGIN_PASSWORD_KEY,
@@ -24,11 +24,17 @@ const getSavedEvaluatorPins = (): Record<string, string> => {
   }
 };
 
-const getEvaluatorStorageKeys = (evaluator: { id: number | string; competitionId: string; name: string }) => [
-  `${evaluator.competitionId}_${evaluator.id}`,
-  `id_${evaluator.id}`,
-  `name_${evaluator.name.trim()}`,
-];
+const getEvaluatorStorageKeys = (
+  evaluator: { id: number | string; competitionId: string; name: string },
+  passwordMode: EvaluatorPasswordMode = 'shared'
+) =>
+  passwordMode === 'shared'
+    ? [`comp_shared_${evaluator.competitionId}`]
+    : [
+        `${evaluator.competitionId}_${evaluator.id}`,
+        `id_${evaluator.id}`,
+        `name_${evaluator.name.trim()}`,
+      ];
 
 interface LoginScreenProps {
   onLogin: (user: any, rememberMe?: boolean) => void;
@@ -107,16 +113,32 @@ const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin }) => {
     );
   }, [allEvaluators, evaluatorSearchTerm]);
 
+  const selectedEvaluatorComp = useMemo(() => {
+    if (!selectedEvaluator) return null;
+    return (
+      (context?.competitions || []).find(
+        c => String(c.id) === String(selectedEvaluator.competitionId)
+      ) || null
+    );
+  }, [context?.competitions, selectedEvaluator]);
+
+  const selectedEvaluatorPasswordMode: EvaluatorPasswordMode =
+    selectedEvaluatorComp?.evaluatorPasswordMode === 'individual'
+      ? 'individual'
+      : 'shared';
+
   const handleSelectEvaluator = (evaluator: CompetitionEvaluator & { competitionId: string; competitionName: string }) => {
     const comp = (context?.competitions || []).find(c => String(c.id) === String(evaluator.competitionId));
     if (comp && !comp.isActive) {
       setError('عذراً، هذه المسابقة غير مفعّلة حالياً من قِبل المشرف ولا يمكن الدخول إليها.');
       return;
     }
+    const compPasswordMode: EvaluatorPasswordMode =
+      comp?.evaluatorPasswordMode === 'individual' ? 'individual' : 'shared';
     setSelectedEvaluator(evaluator);
     setError('');
     const savedPins = getSavedEvaluatorPins();
-    const keys = getEvaluatorStorageKeys(evaluator);
+    const keys = getEvaluatorStorageKeys(evaluator, compPasswordMode);
     const matchedPin = keys.map(k => savedPins[k]).find(val => Boolean(val)) || '';
     if (matchedPin) {
       setEvaluatorPin(matchedPin);
@@ -136,7 +158,7 @@ const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin }) => {
         safeLocalStorage.removeItem(REMEMBERED_LOGIN_PASSWORD_KEY);
       } else if (selectedEvaluator) {
         const savedPins = getSavedEvaluatorPins();
-        getEvaluatorStorageKeys(selectedEvaluator).forEach(k => delete savedPins[k]);
+        getEvaluatorStorageKeys(selectedEvaluator, selectedEvaluatorPasswordMode).forEach(k => delete savedPins[k]);
         safeLocalStorage.setItem(REMEMBERED_EVALUATOR_PINS_KEY, JSON.stringify(savedPins));
       }
     } else if (!isEvaluatorMode && password) {
@@ -177,10 +199,17 @@ const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin }) => {
       return;
     }
 
+    const passwordMode: EvaluatorPasswordMode =
+      targetComp.evaluatorPasswordMode === 'individual' ? 'individual' : 'shared';
+    const expectedPassword =
+      passwordMode === 'shared'
+        ? String(targetComp.sharedEvaluatorPassword || '1234').trim()
+        : String(selectedEvaluator.pin || '').trim();
+
     const cleanPin = evaluatorPin.trim();
-    if (cleanPin === String(selectedEvaluator.pin).trim()) {
+    if (cleanPin && cleanPin === expectedPassword) {
       const savedPins = getSavedEvaluatorPins();
-      const keys = getEvaluatorStorageKeys(selectedEvaluator);
+      const keys = getEvaluatorStorageKeys(selectedEvaluator, passwordMode);
       if (rememberMe) {
         safeLocalStorage.setItem(REMEMBER_ME_PREFERENCE_KEY, 'true');
         keys.forEach(k => {
@@ -202,7 +231,11 @@ const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin }) => {
         rememberMe
       );
     } else {
-      setError('رمز الدخول (PIN) غير صحيح.');
+      setError(
+        passwordMode === 'shared'
+          ? 'كلمة المرور الموحدة للمسابقة غير صحيحة.'
+          : 'رمز الدخول الخاص بالمقيم (PIN) غير صحيح.'
+      );
     }
   };
 
@@ -471,13 +504,20 @@ const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin }) => {
                   </>
                 ) : (
                   <form onSubmit={handleEvaluatorLoginAttempt} className="space-y-4">
-                    <div className="space-y-1 bg-[#0E203B]/90 p-3.5 rounded-2xl border border-[#D4AF37]/50 text-center shadow-md">
+                    <div className="space-y-1.5 bg-[#0E203B]/90 p-3.5 rounded-2xl border border-[#D4AF37]/50 text-center shadow-md">
                       <h3 className="text-base sm:text-xl font-black text-[#F5D77F]">
                         المقيم: {selectedEvaluator.name}
                       </h3>
                       <p className="text-xs font-bold text-blue-100">
                         {selectedEvaluator.competitionName}
                       </p>
+                      <div className="pt-0.5">
+                        <span className="inline-block px-2.5 py-0.5 rounded-lg bg-[#163363] border border-[#D4AF37]/40 text-[11px] font-extrabold text-amber-200">
+                          {selectedEvaluatorPasswordMode === 'shared'
+                            ? 'الدخول بكلمة المرور الموحدة للمسابقة'
+                            : 'الدخول بكلمة المرور الخاصة بالمقيم'}
+                        </span>
+                      </div>
                     </div>
                     <div className="space-y-3 text-right">
                       <div className="relative">
@@ -488,8 +528,12 @@ const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin }) => {
                           value={evaluatorPin}
                           onFocus={e => e.target.select()}
                           onChange={e => setEvaluatorPin(e.target.value)}
-                          placeholder="أدخل كلمة المرور أو الرمز"
-                          className="input-style text-center text-xl sm:text-2xl tracking-[0.2em] font-bold py-3.5 px-12 min-h-[54px] bg-white text-slate-900 border-2 border-[#C8DAF0] focus:border-[#F5D77F]"
+                          placeholder={
+                            selectedEvaluatorPasswordMode === 'shared'
+                              ? 'أدخل كلمة مرور المسابقة الموحدة'
+                              : 'أدخل رمز الدخول الخاص بك (PIN)'
+                          }
+                          className="input-style text-center text-lg sm:text-2xl tracking-[0.15em] font-bold py-3.5 px-12 min-h-[54px] bg-white text-slate-900 border-2 border-[#C8DAF0] focus:border-[#F5D77F]"
                           disabled={isLoadingFirebase}
                         />
                         <button
@@ -503,15 +547,21 @@ const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin }) => {
                       </div>
 
                       <p className="text-[11px] text-center font-bold text-blue-200">
-                        تقبل كلمة المرور أرقاماً أو حروفاً (كبيرة أو صغيرة) أو رموزاً
+                        {selectedEvaluatorPasswordMode === 'shared'
+                          ? 'تُستخدم كلمة مرور واحدة موحدة لجميع المقيمين في هذه المسابقة'
+                          : 'تقبل كلمة المرور أرقاماً أو حروفاً (كبيرة أو صغيرة) أو رموزاً'}
                       </p>
 
-                      {rememberMe && evaluatorPin && getEvaluatorStorageKeys(selectedEvaluator).some(k => Boolean(getSavedEvaluatorPins()[k])) && (
-                        <div className="flex items-center justify-center gap-1.5 text-xs font-extrabold text-emerald-200 bg-emerald-900/60 py-1.5 px-3 rounded-lg border border-emerald-500/50">
-                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-300" />
-                          <span>تم استرجاع كلمة المرور المحفوظة تلقائياً</span>
-                        </div>
-                      )}
+                      {rememberMe &&
+                        evaluatorPin &&
+                        getEvaluatorStorageKeys(selectedEvaluator, selectedEvaluatorPasswordMode).some(k =>
+                          Boolean(getSavedEvaluatorPins()[k])
+                        ) && (
+                          <div className="flex items-center justify-center gap-1.5 text-xs font-extrabold text-emerald-200 bg-emerald-900/60 py-1.5 px-3 rounded-lg border border-emerald-500/50">
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-300" />
+                            <span>تم استرجاع كلمة المرور المحفوظة تلقائياً</span>
+                          </div>
+                        )}
 
                       <label className="flex items-center gap-3 cursor-pointer p-2.5 hover:bg-white/10 rounded-xl transition-colors">
                         <input

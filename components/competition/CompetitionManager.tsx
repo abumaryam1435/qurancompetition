@@ -1,4 +1,4 @@
-import React, { useState, useContext, useRef } from 'react';
+import React, { useState, useContext, useRef, useEffect } from 'react';
 import { AppContext } from '../../App';
 import {
   Competition,
@@ -9,6 +9,7 @@ import {
   CompetitionErrorCategory,
   CompetitionErrorType,
   ErrorCategoryColorKey,
+  EvaluatorPasswordMode,
 } from '../../types';
 import {
   Plus,
@@ -55,6 +56,7 @@ import LiveShareControlPanel from './LiveShareControlPanel';
 import LiveExecutiveDashboard from './LiveExecutiveDashboard';
 import LiveBroadcastStudio from './LiveBroadcastStudio';
 import { ensureLiveShareConfig } from '../../utils/liveShareUrl';
+import DhahirahCommitteeRestoreCard from './DhahirahCommitteeRestoreCard';
 import * as XLSX from 'xlsx';
 import { surahNames } from '../../utils/quranData';
 import {
@@ -796,6 +798,21 @@ function getEvaluatorAssignedLevelsInfo(
   };
 }
 
+function getCompetitionPasswordMode(comp: Competition): EvaluatorPasswordMode {
+  return comp.evaluatorPasswordMode === 'individual' ? 'individual' : 'shared';
+}
+
+function getCompetitionSharedPassword(comp: Competition): string {
+  const val = String(comp.sharedEvaluatorPassword ?? '').trim();
+  return val || '1234';
+}
+
+function getEffectiveEvaluatorPassword(comp: Competition, ev: CompetitionEvaluator): string {
+  return getCompetitionPasswordMode(comp) === 'shared'
+    ? getCompetitionSharedPassword(comp)
+    : String(ev.pin || '').trim() || '-';
+}
+
 /**
  * تصدير كافة بيانات إعداد المسابقة وتوزيع المقيمين على المستويات بصيغة إكسل (Excel) منسقة من اليمين لليسار
  */
@@ -808,6 +825,8 @@ function exportCompetitionSetupExcel(
   const participants = sortByArabicName(comp.participants || []);
   const compCategories = resolveCompetitionErrorCategories(comp);
   const compErrors = resolveCompetitionErrors(comp);
+  const passwordMode = getCompetitionPasswordMode(comp);
+  const sharedPassword = getCompetitionSharedPassword(comp);
 
   // الورقة 1: بيانات المقيمين والمستويات المسندة لكل مقيم
   const evaluatorsSheetData =
@@ -825,7 +844,10 @@ function exportCompetitionSetupExcel(
           return {
             'م': idx + 1,
             'اسم المقيم': ev.name,
-            'رمز الدخول (PIN)': ev.pin || '',
+            'رمز الدخول (PIN)':
+              passwordMode === 'shared'
+                ? `${sharedPassword} (موحدة للمسابقة)`
+                : ev.pin || '',
             'المستويات المسندة للمقيم': info.formattedLabel,
             'نطاق الإسناد': info.isAllLevels
               ? `جميع المستويات (${info.assignedLevels.length})`
@@ -889,6 +911,17 @@ function exportCompetitionSetupExcel(
       'البند': 'حالة تفعيل المسابقة للمقيمين',
       'القيمة / التفاصيل': comp.isActive ? 'مفعّلة (متاحة للدخول والتقييم)' : 'غير مفعّلة (محجوبة)',
       'ملاحظات إضافية': `نظام المقاطع: ${passageModeLabel}`,
+    },
+    {
+      'البند': 'نظام كلمات مرور المقيمين',
+      'القيمة / التفاصيل':
+        passwordMode === 'shared'
+          ? `كلمة مرور واحدة موحدة (${sharedPassword})`
+          : 'كلمة مرور خاصة لكل مقيم',
+      'ملاحظات إضافية':
+        passwordMode === 'shared'
+          ? 'يدخل جميع مقيمي المسابقة بكلمة المرور الموحدة'
+          : 'يدخل كل مقيم برمز الدخول الخاص به',
     },
     {
       'البند': 'إحصائية الإعدادات',
@@ -1259,10 +1292,12 @@ async function exportCompetitionSetupPDF(
                   ? `<span style="color:#047857;font-weight:800;font-size:10px;background:#ecfdf5;padding:2px 6px;border-radius:4px;border:1px solid #a7f3d0;">مسموح (${allowedEditCount})</span>`
                   : `<span style="color:#64748b;font-weight:700;font-size:10px;background:#f1f5f9;padding:2px 6px;border-radius:4px;border:1px solid #cbd5e1;">مقفل بعد الحفظ</span>`;
 
+              const effectivePin = getEffectiveEvaluatorPassword(comp, ev);
+              const isSharedMode = getCompetitionPasswordMode(comp) === 'shared';
               const cellMap: Record<keyof SetupPdfColumnConfig['evaluators'], string> = {
                 index: `<td style="padding:8px 10px;border:1px solid #cbd5e1;text-align:center;font-weight:800;">${idx + 1}</td>`,
                 name: `<td style="padding:8px 10px;border:1px solid #cbd5e1;font-weight:800;color:#0f172a;">${escapePdfHtml(ev.name)}</td>`,
-                pin: `<td dir="ltr" style="padding:8px 10px;border:1px solid #cbd5e1;text-align:center;font-family:monospace;font-weight:900;color:#b45309;background:#fffbeb;">${escapePdfHtml(ev.pin || '-')}</td>`,
+                pin: `<td dir="ltr" style="padding:8px 10px;border:1px solid #cbd5e1;text-align:center;font-family:monospace;font-weight:900;color:#b45309;background:#fffbeb;">${escapePdfHtml(effectivePin)}${isSharedMode ? '<div dir="rtl" style="font-family:sans-serif;font-size:9px;color:#047857;margin-top:2px;">موحدة</div>' : ''}</td>`,
                 levels: `<td style="padding:8px 10px;border:1px solid #cbd5e1;">${badgesHtml || 'جميع المستويات'}</td>`,
                 levelsCount: `<td style="padding:8px 10px;border:1px solid #cbd5e1;text-align:center;font-weight:800;">${info.assignedLevels.length} من ${levels.length}</td>`,
                 editPerm: `<td style="padding:8px 10px;border:1px solid #cbd5e1;text-align:center;">${editPermHtml}</td>`,
@@ -2046,6 +2081,10 @@ export default function CompetitionManager({
       name,
       seasonText: sourceComp?.seasonText || 'الموسم الثالث عشر - لعام 1447 هـ / 2026 م',
       isActive: true,
+      evaluatorPasswordMode:
+        sourceComp?.evaluatorPasswordMode === 'individual' ? 'individual' : 'shared',
+      sharedEvaluatorPassword:
+        sourceComp?.sharedEvaluatorPassword?.trim() || '1234',
       passageMode: sourceComp?.passageMode || 'random',
       previewLinesPerSegment: sourceComp?.previewLinesPerSegment,
       manualPassages: sourceComp?.manualPassages
@@ -2239,34 +2278,47 @@ export default function CompetitionManager({
       className="bg-white dark:bg-slate-900 rounded-2xl shadow-lg p-3.5 sm:p-6 min-h-[560px] text-slate-800 dark:text-slate-100 border border-emerald-100/80 dark:border-slate-800"
       dir="rtl"
     >
-      <div className="flex flex-col sm:flex-row justify-between items-stretch sm:items-center mb-4 sm:mb-6 gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-10 h-10 rounded-xl bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
-            <Award size={22} />
-          </div>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-bold text-slate-400">
-                المسابقة المفتوحة للتعديل والإدارة:
-              </span>
-              <span
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black ${
-                  activeCompetition.isActive
-                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800'
-                    : 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300 border border-red-300 dark:border-red-800'
-                }`}
-              >
-                {activeCompetition.isActive
-                  ? '● مفعّلة للمقيمين'
-                  : '○ غير مفعّلة (محجوبة عن المقيمين)'}
-              </span>
+      <div className="flex flex-col gap-3.5 mb-4 sm:mb-6 border-b border-slate-100 dark:border-slate-800 pb-4">
+        {/* الصف العلوي: اسم المسابقة وحالتها بالكامل + زر العودة في الحاسوب */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
+            <div className="w-10 h-10 rounded-xl bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
+              <Award size={22} />
             </div>
-            <h2 className="text-base sm:text-2xl font-black text-emerald-950 dark:text-emerald-300 truncate mt-0.5">
-              {activeCompetition.name}
-            </h2>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-bold text-slate-400">
+                  المسابقة المفتوحة للتعديل والإدارة:
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black whitespace-nowrap ${
+                    activeCompetition.isActive
+                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800'
+                      : 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300 border border-red-300 dark:border-red-800'
+                  }`}
+                >
+                  {activeCompetition.isActive
+                    ? '● مفعّلة للمقيمين'
+                    : '○ غير مفعّلة (محجوبة عن المقيمين)'}
+                </span>
+              </div>
+              <h2 className="text-base sm:text-2xl font-black text-emerald-950 dark:text-emerald-300 leading-snug break-words mt-0.5">
+                {activeCompetition.name}
+              </h2>
+            </div>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setIsViewingDetails(false)}
+            className="hidden sm:inline-flex min-h-[44px] text-xs sm:text-sm bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold py-2 px-4 rounded-xl items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <span>العودة لقائمة المسابقات</span>
+            <ChevronRight size={16} className="rotate-180 shrink-0" />
+          </button>
         </div>
 
+        {/* شريط الإجراءات السريعة — شبكة عمودين مريحة للهاتف وصف أفقي رحب للحاسوب */}
         <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2">
           <button
             type="button"
@@ -2275,7 +2327,7 @@ export default function CompetitionManager({
             title="تصدير كافة بيانات إعداد المسابقة وتوزيع المقيمين بصيغة إكسل"
           >
             <FileSpreadsheet size={15} className="shrink-0" />
-            <span className="truncate">تصدير Excel</span>
+            <span>تصدير Excel</span>
           </button>
 
           <button
@@ -2285,7 +2337,7 @@ export default function CompetitionManager({
             title="تصدير وطباعة بيانات إعداد المسابقة وتوزيع المقيمين بصيغة PDF"
           >
             <Printer size={15} className="shrink-0" />
-            <span className="truncate">تصدير PDF</span>
+            <span>تصدير PDF</span>
           </button>
 
           <button
@@ -2295,13 +2347,13 @@ export default function CompetitionManager({
             title="إظهار أو إخفاء الأعمدة في ملف PDF لإعدادات المسابقة"
           >
             <Columns3 size={15} className="text-amber-600 dark:text-amber-400 shrink-0" />
-            <span className="truncate">الأعمدة ({setupPdfColCounts.visible}/{setupPdfColCounts.total})</span>
+            <span>الأعمدة ({setupPdfColCounts.visible}/{setupPdfColCounts.total})</span>
           </button>
 
           <button
             type="button"
             onClick={() => setLiveShareModalCompId(activeCompetition.id)}
-            className={`min-h-[44px] text-xs font-black py-2 px-2.5 sm:px-3 rounded-xl flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer border ${
+            className={`min-h-[44px] text-xs font-black py-2 px-2.5 sm:px-3.5 rounded-xl flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer border whitespace-nowrap ${
               activeCompetition.liveShare?.enabled
                 ? 'bg-[#09152C] hover:bg-[#132A52] text-[#F3E5AB] border-[#D4AF37]/80 shadow-xs'
                 : 'bg-sky-50 hover:bg-sky-100 text-sky-900 border-sky-300 dark:bg-sky-950/60 dark:text-sky-200 dark:border-sky-800'
@@ -2319,7 +2371,7 @@ export default function CompetitionManager({
           <button
             type="button"
             onClick={() => handleStartLiveBroadcast(activeCompetition.id)}
-            className="min-h-[44px] text-xs font-black py-2 px-2.5 sm:px-3 rounded-xl flex items-center justify-center gap-1.5 bg-rose-600 hover:bg-rose-700 text-white border border-rose-500 transition active:scale-95 cursor-pointer shadow-xs"
+            className="min-h-[44px] text-xs font-black py-2 px-2.5 sm:px-3.5 rounded-xl flex items-center justify-center gap-1.5 bg-rose-600 hover:bg-rose-700 text-white border border-rose-500 transition active:scale-95 cursor-pointer shadow-xs whitespace-nowrap"
             title="تشغيل الكاميرا والميكروفون للنقل المباشر عبر رابط المتابعة بدلاً من المؤشرات"
           >
             <Video size={15} className="shrink-0" />
@@ -2337,7 +2389,7 @@ export default function CompetitionManager({
             }`}
           >
             <Check size={15} className="shrink-0" />
-            <span className="truncate">
+            <span>
               {activeCompetition.isActive
                 ? 'إيقاف المسابقة'
                 : 'تفعيل المسابقة'}
@@ -2345,8 +2397,9 @@ export default function CompetitionManager({
           </button>
 
           <button
+            type="button"
             onClick={() => setIsViewingDetails(false)}
-            className="col-span-2 sm:col-span-1 min-h-[44px] text-xs sm:text-sm bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold py-2 px-3.5 rounded-xl flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer whitespace-nowrap"
+            className="sm:hidden col-span-2 min-h-[44px] text-xs bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold py-2 px-3.5 rounded-xl flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer whitespace-nowrap"
           >
             <span>العودة لقائمة المسابقات</span>
             <ChevronRight size={16} className="rotate-180 shrink-0" />
@@ -2545,7 +2598,7 @@ function CompetitionGeneralSettings({
 
   return (
     <div
-      className="bg-white dark:bg-slate-900 rounded-2xl shadow-lg p-4 sm:p-6 max-w-3xl mx-auto mt-2 sm:mt-4 text-slate-800 dark:text-slate-100 border border-emerald-100 dark:border-slate-800 space-y-5"
+      className="bg-white dark:bg-slate-900 rounded-2xl shadow-lg p-4 sm:p-6 max-w-5xl mx-auto mt-2 sm:mt-4 text-slate-800 dark:text-slate-100 border border-emerald-100 dark:border-slate-800 space-y-5"
       dir="rtl"
     >
       {/* الرأس وزر إضافة مسابقة جديدة أعلى القائمة */}
@@ -2691,19 +2744,20 @@ function CompetitionGeneralSettings({
                 onClick={() => onSelect(comp.id)}
                 className="group p-4 sm:p-5 border-2 border-slate-200 hover:border-emerald-500 dark:border-slate-700 dark:hover:border-emerald-500 rounded-2xl bg-slate-50/70 hover:bg-emerald-50/30 dark:bg-slate-800/60 dark:hover:bg-slate-800 transition-all cursor-pointer space-y-3 shadow-2xs hover:shadow-md"
               >
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-                  <div className="min-w-0 flex-1">
+                <div className="flex flex-col gap-3.5">
+                  {/* القسم العلوي للبطاقة: اسم المسابقة وشاراتها والموسم والإحصائيات بصفوف مريحة في الهاتف والكمبيوتر */}
+                  <div className="min-w-0 space-y-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-black text-base sm:text-lg text-emerald-950 dark:text-white group-hover:text-emerald-700 dark:group-hover:text-emerald-300 transition-colors">
+                      <span className="font-black text-base sm:text-xl text-emerald-950 dark:text-white group-hover:text-emerald-700 dark:group-hover:text-emerald-300 transition-colors leading-snug">
                         {comp.name}
                       </span>
                       {isNewest && (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
+                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-black bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-800 whitespace-nowrap">
                           الأحدث
                         </span>
                       )}
                       <span
-                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-black ${
+                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-black whitespace-nowrap ${
                           comp.isActive
                             ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800'
                             : 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300 border border-red-300 dark:border-red-800'
@@ -2714,30 +2768,43 @@ function CompetitionGeneralSettings({
                           : '○ غير مفعّلة (محجوبة عن المقيمين)'}
                       </span>
                     </div>
-                    {comp.seasonText && (
-                      <div className="text-xs font-bold text-amber-800 dark:text-amber-300 mt-1">
-                        {comp.seasonText}
+
+                    <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-1.5 sm:gap-x-4 sm:gap-y-1">
+                      {comp.seasonText && (
+                        <div className="text-xs sm:text-sm font-bold text-amber-800 dark:text-amber-300">
+                          {comp.seasonText}
+                        </div>
+                      )}
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs sm:text-sm font-bold text-slate-600 dark:text-slate-300 tabular-nums">
+                        <span className="whitespace-nowrap">
+                          المستويات: {(comp.levels || []).length}
+                        </span>
+                        <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
+                          •
+                        </span>
+                        <span className="whitespace-nowrap">
+                          المقيمين: {(comp.evaluators || []).length}
+                        </span>
+                        <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
+                          •
+                        </span>
+                        <span className="whitespace-nowrap">
+                          المشاركين: {(comp.participants || []).length}
+                        </span>
                       </div>
-                    )}
-                    <div className="flex flex-wrap gap-2 mt-1.5 text-xs font-bold text-slate-500 dark:text-slate-400">
-                      <span>المستويات: {(comp.levels || []).length}</span>
-                      <span>•</span>
-                      <span>المقيمين: {(comp.evaluators || []).length}</span>
-                      <span>•</span>
-                      <span>المشاركين: {(comp.participants || []).length}</span>
                     </div>
                   </div>
 
-                  {/* أزرار الإجراءات: شبكة متناسقة من عمودين في الهاتف وصف أفقي في الحاسوب */}
+                  {/* شريط أزرار البطاقة: شبكة متناسقة من عمودين في الهاتف وصف أفقي متكامل في الحاسوب دون ضغط النص */}
                   <div
-                    className="grid grid-cols-2 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2 shrink-0"
+                    className="pt-3 border-t border-slate-200/80 dark:border-slate-700/70 grid grid-cols-2 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2"
                     onClick={e => e.stopPropagation()}
                   >
                     {/* قلم التعديل لفتح تفاصيل المسابقة والتعديل عليها */}
                     <button
                       type="button"
                       onClick={() => onSelect(comp.id)}
-                      className="min-h-[44px] bg-emerald-700 text-white hover:bg-emerald-800 px-3.5 py-2.5 rounded-xl font-extrabold text-xs sm:text-sm transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer shadow-xs whitespace-nowrap"
+                      className="min-h-[44px] bg-emerald-700 text-white hover:bg-emerald-800 px-3.5 sm:px-4 py-2.5 rounded-xl font-extrabold text-xs sm:text-sm transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer shadow-xs whitespace-nowrap"
                       title="فتح وتعديل تفاصيل المسابقة"
                     >
                       <Edit size={16} className="shrink-0" />
@@ -2954,15 +3021,67 @@ function CompetitionSettings({
 }) {
   const [name, setName] = useState(comp.name);
   const [seasonText, setSeasonText] = useState(comp.seasonText || 'الموسم الثالث عشر - لعام 1447 هـ / 2026 م');
+  const [sharedPasswordInput, setSharedPasswordInput] = useState(getCompetitionSharedPassword(comp));
+  const [showSharedPassword, setShowSharedPassword] = useState(false);
   const [cloneName, setCloneName] = useState(`${comp.name} (نسخة جديدة)`);
   const [copyEvaluators, setCopyEvaluators] = useState(true);
   const [copyParticipants, setCopyParticipants] = useState(false);
   const context = useContext(AppContext);
 
+  const passwordMode = getCompetitionPasswordMode(comp);
+  const activeSharedPassword = getCompetitionSharedPassword(comp);
+
+  useEffect(() => {
+    setName(comp.name);
+    setSeasonText(comp.seasonText || 'الموسم الثالث عشر - لعام 1447 هـ / 2026 م');
+    setSharedPasswordInput(getCompetitionSharedPassword(comp));
+    setCloneName(`${comp.name} (نسخة جديدة)`);
+  }, [comp.id, comp.name, comp.seasonText, comp.sharedEvaluatorPassword]);
+
   const handleSave = () => {
     if (!name.trim()) return;
     onUpdate({ ...comp, name: name.trim(), seasonText: seasonText.trim() });
     context?.showToast('تم حفظ الإعدادات العامة ونص الموسم!', 'success');
+  };
+
+  const handleSwitchPasswordMode = (nextMode: EvaluatorPasswordMode) => {
+    if (nextMode === passwordMode) return;
+    const cleanShared = sharedPasswordInput.trim() || activeSharedPassword || '1234';
+    onUpdate({
+      ...comp,
+      evaluatorPasswordMode: nextMode,
+      sharedEvaluatorPassword: cleanShared,
+    });
+    context?.showToast(
+      nextMode === 'shared'
+        ? `تم تفعيل كلمة المرور الموحدة لجميع مقيمي المسابقة (${cleanShared}).`
+        : 'تم التبديل إلى نظام كلمة المرور الخاصة لكل مقيم (PIN).',
+      'success'
+    );
+  };
+
+  const handleSaveSharedPassword = () => {
+    const cleanShared = sharedPasswordInput.trim();
+    if (!cleanShared) {
+      context?.showToast('يرجى إدخال كلمة مرور موحدة غير فارغة للمسابقة.', 'error');
+      return;
+    }
+    onUpdate({
+      ...comp,
+      evaluatorPasswordMode: 'shared',
+      sharedEvaluatorPassword: cleanShared,
+    });
+    context?.showToast('تم حفظ كلمة المرور الموحدة لجميع مقيمي المسابقة بنجاح!', 'success');
+  };
+
+  const handleCopySharedPassword = async () => {
+    const textToCopy = sharedPasswordInput.trim() || activeSharedPassword;
+    try {
+      await navigator.clipboard.writeText(textToCopy);
+      context?.showToast('تم نسخ كلمة المرور الموحدة للمسابقة!', 'success');
+    } catch {
+      context?.showToast(`كلمة المرور الموحدة: ${textToCopy}`, 'info');
+    }
   };
 
   const handleCloneNow = () => {
@@ -2979,7 +3098,7 @@ function CompetitionSettings({
   const currentPassageMode = comp.passageMode || 'random';
 
   return (
-    <div className="max-w-4xl space-y-6">
+    <div className="max-w-5xl space-y-6">
       {/* بطاقة رابط المتابعة المباشرة لمدير الأوقاف والمسؤولين وشاشات العرض */}
       <LiveShareControlPanel
         comp={comp}
@@ -2989,11 +3108,20 @@ function CompetitionSettings({
         showToast={context?.showToast}
       />
 
+      {/* بطاقة استعادة وحفظ توزيع اللجان والمقيمين الرسمي المعتمد لمسابقة محافظة الظاهرة */}
+      <DhahirahCommitteeRestoreCard
+        comp={comp}
+        allCompetitions={context?.competitions || [comp]}
+        globalEvaluators={context?.globalEvaluators || []}
+        onUpdate={onUpdate}
+        showToast={context?.showToast}
+      />
+
       {/* بطاقة تصدير ومراجعة بيانات إعداد المسابقة وتقسيم المقيمين على المستويات */}
       <div className="p-4 sm:p-5 rounded-2xl border-2 border-emerald-300 dark:border-emerald-800/80 bg-gradient-to-br from-emerald-50/90 via-white to-amber-50/40 dark:from-slate-800/90 dark:via-slate-900 dark:to-slate-800/80 space-y-4 shadow-xs">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-emerald-200/80 dark:border-slate-700 pb-3.5">
+        <div className="flex flex-col gap-3.5 border-b border-emerald-200/80 dark:border-slate-700 pb-4">
           <div className="space-y-1">
-            <h3 className="text-sm sm:text-base font-black text-emerald-950 dark:text-emerald-300 flex items-center gap-2">
+            <h3 className="text-sm sm:text-base font-black text-emerald-950 dark:text-emerald-300 flex items-center gap-2 leading-snug">
               <Printer size={19} className="text-emerald-700 dark:text-emerald-400 shrink-0" />
               <span>مراجعة وتصدير بيانات إعداد المسابقة وتقسيم المقيمين على المستويات</span>
             </h3>
@@ -3002,30 +3130,31 @@ function CompetitionSettings({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2">
             <button
               type="button"
               onClick={() => exportCompetitionSetupExcel(comp, context?.showToast)}
-              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition active:scale-95 shadow-sm cursor-pointer"
+              className="min-h-[44px] px-3 sm:px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 sm:gap-2 transition active:scale-95 shadow-sm cursor-pointer whitespace-nowrap"
             >
-              <FileSpreadsheet size={17} />
-              <span>تصدير إعداد المسابقة (Excel)</span>
+              <FileSpreadsheet size={16} className="shrink-0" />
+              <span className="sm:hidden">تصدير Excel</span>
+              <span className="hidden sm:inline">تصدير إعداد المسابقة (Excel)</span>
             </button>
             <button
               type="button"
               onClick={onOpenSetupPdfColumns}
-              className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer"
+              className="min-h-[44px] px-3 sm:px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer whitespace-nowrap"
               title="إظهار أو إخفاء الأعمدة في ملف PDF"
             >
-              <Columns3 size={16} className="text-amber-600 dark:text-amber-400" />
-              <span>الأعمدة</span>
+              <Columns3 size={16} className="text-amber-600 dark:text-amber-400 shrink-0" />
+              <span>أعمدة PDF</span>
             </button>
             <button
               type="button"
               onClick={() => exportCompetitionSetupPDF(comp, context?.showToast, setupPdfColumns)}
-              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition active:scale-95 shadow-sm cursor-pointer"
+              className="col-span-2 sm:col-span-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition active:scale-95 shadow-sm cursor-pointer whitespace-nowrap"
             >
-              <Printer size={17} />
+              <Printer size={17} className="shrink-0" />
               <span>تصدير / طباعة الإعدادات (PDF)</span>
             </button>
           </div>
@@ -3033,9 +3162,9 @@ function CompetitionSettings({
 
         {/* ملخص مراجعة تقسيم المقيمين حسب المستويات للمشرف */}
         <div className="space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
             <h4 className="text-xs sm:text-sm font-black text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-              <UserCheck size={16} className="text-emerald-700 dark:text-emerald-400" />
+              <UserCheck size={16} className="text-emerald-700 dark:text-emerald-400 shrink-0" />
               <span>بيانات المقيمين وتوزيعهم على المستويات ({(comp.evaluators || []).length} مقيم)</span>
             </h4>
             <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
@@ -3067,7 +3196,9 @@ function CompetitionSettings({
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
                         <span className="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/70 text-amber-900 dark:text-amber-300 font-mono text-[11px] font-black border border-amber-200 dark:border-amber-800">
-                          الرمز: {ev.pin}
+                          {passwordMode === 'shared'
+                            ? `موحدة: ${activeSharedPassword}`
+                            : `الرمز: ${ev.pin || '-'}`}
                         </span>
                         <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-extrabold">
                           {info.participantsCount} متسابق
@@ -3181,7 +3312,169 @@ function CompetitionSettings({
         )}
       </div>
 
-      <div className="max-w-xl space-y-6">
+      <div className="max-w-2xl space-y-6">
+      {/* إدارة كلمات مرور المقيمين في هذه المسابقة */}
+      <div className="p-4 sm:p-5 rounded-2xl border-2 border-amber-300 dark:border-amber-800/70 bg-gradient-to-br from-amber-50/70 via-white to-emerald-50/40 dark:from-slate-800/90 dark:via-slate-900 dark:to-slate-800/80 space-y-4 shadow-xs">
+        <div className="flex flex-wrap items-start justify-between gap-2.5">
+          <div className="space-y-1 min-w-0 flex-1">
+            <h3 className="text-sm sm:text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
+              <KeyRound size={19} className="text-amber-600 dark:text-amber-400 shrink-0" />
+              <span>إدارة كلمات مرور المقيمين في هذه المسابقة</span>
+            </h3>
+            <p className="text-xs font-bold text-slate-600 dark:text-slate-300 leading-relaxed">
+              الافتراضي هو تعيين كلمة مرور واحدة موحدة لجميع المقيمين في هذه المسابقة، ويمكنك في أي وقت التبديل إلى كلمة مرور خاصة لكل مقيم.
+            </p>
+          </div>
+          <span
+            className={`px-3 py-1 rounded-full text-[11px] font-black shrink-0 ${
+              passwordMode === 'shared'
+                ? 'bg-emerald-700 text-white'
+                : 'bg-indigo-700 text-white'
+            }`}
+          >
+            {passwordMode === 'shared' ? 'كلمة مرور موحدة (الافتراضي)' : 'كلمة مرور لكل مقيم'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={() => handleSwitchPasswordMode('shared')}
+            className={`p-3.5 rounded-xl border-2 text-right transition cursor-pointer flex items-start gap-2.5 ${
+              passwordMode === 'shared'
+                ? 'bg-emerald-700 text-white border-emerald-700 shadow-sm'
+                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+            }`}
+          >
+            <div
+              className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 mt-0.5 ${
+                passwordMode === 'shared'
+                  ? 'border-white bg-white text-emerald-700'
+                  : 'border-slate-300 dark:border-slate-600'
+              }`}
+            >
+              {passwordMode === 'shared' && <Check size={13} strokeWidth={3} />}
+            </div>
+            <div className="space-y-0.5">
+              <div className="font-black text-xs sm:text-sm flex flex-wrap items-center gap-1.5">
+                <span>كلمة مرور واحدة للمسابقة</span>
+                <span
+                  className={`text-[10px] px-1.5 py-0.5 rounded-md font-black ${
+                    passwordMode === 'shared'
+                      ? 'bg-white/20 text-white'
+                      : 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300'
+                  }`}
+                >
+                  الافتراضي
+                </span>
+              </div>
+              <p
+                className={`text-[11px] font-bold leading-snug ${
+                  passwordMode === 'shared'
+                    ? 'text-emerald-100'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                يدخل جميع المقيمين في هذه المسابقة بكلمة مرور واحدة محددة هنا
+              </p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSwitchPasswordMode('individual')}
+            className={`p-3.5 rounded-xl border-2 text-right transition cursor-pointer flex items-start gap-2.5 ${
+              passwordMode === 'individual'
+                ? 'bg-indigo-700 text-white border-indigo-700 shadow-sm'
+                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-indigo-400'
+            }`}
+          >
+            <div
+              className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 mt-0.5 ${
+                passwordMode === 'individual'
+                  ? 'border-white bg-white text-indigo-700'
+                  : 'border-slate-300 dark:border-slate-600'
+              }`}
+            >
+              {passwordMode === 'individual' && <Check size={13} strokeWidth={3} />}
+            </div>
+            <div className="space-y-0.5">
+              <div className="font-black text-xs sm:text-sm">
+                كلمة مرور خاصة لكل مقيم
+              </div>
+              <p
+                className={`text-[11px] font-bold leading-snug ${
+                  passwordMode === 'individual'
+                    ? 'text-indigo-100'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                يدخل كل مقيم برمز الدخول الخاص به (PIN) من بطاقة المقيم
+              </p>
+            </div>
+          </button>
+        </div>
+
+        {passwordMode === 'shared' ? (
+          <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-slate-700 space-y-3">
+            <label className="block text-xs font-black text-slate-800 dark:text-slate-200">
+              كلمة المرور الموحدة لجميع المقيمين في هذه المسابقة:
+            </label>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <div className="relative flex-1">
+                <input
+                  type={showSharedPassword ? 'text' : 'password'}
+                  dir="ltr"
+                  value={sharedPasswordInput}
+                  onChange={e => setSharedPasswordInput(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleSaveSharedPassword();
+                    }
+                  }}
+                  placeholder="أدخل كلمة المرور الموحدة..."
+                  className="w-full min-h-[46px] border-2 border-emerald-300 dark:border-slate-700 pr-3 pl-11 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 focus:bg-white dark:focus:bg-slate-900 focus:ring-2 focus:ring-emerald-600 font-mono font-black text-base text-center tracking-wider text-slate-900 dark:text-white"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowSharedPassword(prev => !prev)}
+                  className="absolute left-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-slate-500 hover:text-emerald-700 dark:hover:text-emerald-300 cursor-pointer"
+                  title={showSharedPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                >
+                  {showSharedPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                </button>
+              </div>
+              <div className="grid grid-cols-2 sm:flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleCopySharedPassword}
+                  className="min-h-[46px] px-3.5 py-2.5 rounded-xl bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/80 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-800 font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer"
+                >
+                  <Copy size={16} />
+                  <span>نسخ</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveSharedPassword}
+                  className="min-h-[46px] px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 transition active:scale-95 shadow-sm cursor-pointer"
+                >
+                  <Save size={16} />
+                  <span>حفظ كلمة المرور</span>
+                </button>
+              </div>
+            </div>
+            <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 leading-relaxed">
+              تقبل كلمة المرور أرقاماً أو حروفاً أو رموزاً. تبقى كلمات المرور الخاصة بكل مقيم محفوظة في الخلفية عند رغبتك بالتبديل لاحقاً.
+            </p>
+          </div>
+        ) : (
+          <div className="p-3.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/70 text-xs font-bold text-indigo-950 dark:text-indigo-200 leading-relaxed">
+            تم تفعيل خيار <span className="font-black">كلمة مرور خاصة لكل مقيم</span>؛ حيث يسجل كل مقيم دخوله برمزه الخاص (PIN). يمكنك مراجعة أو تعديل رمز أي مقيم من تبويب <span className="font-black">«المقيمين»</span> بالأعلى.
+          </div>
+        )}
+      </div>
+
       {/* خيار تفعيل المسابقة أو عدم التفعيل للمقيمين والمعلمين */}
       <div
         className={`p-4 sm:p-5 rounded-2xl border-2 space-y-3.5 transition ${
@@ -4133,6 +4426,16 @@ function LevelEditor({
           </button>
         </div>
       </div>
+
+      {/* بطاقة استعادة وتثبيت توزيع اللجان والمقيمين الرسمي المعتمد لمسابقة محافظة الظاهرة */}
+      <DhahirahCommitteeRestoreCard
+        comp={comp}
+        allCompetitions={context?.competitions || [comp]}
+        globalEvaluators={context?.globalEvaluators || []}
+        onUpdate={onUpdate}
+        showToast={context?.showToast}
+        compact
+      />
 
       {/* شريط نسخ المستويات وإعداداتها من أي مسابقة سابقة للتعديل عليها */}
       {otherCompetitions.length > 0 && (
@@ -6323,6 +6626,17 @@ function CompetitionEvaluators({
   >({});
   const [showGlobalModal, setShowGlobalModal] = useState(false);
   const [selectedGlobalIds, setSelectedGlobalIds] = useState<number[]>([]);
+  const [quickSharedPassword, setQuickSharedPassword] = useState<string>(
+    getCompetitionSharedPassword(comp)
+  );
+  const [showQuickSharedPassword, setShowQuickSharedPassword] = useState<boolean>(false);
+
+  const compPasswordMode = getCompetitionPasswordMode(comp);
+  const compSharedPassword = getCompetitionSharedPassword(comp);
+
+  useEffect(() => {
+    setQuickSharedPassword(getCompetitionSharedPassword(comp));
+  }, [comp.id, comp.sharedEvaluatorPassword]);
 
   const selectedGlobalEvaluator = globalEvaluators.find(
     g => String(g.id) === selectedGlobalId
@@ -6616,7 +6930,13 @@ function CompetitionEvaluators({
         : (comp.levels || []).map(l => l.id);
 
     const updatedEvaluators = (comp.evaluators || []).map(ev =>
-      ev.id === editingEval.id ? { ...editingEval, levelIds: assignedLevelIds } : ev
+      ev.id === editingEval.id
+        ? {
+            ...editingEval,
+            pin: String(editingEval.pin ?? '').trim() || ev.pin || '1234',
+            levelIds: assignedLevelIds,
+          }
+        : ev
     );
 
     const updatedLevels = (comp.levels || []).map(lvl => {
@@ -6683,6 +7003,159 @@ function CompetitionEvaluators({
 
   return (
     <div className="space-y-5 sm:space-y-6">
+      {/* شريط التحكم السريع بنظام كلمات مرور مقيمي هذه المسابقة */}
+      <div className="p-3.5 sm:p-4 rounded-2xl border-2 border-amber-300/90 dark:border-amber-800/70 bg-gradient-to-br from-amber-50/80 via-white to-emerald-50/40 dark:from-slate-800/90 dark:via-slate-900 dark:to-slate-800/80 space-y-3 shadow-2xs">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+              <KeyRound size={17} />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs sm:text-sm font-black text-slate-900 dark:text-white">
+                نظام كلمات مرور المقيمين في هذه المسابقة
+              </div>
+              <div className="text-[11px] font-bold text-slate-600 dark:text-slate-400">
+                {compPasswordMode === 'shared'
+                  ? 'النظام المفعّل حالياً: كلمة مرور واحدة موحدة لجميع المقيمين (الافتراضي)'
+                  : 'النظام المفعّل حالياً: كلمة مرور خاصة (PIN) لكل مقيم'}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                if (compPasswordMode !== 'shared') {
+                  const clean = quickSharedPassword.trim() || compSharedPassword || '1234';
+                  onUpdate({
+                    ...comp,
+                    evaluatorPasswordMode: 'shared',
+                    sharedEvaluatorPassword: clean,
+                  });
+                  context?.showToast(`تم تفعيل كلمة المرور الموحدة للمسابقة (${clean}).`, 'success');
+                }
+              }}
+              className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer border ${
+                compPasswordMode === 'shared'
+                  ? 'bg-emerald-700 text-white border-emerald-700 shadow-2xs'
+                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-emerald-400'
+              }`}
+            >
+              كلمة مرور واحدة (الافتراضي)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (compPasswordMode !== 'individual') {
+                  onUpdate({
+                    ...comp,
+                    evaluatorPasswordMode: 'individual',
+                  });
+                  context?.showToast('تم تفعيل خيار كلمة مرور خاصة لكل مقيم.', 'success');
+                }
+              }}
+              className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer border ${
+                compPasswordMode === 'individual'
+                  ? 'bg-indigo-700 text-white border-indigo-700 shadow-2xs'
+                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-indigo-400'
+              }`}
+            >
+              كلمة مرور لكل مقيم
+            </button>
+          </div>
+        </div>
+
+        {compPasswordMode === 'shared' && (
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2 border-t border-amber-200/70 dark:border-slate-700">
+            <span className="text-xs font-black text-emerald-900 dark:text-emerald-300 shrink-0">
+              كلمة المرور الموحدة:
+            </span>
+            <div className="relative flex-1 max-w-xs">
+              <input
+                type={showQuickSharedPassword ? 'text' : 'password'}
+                dir="ltr"
+                value={quickSharedPassword}
+                onChange={e => setQuickSharedPassword(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    const clean = quickSharedPassword.trim();
+                    if (!clean) {
+                      context?.showToast('يرجى إدخال كلمة مرور موحدة غير فارغة.', 'error');
+                      return;
+                    }
+                    onUpdate({
+                      ...comp,
+                      evaluatorPasswordMode: 'shared',
+                      sharedEvaluatorPassword: clean,
+                    });
+                    context?.showToast('تم حفظ كلمة المرور الموحدة للمسابقة!', 'success');
+                  }
+                }}
+                className="w-full min-h-[40px] border border-emerald-300 dark:border-slate-700 pr-3 pl-9 py-1.5 rounded-xl bg-white dark:bg-slate-800 font-mono font-black text-sm text-center text-slate-900 dark:text-white"
+              />
+              <button
+                type="button"
+                onClick={() => setShowQuickSharedPassword(prev => !prev)}
+                className="absolute left-2 top-1/2 -translate-y-1/2 p-1 text-slate-500 hover:text-emerald-700 cursor-pointer"
+                title={showQuickSharedPassword ? 'إخفاء' : 'إظهار'}
+              >
+                {showQuickSharedPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+              </button>
+            </div>
+            <div className="grid grid-cols-2 sm:flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={async () => {
+                  const val = quickSharedPassword.trim() || compSharedPassword;
+                  try {
+                    await navigator.clipboard.writeText(val);
+                    context?.showToast('تم نسخ كلمة المرور الموحدة!', 'success');
+                  } catch {
+                    context?.showToast(`كلمة المرور الموحدة: ${val}`, 'info');
+                  }
+                }}
+                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/80 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-800 text-xs font-black flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <Copy size={14} />
+                <span>نسخ</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const clean = quickSharedPassword.trim();
+                  if (!clean) {
+                    context?.showToast('يرجى إدخال كلمة مرور موحدة غير فارغة.', 'error');
+                    return;
+                  }
+                  onUpdate({
+                    ...comp,
+                    evaluatorPasswordMode: 'shared',
+                    sharedEvaluatorPassword: clean,
+                  });
+                  context?.showToast('تم حفظ كلمة المرور الموحدة لجميع مقيمي المسابقة!', 'success');
+                }}
+                className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-black flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <Save size={14} />
+                <span>حفظ</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* بطاقة استعادة وتوزيع اللجان والمقيمين لمسابقة الظاهرة الرسمية */}
+      <DhahirahCommitteeRestoreCard
+        comp={comp}
+        allCompetitions={context?.competitions || [comp]}
+        globalEvaluators={context?.globalEvaluators || []}
+        onUpdate={onUpdate}
+        showToast={context?.showToast}
+        compact
+      />
+
       {/* بطاقة إضافة واختيار المقيمين للمسابقة مع تحديد المستوى واللجنة */}
       <div className="bg-slate-50 dark:bg-slate-800/60 p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -7072,7 +7545,9 @@ function CompetitionEvaluators({
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
                       <span className="px-2.5 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 font-mono text-xs font-bold border border-emerald-200 dark:border-emerald-800">
-                        رمز الدخول: {ev.pin}
+                        {compPasswordMode === 'shared'
+                          ? `موحدة: ${compSharedPassword}`
+                          : `رمز الدخول: ${ev.pin || '-'}`}
                       </span>
                       <span className="px-2 py-0.5 rounded-lg bg-amber-50 dark:bg-amber-950/70 text-amber-900 dark:text-amber-300 text-[11px] font-black border border-amber-200 dark:border-amber-800">
                         {info.assignedLevels.length} مستويات ({info.participantsCount} متسابق)
@@ -7286,7 +7761,16 @@ function CompetitionEvaluators({
                       </span>
                     </td>
                     <td className="p-3.5 font-mono text-emerald-800 dark:text-emerald-300 font-black">
-                      {ev.pin}
+                      {compPasswordMode === 'shared' ? (
+                        <div className="space-y-0.5">
+                          <span>{compSharedPassword}</span>
+                          <span className="block font-sans text-[10px] font-bold text-amber-700 dark:text-amber-400">
+                            موحدة للمسابقة
+                          </span>
+                        </div>
+                      ) : (
+                        <span>{ev.pin || '-'}</span>
+                      )}
                     </td>
                     <td className="p-3.5 text-sm text-slate-600 dark:text-slate-300">
                       <div className="space-y-1.5">
@@ -7565,18 +8049,43 @@ function CompetitionEvaluators({
             </div>
 
             <div className="space-y-3.5 text-right">
-              <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
-                <div>
-                  <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 block">
-                    المقيم المختار:
-                  </span>
-                  <span className="font-black text-sm sm:text-base text-slate-900 dark:text-white">
-                    {editingEval.name}
+              <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 block">
+                      المقيم المختار:
+                    </span>
+                    <span className="font-black text-sm sm:text-base text-slate-900 dark:text-white">
+                      {editingEval.name}
+                    </span>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-xl bg-amber-100 dark:bg-amber-950 text-amber-900 dark:text-amber-300 font-mono text-xs font-black border border-amber-300/70">
+                    {compPasswordMode === 'shared'
+                      ? `🔑 موحدة: ${compSharedPassword}`
+                      : `🔑 ${editingEval.pin || '-'}`}
                   </span>
                 </div>
-                <span className="px-2.5 py-1 rounded-xl bg-amber-100 dark:bg-amber-950 text-amber-900 dark:text-amber-300 font-mono text-xs font-black border border-amber-300/70">
-                  🔑 {editingEval.pin}
-                </span>
+
+                <div className="pt-2 border-t border-slate-200/80 dark:border-slate-700 space-y-1">
+                  <label className="text-[11px] font-black text-slate-700 dark:text-slate-300 block">
+                    كلمة المرور الخاصة بهذا المقيم (PIN):
+                  </label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={editingEval.pin || ''}
+                    onChange={e =>
+                      setEditingEval({ ...editingEval, pin: e.target.value })
+                    }
+                    placeholder="أدخل رمز الدخول الخاص بالمقيم..."
+                    className="w-full min-h-[40px] border border-slate-300 dark:border-slate-700 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 font-mono font-black text-sm text-center text-slate-900 dark:text-white"
+                  />
+                  {compPasswordMode === 'shared' && (
+                    <p className="text-[10px] font-bold text-amber-700 dark:text-amber-400">
+                      ملاحظة: المسابقة تستخدم حالياً كلمة المرور الموحدة ({compSharedPassword})، وسيُفعّل هذا الرمز الخاص تلقائياً إذا اخترت «كلمة مرور لكل مقيم».
+                    </p>
+                  )}
+                </div>
               </div>
 
               <div>
