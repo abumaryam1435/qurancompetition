@@ -54,6 +54,7 @@ export interface CompetitionLevel {
   errorCategories?: CompetitionErrorCategory[];
   maxScore: number;
   committees?: CompetitionCommittee[];
+  headEvaluatorId?: number;
 }
 
 export interface CompetitionEvaluator {
@@ -156,12 +157,18 @@ export interface Competition {
 }
 
 export interface FullBackupData {
+  version?: string;
+  exportedAt?: string;
   competitions?: Competition[];
   users?: User[];
   globalEvaluators?: GlobalEvaluator[];
   customLogo: string | null;
   supervisorPassword?: string;
   appName?: string;
+  activeCompetitionId?: string | null;
+  setupPdfColumns?: Record<string, any>;
+  darkMode?: boolean;
+  backupSummary?: Record<string, any>;
   firebaseConfig?: any;
   configUpdatedAt?: number;
   isDistributable?: boolean;

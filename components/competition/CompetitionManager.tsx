@@ -51,12 +51,14 @@ import {
   X,
   Monitor,
   Video,
+  Crown,
 } from 'lucide-react';
 import LiveShareControlPanel from './LiveShareControlPanel';
 import LiveExecutiveDashboard from './LiveExecutiveDashboard';
 import LiveBroadcastStudio from './LiveBroadcastStudio';
 import { ensureLiveShareConfig } from '../../utils/liveShareUrl';
 import DhahirahCommitteeRestoreCard from './DhahirahCommitteeRestoreCard';
+import { exportCommitteesDistributionPDF } from '../../utils/committeesPdfExport';
 import * as XLSX from 'xlsx';
 import { surahNames } from '../../utils/quranData';
 import {
@@ -813,6 +815,18 @@ function getEffectiveEvaluatorPassword(comp: Competition, ev: CompetitionEvaluat
     : String(ev.pin || '').trim() || '-';
 }
 
+function getLevelHeadEvaluator(
+  comp: Competition,
+  level: CompetitionLevel
+): CompetitionEvaluator | null {
+  if (!level.headEvaluatorId) return null;
+  return (
+    (comp.evaluators || []).find(
+      ev => Number(ev.id) === Number(level.headEvaluatorId)
+    ) || null
+  );
+}
+
 /**
  * تصدير كافة بيانات إعداد المسابقة وتوزيع المقيمين على المستويات بصيغة إكسل (Excel) منسقة من اليمين لليسار
  */
@@ -870,20 +884,36 @@ function exportCompetitionSetupExcel(
 
   // الورقة 2: تقسيم اللجان وإعدادات كل مستوى
   const levelsSheetData = levels.map((lvl, idx) => {
+    const lvlCommittees = resolveLevelCommittees(lvl, evaluators);
     const levelEvaluators = evaluators.filter(ev => {
       const ids = Array.isArray(ev.levelIds) ? ev.levelIds.map(Number) : [];
-      return ids.length === 0 || ids.includes(Number(lvl.id));
+      const inComm = lvlCommittees.some(c =>
+        (c.evaluatorIds || []).map(Number).includes(Number(ev.id))
+      );
+      return ids.length === 0 || ids.includes(Number(lvl.id)) || inComm;
     });
     const levelParticipants = participants.filter(
       p => Number(p.levelId) === Number(lvl.id)
     );
+    const headEval = getLevelHeadEvaluator(comp, lvl);
+    const committeesDetailText = lvlCommittees
+      .map(c => {
+        const cEvals = evaluators
+          .filter(ev => (c.evaluatorIds || []).map(Number).includes(Number(ev.id)))
+          .map(e => e.name);
+        return `${c.name}: ${cEvals.length > 0 ? cEvals.join('، ') : 'لم يسند مقيم'}`;
+      })
+      .join(' | ');
     return {
       'م': idx + 1,
       'اسم المستوى': lvl.name,
+      'رئيس المستوى': headEval ? headEval.name : 'لم يُحدد',
       'المقرر (الأجزاء أو السور)': formatJuzsOrSurahsDisplay(lvl.juzsOrSurahs),
       'عدد المقاطع': lvl.segmentsCount,
       'عدد الأسطر لكل مقطع': lvl.linesPerSegment,
       'الدرجة النهائية': lvl.maxScore,
+      'عدد اللجان': lvlCommittees.length,
+      'توزيع اللجان': committeesDetailText,
       'عدد المقيمين في هذا المستوى': levelEvaluators.length,
       'أسماء مقيمي هذا المستوى':
         levelEvaluators.length > 0
@@ -983,8 +1013,8 @@ function exportCompetitionSetupExcel(
   appendStyledSheet(wb, wsEvals, 'المقيمون ومستوياتهم', 1);
 
   const wsLevels = createStyledSheetFromRows(levelsSheetData, {
-    titleBanner: `${comp.name} — إعدادات المستويات وتقسيم لجان المقيمين`,
-    colWidths: [8, 26, 32, 16, 18, 15, 20, 45, 20],
+    titleBanner: `${comp.name} — إعدادات المستويات ورؤساء المستويات وتقسيم اللجان`,
+    colWidths: [8, 26, 26, 30, 14, 16, 14, 14, 48, 18, 42, 18],
     theme: getLevelSheetTheme(1),
   });
   appendStyledSheet(wb, wsLevels, 'المستويات وتقسيم اللجان', 2);
@@ -1333,19 +1363,30 @@ async function exportCompetitionSetupPDF(
               const levelParticipantsCount = participants.filter(
                 p => Number(p.levelId) === Number(lvl.id)
               ).length;
+              const headEval = getLevelHeadEvaluator(comp, lvl);
               const evalBadges =
                 levelEvaluators.length > 0
                   ? levelEvaluators
-                      .map(
-                        e =>
-                          `<span style="display:inline-block;background:#eff6ff;color:#1e40af;border:1px solid #bfdbfe;border-radius:6px;padding:2px 8px;margin:2px;font-size:11px;font-weight:800;">${escapePdfHtml(e.name)}</span>`
-                      )
+                      .map(e => {
+                        const isHead = headEval && Number(headEval.id) === Number(e.id);
+                        return `<span style="display:inline-block;background:${
+                          isHead ? '#fef3c7' : '#eff6ff'
+                        };color:${isHead ? '#92400e' : '#1e40af'};border:1px solid ${
+                          isHead ? '#f59e0b' : '#bfdbfe'
+                        };border-radius:6px;padding:2px 8px;margin:2px;font-size:11px;font-weight:800;">${
+                          isHead ? '★ ' : ''
+                        }${escapePdfHtml(e.name)}${isHead ? ' (رئيس المستوى)' : ''}</span>`;
+                      })
                       .join(' ')
                   : `<span style="color:#dc2626;font-size:11px;font-weight:700;">لم يسند مقيمون بعد</span>`;
 
               const cellMap: Record<keyof SetupPdfColumnConfig['levels'], string> = {
                 index: `<td style="padding:8px 10px;border:1px solid #cbd5e1;text-align:center;font-weight:800;">${idx + 1}</td>`,
-                name: `<td style="padding:8px 10px;border:1px solid #cbd5e1;font-weight:800;color:#064e3b;">${escapePdfHtml(lvl.name)}</td>`,
+                name: `<td style="padding:8px 10px;border:1px solid #cbd5e1;font-weight:800;color:#064e3b;"><div>${escapePdfHtml(lvl.name)}</div>${
+                  headEval
+                    ? `<div style="font-size:10px;color:#b45309;margin-top:2px;">★ رئيس المستوى: ${escapePdfHtml(headEval.name)}</div>`
+                    : ''
+                }</td>`,
                 juzs: `<td style="padding:8px 10px;border:1px solid #cbd5e1;font-weight:700;">${escapePdfHtml(formatJuzsOrSurahsDisplay(lvl.juzsOrSurahs))}</td>`,
                 segments: `<td style="padding:8px 10px;border:1px solid #cbd5e1;text-align:center;font-weight:800;">${lvl.segmentsCount} مقاطع × ${lvl.linesPerSegment} أسطر</td>`,
                 maxScore: `<td style="padding:8px 10px;border:1px solid #cbd5e1;text-align:center;font-weight:800;">${lvl.maxScore}</td>`,
@@ -2050,23 +2091,42 @@ export default function CompetitionManager({
       },
     ];
 
+    const evalIdMap = new Map<number, number>();
+    const clonedEvaluators: CompetitionEvaluator[] =
+      sourceComp && options?.copyEvaluators
+        ? (sourceComp.evaluators || []).map((ev, idx) => {
+            const newEvalId = baseTime + idx + 1;
+            evalIdMap.set(Number(ev.id), newEvalId);
+            return {
+              ...ev,
+              id: newEvalId,
+              levelIds: [...(ev.levelIds || [])],
+            };
+          })
+        : [];
+
     const clonedLevels =
       sourceComp && (sourceComp.levels || []).length > 0
         ? deepCloneLevels(sourceComp.levels).map(lvl => ({
             ...lvl,
+            headEvaluatorId:
+              options?.copyEvaluators && lvl.headEvaluatorId
+                ? evalIdMap.get(Number(lvl.headEvaluatorId))
+                : undefined,
+            committees: lvl.committees
+              ? lvl.committees.map(c => ({
+                  ...c,
+                  evaluatorIds: options?.copyEvaluators
+                    ? (c.evaluatorIds || [])
+                        .map(oldId => evalIdMap.get(Number(oldId)))
+                        .filter((v): v is number => v !== undefined)
+                    : [],
+                }))
+              : undefined,
             errorCategories: compErrorCategories.map(c => ({ ...c })),
             errors: compErrors.map(e => ({ ...e })),
           }))
         : defaultLevels;
-
-    const clonedEvaluators: CompetitionEvaluator[] =
-      sourceComp && options?.copyEvaluators
-        ? (sourceComp.evaluators || []).map((ev, idx) => ({
-            ...ev,
-            id: baseTime + idx + 1,
-            levelIds: [...(ev.levelIds || [])],
-          }))
-        : [];
 
     const clonedParticipants: CompetitionParticipant[] =
       sourceComp && options?.copyParticipants
@@ -2338,6 +2398,16 @@ export default function CompetitionManager({
           >
             <Printer size={15} className="shrink-0" />
             <span>تصدير PDF</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => exportCommitteesDistributionPDF(activeCompetition, showToast)}
+            className="min-h-[44px] text-xs font-black py-2 px-3 rounded-xl flex items-center justify-center gap-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-300 dark:bg-indigo-950/60 dark:text-indigo-200 dark:border-indigo-800 transition active:scale-95 cursor-pointer whitespace-nowrap"
+            title="تصدير كشف توزيع اللجان وأعضائها والمستويات ورؤساء المستويات بصيغة PDF"
+          >
+            <Users size={15} className="shrink-0" />
+            <span>توزيع اللجان PDF</span>
           </button>
 
           <button
@@ -3157,6 +3227,15 @@ function CompetitionSettings({
               <Printer size={17} className="shrink-0" />
               <span>تصدير / طباعة الإعدادات (PDF)</span>
             </button>
+            <button
+              type="button"
+              onClick={() => exportCommitteesDistributionPDF(comp, context?.showToast)}
+              className="col-span-2 sm:col-span-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition active:scale-95 shadow-sm cursor-pointer whitespace-nowrap"
+              title="تصدير وثيقة توزيع اللجان وأعضائها والمستويات ورؤساء المستويات بصيغة PDF"
+            >
+              <Users size={17} className="shrink-0" />
+              <span>تصدير توزيع اللجان (PDF)</span>
+            </button>
           </div>
         </div>
 
@@ -3289,6 +3368,24 @@ function CompetitionSettings({
                           {formatJuzsOrSurahsDisplay(lvl.juzsOrSurahs) || 'غير محدد'}
                         </span>
                       </div>
+                      {(() => {
+                        const headEv = getLevelHeadEvaluator(comp, lvl);
+                        return (
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-slate-600 dark:text-slate-400 flex items-center gap-1">
+                              <Crown size={13} className="text-amber-500 shrink-0" />
+                              <span>رئيس المستوى:</span>
+                            </span>
+                            {headEv ? (
+                              <span className="px-2 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-950 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-800 font-black text-[11px]">
+                                {headEv.name}
+                              </span>
+                            ) : (
+                              <span className="text-[11px] font-bold text-slate-400">غير محدد</span>
+                            )}
+                          </div>
+                        );
+                      })()}
                       <div className="grid grid-cols-3 gap-1.5 pt-1 text-center">
                         <div className="p-1.5 rounded-lg bg-white/90 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700">
                           <span className="text-[10px] font-bold text-slate-500 block">المقاطع</span>
@@ -4272,6 +4369,30 @@ function LevelEditor({
     context?.showToast(
       `تم نقل (${selectedIds.length}) متسابق إلى ${targetComm?.name || 'اللجنة المحددة'}`,
       'success'
+    );
+  };
+
+  const handleSetLevelHeadEvaluator = (
+    level: CompetitionLevel,
+    headEvaluatorIdRaw: string
+  ) => {
+    const parsedId = headEvaluatorIdRaw ? Number(headEvaluatorIdRaw) : undefined;
+    const nextLevels = levels.map(l =>
+      Number(l.id) === Number(level.id) ? { ...l, headEvaluatorId: parsedId } : l
+    );
+    setLevels(nextLevels);
+    onUpdate({
+      ...comp,
+      levels: nextLevels,
+    });
+    const chosenEv = parsedId
+      ? (comp.evaluators || []).find(e => Number(e.id) === parsedId)
+      : null;
+    context?.showToast(
+      chosenEv
+        ? `تم تعيين «${chosenEv.name}» رئيساً لـ «${level.name}» بنجاح!`
+        : `تم إلغاء تعيين رئيس مستوى «${level.name}».`,
+      chosenEv ? 'success' : 'info'
     );
   };
 
@@ -5844,8 +5965,70 @@ function LevelEditor({
                     c => Number(c.id) !== Number(activeCommittee?.id)
                   );
 
+                  const levelHeadEvaluator = getLevelHeadEvaluator(comp, level);
+                  const assignedLevelEvaluatorIds = new Set<number>([
+                    ...levelCommittees.flatMap(c => (c.evaluatorIds || []).map(Number)),
+                    ...sortedLevelEvaluators
+                      .filter(ev => {
+                        const ids = Array.isArray(ev.levelIds) ? ev.levelIds.map(Number) : [];
+                        return ids.length === 0 || ids.includes(Number(level.id));
+                      })
+                      .map(ev => Number(ev.id)),
+                  ]);
+                  const evaluatorsInThisLevel = sortedLevelEvaluators.filter(ev =>
+                    assignedLevelEvaluatorIds.has(Number(ev.id))
+                  );
+                  const otherCompEvaluators = sortedLevelEvaluators.filter(
+                    ev => !assignedLevelEvaluatorIds.has(Number(ev.id))
+                  );
+
                   return (
                     <div className={`p-3.5 sm:p-4 rounded-2xl space-y-3.5 ${levelTheme.participantsBox}`}>
+                      {/* شريط تعيين رئيس المستوى من المقيمين */}
+                      <div className="bg-amber-50/80 dark:bg-amber-950/30 p-3 rounded-2xl border-2 border-amber-300/90 dark:border-amber-800/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-2xs">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <div className="w-8 h-8 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-2xs">
+                            <Crown size={16} />
+                          </div>
+                          <div className="min-w-0">
+                            <span className="text-xs font-black text-amber-950 dark:text-amber-200 block">
+                              رئيس المستوى من المقيمين
+                            </span>
+                            <span className="text-[11px] font-bold text-amber-800/90 dark:text-amber-300/80 block truncate">
+                              {levelHeadEvaluator
+                                ? `الرئيس الحالي: ${levelHeadEvaluator.name}`
+                                : 'اختر أحد المقيمين لتعيينه رئيساً لهذا المستوى'}
+                            </span>
+                          </div>
+                        </div>
+
+                        <select
+                          value={level.headEvaluatorId ? String(level.headEvaluatorId) : ''}
+                          onChange={e => handleSetLevelHeadEvaluator(level, e.target.value)}
+                          className="w-full sm:w-64 min-h-[42px] border-2 border-amber-400 dark:border-amber-700 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 font-black text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-amber-500 cursor-pointer"
+                        >
+                          <option value="">-- بدون تحديد رئيس للمستوى --</option>
+                          {evaluatorsInThisLevel.length > 0 && (
+                            <optgroup label="مقيمو هذا المستوى">
+                              {evaluatorsInThisLevel.map(ev => (
+                                <option key={ev.id} value={ev.id}>
+                                  ★ {ev.name}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                          {otherCompEvaluators.length > 0 && (
+                            <optgroup label="بقية مقيمي المسابقة">
+                              {otherCompEvaluators.map(ev => (
+                                <option key={ev.id} value={ev.id}>
+                                  {ev.name}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                        </select>
+                      </div>
+
                       {/* 1. شريط اللجان داخل المستوى + زر إضافة لجنة + زر التقسيم التلقائي بالتساوي */}
                       <div className="bg-white dark:bg-slate-900 p-3 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-3 shadow-2xs">
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -6055,6 +6238,9 @@ function LevelEditor({
                                 )
                                   .map(Number)
                                   .includes(Number(ev.id));
+                                const isLevelHead =
+                                  level.headEvaluatorId !== undefined &&
+                                  Number(level.headEvaluatorId) === Number(ev.id);
                                 return (
                                   <button
                                     key={ev.id}
@@ -6068,17 +6254,28 @@ function LevelEditor({
                                     }
                                     className={`px-2.5 py-1 rounded-xl text-xs font-black flex items-center gap-1 transition active:scale-95 cursor-pointer border ${
                                       isAssignedToComm
-                                        ? 'bg-emerald-700 text-white border-emerald-700 shadow-2xs'
+                                        ? isLevelHead
+                                          ? 'bg-amber-600 text-white border-amber-700 shadow-2xs'
+                                          : 'bg-emerald-700 text-white border-emerald-700 shadow-2xs'
                                         : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700'
                                     }`}
                                   >
-                                    <Check
-                                      size={12}
-                                      className={
-                                        isAssignedToComm ? 'opacity-100' : 'opacity-25'
-                                      }
-                                    />
+                                    {isLevelHead ? (
+                                      <Crown size={12} className="shrink-0 text-amber-200" />
+                                    ) : (
+                                      <Check
+                                        size={12}
+                                        className={
+                                          isAssignedToComm ? 'opacity-100' : 'opacity-25'
+                                        }
+                                      />
+                                    )}
                                     <span>{ev.name}</span>
+                                    {isLevelHead && (
+                                      <span className="text-[9px] px-1 py-0.2 rounded bg-black/20">
+                                        رئيس
+                                      </span>
+                                    )}
                                   </button>
                                 );
                               })}
@@ -7497,6 +7694,15 @@ function CompetitionEvaluators({
               <Printer size={15} />
               <span>تصدير / طباعة PDF</span>
             </button>
+            <button
+              type="button"
+              onClick={() => exportCommitteesDistributionPDF(comp, context?.showToast)}
+              className="min-h-[40px] px-3 py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white font-black text-xs flex items-center justify-center gap-1.5 transition active:scale-95 shadow-2xs cursor-pointer"
+              title="تصدير وثيقة توزيع اللجان وأعضائها والمستويات ورؤساء المستويات بصيغة PDF"
+            >
+              <Users size={15} />
+              <span>توزيع اللجان PDF</span>
+            </button>
           </div>
         </div>
 
@@ -7931,11 +8137,19 @@ function CompetitionEvaluators({
         {/* قسم مراجعة تقسيم اللجان حسب المستويات للمشرف (مناسب للهاتف والكمبيوتر) */}
         {(comp.levels || []).length > 0 && (
           <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3 mt-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <h5 className="font-black text-xs sm:text-sm text-emerald-950 dark:text-emerald-300 flex items-center gap-1.5">
                 <Award size={16} className="text-amber-600 shrink-0" />
-                <span>مراجعة تقسيم لجان المقيمين حسب المستويات ({(comp.levels || []).length} مستويات)</span>
+                <span>مراجعة تقسيم لجان المقيمين ورؤساء المستويات ({(comp.levels || []).length} مستويات)</span>
               </h5>
+              <button
+                type="button"
+                onClick={() => exportCommitteesDistributionPDF(comp, context?.showToast)}
+                className="min-h-[40px] px-3.5 py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white font-black text-xs flex items-center justify-center gap-1.5 transition active:scale-95 shadow-xs cursor-pointer shrink-0"
+              >
+                <Printer size={15} />
+                <span>تصدير توزيع اللجان والمستويات (PDF)</span>
+              </button>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -7953,6 +8167,10 @@ function CompetitionEvaluators({
                 const levelParticipantsCount = (comp.participants || []).filter(
                   p => p.levelId === lvl.id
                 ).length;
+                const levelHeadEval = getLevelHeadEvaluator(comp, lvl);
+                const otherEvalsForSelect = sortedCompEvaluators.filter(
+                  ev => !levelEvaluators.some(le => Number(le.id) === Number(ev.id))
+                );
 
                 return (
                   <div
@@ -7978,6 +8196,63 @@ function CompetitionEvaluators({
                         المقرر: {formatJuzsOrSurahsDisplay(lvl.juzsOrSurahs)}
                       </div>
 
+                      {/* تعيين / عرض رئيس المستوى مباشرة */}
+                      <div className="p-2 rounded-xl bg-amber-50/90 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-800 space-y-1.5">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[10px] font-black text-amber-950 dark:text-amber-300 flex items-center gap-1">
+                            <Crown size={12} className="text-amber-600 dark:text-amber-400 shrink-0" />
+                            <span>رئيس المستوى:</span>
+                          </span>
+                          {levelHeadEval && (
+                            <span className="text-[10px] font-black text-amber-900 dark:text-amber-200 truncate">
+                              {levelHeadEval.name}
+                            </span>
+                          )}
+                        </div>
+                        <select
+                          value={lvl.headEvaluatorId ? String(lvl.headEvaluatorId) : ''}
+                          onChange={e => {
+                            const val = e.target.value ? Number(e.target.value) : undefined;
+                            const nextLevels = (comp.levels || []).map(item =>
+                              Number(item.id) === Number(lvl.id)
+                                ? { ...item, headEvaluatorId: val }
+                                : item
+                            );
+                            onUpdate({ ...comp, levels: nextLevels });
+                            const picked = val
+                              ? (comp.evaluators || []).find(ev => Number(ev.id) === val)
+                              : null;
+                            context?.showToast(
+                              picked
+                                ? `تم تعيين «${picked.name}» رئيساً لـ «${lvl.name}»!`
+                                : `تم إلغاء رئيس مستوى «${lvl.name}».`,
+                              picked ? 'success' : 'info'
+                            );
+                          }}
+                          className="w-full min-h-[34px] border border-amber-300 dark:border-amber-700 px-2 py-1 rounded-lg bg-white dark:bg-slate-900 font-bold text-[11px] text-slate-900 dark:text-white cursor-pointer"
+                        >
+                          <option value="">-- اختر رئيس المستوى --</option>
+                          {levelEvaluators.length > 0 && (
+                            <optgroup label="مقيمو هذا المستوى">
+                              {levelEvaluators.map(ev => (
+                                <option key={ev.id} value={ev.id}>
+                                  ★ {ev.name}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                          {otherEvalsForSelect.length > 0 && (
+                            <optgroup label="بقية مقيمي المسابقة">
+                              {otherEvalsForSelect.map(ev => (
+                                <option key={ev.id} value={ev.id}>
+                                  {ev.name}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                        </select>
+                      </div>
+
                       <div className="space-y-1.5">
                         {lvlCommittees.map(comm => {
                           const commEvals = levelEvaluators.filter(ev =>
@@ -7997,14 +8272,28 @@ function CompetitionEvaluators({
                               </span>
                               {effectiveCommEvals.length > 0 ? (
                                 <div className="flex flex-wrap gap-1">
-                                  {effectiveCommEvals.map(ev => (
-                                    <span
-                                      key={ev.id}
-                                      className="px-2 py-0.5 rounded-lg bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-200 text-[11px] font-black border border-slate-300 dark:border-slate-700"
-                                    >
-                                      {ev.name}
-                                    </span>
-                                  ))}
+                                  {effectiveCommEvals.map(ev => {
+                                    const isHead =
+                                      levelHeadEval && Number(levelHeadEval.id) === Number(ev.id);
+                                    return (
+                                      <span
+                                        key={ev.id}
+                                        className={`px-2 py-0.5 rounded-lg text-[11px] font-black border inline-flex items-center gap-1 ${
+                                          isHead
+                                            ? 'bg-amber-100 dark:bg-amber-950 text-amber-950 dark:text-amber-200 border-amber-400 dark:border-amber-700'
+                                            : 'bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-200 border-slate-300 dark:border-slate-700'
+                                        }`}
+                                      >
+                                        {isHead && <Crown size={11} className="text-amber-600 dark:text-amber-400 shrink-0" />}
+                                        <span>{ev.name}</span>
+                                        {isHead && (
+                                          <span className="text-[9px] text-amber-800 dark:text-amber-300">
+                                            (رئيس)
+                                          </span>
+                                        )}
+                                      </span>
+                                    );
+                                  })}
                                 </div>
                               ) : (
                                 <span className="text-[10px] font-bold text-rose-600 dark:text-rose-400">

@@ -38,6 +38,8 @@ export const Settings: React.FC = () => {
     setSupervisorPassword,
     deleteAllData,
     firebaseConnectionStatus,
+    activeCompetitionId,
+    darkMode,
   } = context;
 
   const [nameInput, setNameInput] = useState(appName || DEFAULT_APP_NAME);
@@ -88,27 +90,125 @@ export const Settings: React.FC = () => {
   };
 
   const handleExportBackup = () => {
+    let setupPdfColumns: Record<string, any> | undefined;
+    try {
+      const rawPdfCols = localStorage.getItem('competitionSetupPdfVisibleColumns_v1');
+      if (rawPdfCols) setupPdfColumns = JSON.parse(rawPdfCols);
+    } catch {
+      // ignore storage error
+    }
+
+    // ضمان تضمين جميع التفاصيل بالكامل (المستويات، رؤساء المستويات، اللجان، المقيمين، كلمات المرور، المشاركين، التقييمات، البث المباشر، المقاطع اليدوية، والأخطاء)
+    const fullCompetitions = (competitions || []).map(comp => ({
+      ...comp,
+      evaluatorPasswordMode:
+        comp.evaluatorPasswordMode === 'individual' ? 'individual' : 'shared',
+      sharedEvaluatorPassword:
+        String(comp.sharedEvaluatorPassword ?? '').trim() || '1234',
+      levels: (comp.levels || []).map(lvl => ({
+        ...lvl,
+        headEvaluatorId:
+          lvl.headEvaluatorId && Number(lvl.headEvaluatorId) > 0
+            ? Number(lvl.headEvaluatorId)
+            : undefined,
+        committees: Array.isArray(lvl.committees)
+          ? lvl.committees.map(c => ({
+              id: Number(c.id),
+              name: String(c.name || ''),
+              evaluatorIds: (c.evaluatorIds || []).map(Number),
+            }))
+          : undefined,
+        errors: Array.isArray(lvl.errors) ? lvl.errors : [],
+        errorCategories: Array.isArray(lvl.errorCategories) ? lvl.errorCategories : [],
+      })),
+      evaluators: (comp.evaluators || []).map(ev => ({
+        ...ev,
+        id: Number(ev.id),
+        levelIds: (ev.levelIds || []).map(Number),
+        allowedEditLevelIds: Array.isArray(ev.allowedEditLevelIds)
+          ? ev.allowedEditLevelIds.map(Number)
+          : [],
+      })),
+      participants: (comp.participants || []).map(p => ({
+        ...p,
+        id: Number(p.id),
+        levelId: Number(p.levelId),
+        committeeId:
+          p.committeeId !== undefined && p.committeeId !== null
+            ? Number(p.committeeId)
+            : undefined,
+      })),
+      evaluations: (comp.evaluations || []).map(ev => ({
+        ...ev,
+        segments: Array.isArray(ev.segments) ? ev.segments : [],
+      })),
+      errors: Array.isArray(comp.errors) ? comp.errors : [],
+      errorCategories: Array.isArray(comp.errorCategories) ? comp.errorCategories : [],
+      manualPassages: Array.isArray(comp.manualPassages) ? comp.manualPassages : [],
+      liveShare: comp.liveShare ? { ...comp.liveShare } : undefined,
+    }));
+
+    const totalLevels = fullCompetitions.reduce((s, c) => s + (c.levels?.length || 0), 0);
+    const totalCommittees = fullCompetitions.reduce(
+      (s, c) =>
+        s +
+        (c.levels || []).reduce(
+          (ls, l) => ls + (Array.isArray(l.committees) ? l.committees.length : 0),
+          0
+        ),
+      0
+    );
+    const totalLevelHeads = fullCompetitions.reduce(
+      (s, c) =>
+        s + (c.levels || []).filter(l => Boolean(l.headEvaluatorId)).length,
+      0
+    );
+    const totalParticipants = fullCompetitions.reduce(
+      (s, c) => s + (c.participants?.length || 0),
+      0
+    );
+    const totalEvaluations = fullCompetitions.reduce(
+      (s, c) => s + (c.evaluations?.length || 0),
+      0
+    );
+
     const backupData = {
-      version: '2.0-competitions-full',
+      version: '3.0-competitions-complete',
       exportedAt: new Date().toISOString(),
       appName,
       customLogo,
       supervisorPassword,
-      competitions,
+      activeCompetitionId,
+      darkMode,
+      setupPdfColumns,
+      backupSummary: {
+        competitionsCount: fullCompetitions.length,
+        levelsCount: totalLevels,
+        committeesCount: totalCommittees,
+        levelHeadsCount: totalLevelHeads,
+        globalEvaluatorsCount: (globalEvaluators || []).length,
+        participantsCount: totalParticipants,
+        evaluationsCount: totalEvaluations,
+      },
+      competitions: fullCompetitions,
       globalEvaluators,
       users,
     };
+
     const blob = new Blob([JSON.stringify(backupData, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     const dateStr = new Date().toISOString().slice(0, 10);
     a.href = url;
-    a.download = `نسخة_كاملة_المسابقات_المقيمين_الشعار_${dateStr}.json`;
+    a.download = `نسخة_احتياطية_شاملة_المسابقات_واللجان_${dateStr}.json`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
-    showFeedback('success', 'تم تصدير النسخة الاحتياطية الشاملة لجميع المسابقات والمقيمين والإعدادات بنجاح');
+    showFeedback(
+      'success',
+      `تم تصدير النسخة الاحتياطية الشاملة بالكامل (${fullCompetitions.length} مسابقة، ${totalLevels} مستوى، ${totalCommittees} لجنة، ${totalLevelHeads} رئيس مستوى، ${totalParticipants} متسابق، ${totalEvaluations} تقييم، مع كلمات المرور وروابط البث والإعدادات).`
+    );
   };
 
   const handleImportBackup = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -119,15 +219,26 @@ export const Settings: React.FC = () => {
     reader.onload = () => {
       try {
         const parsed = JSON.parse(String(reader.result));
+        const importedComps = Array.isArray(parsed.competitions) ? parsed.competitions : competitions;
         importFullBackup({
-          competitions: Array.isArray(parsed.competitions) ? parsed.competitions : competitions,
+          competitions: importedComps,
           users: Array.isArray(parsed.users) ? parsed.users : users,
           globalEvaluators: Array.isArray(parsed.globalEvaluators) ? parsed.globalEvaluators : globalEvaluators,
           customLogo: parsed.customLogo !== undefined ? parsed.customLogo : customLogo,
           supervisorPassword: parsed.supervisorPassword || supervisorPassword,
           appName: parsed.appName || appName,
+          activeCompetitionId:
+            parsed.activeCompetitionId !== undefined ? parsed.activeCompetitionId : activeCompetitionId,
+          setupPdfColumns:
+            parsed.setupPdfColumns && typeof parsed.setupPdfColumns === 'object'
+              ? parsed.setupPdfColumns
+              : undefined,
+          darkMode: typeof parsed.darkMode === 'boolean' ? parsed.darkMode : undefined,
         });
-        showFeedback('success', 'تم استيراد واستعادة جميع بيانات المسابقات والمقيمين والشعار بنجاح');
+        showFeedback(
+          'success',
+          `تم استيراد واستعادة النسخة الاحتياطية بالكامل (${importedComps.length} مسابقة مع توزيع اللجان ورؤساء المستويات والمقيمين وكلمات المرور والمتسابقين والتقييمات والإعدادات).`
+        );
       } catch {
         showFeedback('error', 'ملف النسخة الاحتياطية غير صالح');
       }
@@ -246,8 +357,8 @@ export const Settings: React.FC = () => {
         <h3 className="text-sm sm:text-base font-extrabold text-emerald-950 dark:text-amber-400 mb-1">
           النسخ الاحتياطي وإدارة بيانات المسابقات
         </h3>
-        <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">
-          حفظ نسخة احتياطية لجميع المسابقات القرآنية والمتسابقين والمقيمين والنتائج أو استعادتها
+        <p className="text-xs text-slate-500 dark:text-slate-400 mb-4 leading-relaxed">
+          حفظ نسخة احتياطية شاملة تتضمن جميع المسابقات، المستويات، رؤساء المستويات، توزيع اللجان، المقيمين وكلمات المرور، المتسابقين، التقييمات والنتائج، المقاطع اليدوية، إعدادات البث المباشر، وإعدادات الأعمدة والشعار أو استعادتها بالكامل.
         </p>
 
         <div className="flex flex-col sm:flex-row flex-wrap gap-2.5">

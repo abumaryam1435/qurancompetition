@@ -132,11 +132,20 @@ const normalizeCompetition = (c: any): Competition =>
             evaluatorIds: toArray<number>(comm?.evaluatorIds).map(Number),
           }))
         : undefined,
+      headEvaluatorId:
+        l?.headEvaluatorId !== undefined &&
+        l?.headEvaluatorId !== null &&
+        Number(l.headEvaluatorId) > 0
+          ? Number(l.headEvaluatorId)
+          : undefined,
     })),
     evaluators: toArray<any>(c?.evaluators).map(ev => ({
       ...ev,
       id: Number(ev?.id || Date.now()),
       levelIds: toArray<number>(ev?.levelIds).map(Number),
+      allowedEditLevelIds: ev?.allowedEditLevelIds
+        ? toArray<number>(ev.allowedEditLevelIds).map(Number)
+        : undefined,
     })),
     participants: toArray<any>(c?.participants).map(p => ({
       ...p,
@@ -1050,6 +1059,10 @@ const App: React.FC = () => {
         );
       }
 
+      if (normalizedComps.length > 0) {
+        void persistCompetitionsDirectlyToCloud(normalizedComps);
+      }
+
       setData({
         users: usersList,
         competitions: normalizedComps,
@@ -1057,11 +1070,30 @@ const App: React.FC = () => {
       if (evaluatorsList.length > 0) {
         updateGlobalEvaluators(evaluatorsList);
       }
+      if (d.activeCompetitionId !== undefined) {
+        const matched = normalizedComps.find(c => String(c.id) === String(d.activeCompetitionId));
+        if (matched) {
+          setActiveCompetitionId(matched.id);
+        }
+      }
+      if (d.setupPdfColumns && typeof d.setupPdfColumns === 'object') {
+        try {
+          safeLocalStorage.setItem(
+            'competitionSetupPdfVisibleColumns_v1',
+            JSON.stringify(d.setupPdfColumns)
+          );
+        } catch {
+          // ignore storage error
+        }
+      }
+      if (typeof d.darkMode === 'boolean') {
+        setDarkMode(d.darkMode);
+      }
       if (d.appName) setAppNameState(d.appName);
       if (d.customLogo !== undefined) setCustomLogoState(d.customLogo);
       if (d.supervisorPassword) setSupervisorPasswordState(d.supervisorPassword);
     },
-    [updateGlobalEvaluators]
+    [updateGlobalEvaluators, setActiveCompetitionId]
   );
 
   const setAppName = useCallback(
