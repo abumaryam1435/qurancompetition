@@ -58,7 +58,8 @@ import LiveShareControlPanel from './LiveShareControlPanel';
 import LiveExecutiveDashboard from './LiveExecutiveDashboard';
 import LiveBroadcastStudio from './LiveBroadcastStudio';
 import DeletedCompetitionsRestoreModal from './DeletedCompetitionsRestoreModal';
-import { ensureLiveShareConfig } from '../../utils/liveShareUrl';
+import AttendanceCertificateTab from './AttendanceCertificateTab';
+import { ensureLiveShareConfig, generateLiveShareToken } from '../../utils/liveShareUrl';
 import DhahirahCommitteeRestoreCard from './DhahirahCommitteeRestoreCard';
 import { exportCommitteesDistributionPDF } from '../../utils/committeesPdfExport';
 import {
@@ -904,10 +905,14 @@ function exportCompetitionSetupExcel(
     const headEval = getLevelHeadEvaluator(comp, lvl);
     const committeesDetailText = lvlCommittees
       .map(c => {
+        const cHead = c.headEvaluatorId
+          ? evaluators.find(ev => Number(ev.id) === Number(c.headEvaluatorId))
+          : null;
         const cEvals = evaluators
           .filter(ev => (c.evaluatorIds || []).map(Number).includes(Number(ev.id)))
           .map(e => e.name);
-        return `${c.name}: ${cEvals.length > 0 ? cEvals.join('، ') : 'لم يسند مقيم'}`;
+        const headSuffix = cHead ? ` [رئيس اللجنة: ${cHead.name}]` : '';
+        return `${c.name}${headSuffix}: ${cEvals.length > 0 ? cEvals.join('، ') : 'لم يسند مقيم'}`;
       })
       .join(' | ');
     return {
@@ -2037,7 +2042,7 @@ export default function CompetitionManager({
   const [isViewingDetails, setIsViewingDetails] = useState<boolean>(false);
 
   const [activeTab, setActiveTab] = useState<
-    'general' | 'settings' | 'evaluators' | 'participants' | 'reports'
+    'general' | 'settings' | 'evaluators' | 'participants' | 'reports' | 'attendance'
   >('settings');
   const [setupPdfColumns, setSetupPdfColumns] = useState<SetupPdfColumnConfig>(() =>
     loadSetupPdfColumns()
@@ -2051,6 +2056,10 @@ export default function CompetitionManager({
   const [broadcastCompId, setBroadcastCompId] = useState<string | null>(null);
   const [showRestoreArchiveModal, setShowRestoreArchiveModal] = useState<boolean>(false);
   const [deletedArchiveCount, setDeletedArchiveCount] = useState<number>(0);
+  const [pendingActivationSwitch, setPendingActivationSwitch] = useState<{
+    targetComp: Competition;
+    currentlyActiveComps: Competition[];
+  } | null>(null);
 
   const handleChangeSetupPdfColumns = (next: SetupPdfColumnConfig) => {
     setSetupPdfColumns(next);
@@ -2106,13 +2115,18 @@ export default function CompetitionManager({
 
   const handleRestoreCompetitionFromArchive = (restoredComp: Competition) => {
     const hasSameId = competitions.some(c => String(c.id) === String(restoredComp.id));
+    const hasAnotherActive = competitions.some(c => c.isActive);
     const compToInsert: Competition = hasSameId
       ? {
           ...restoredComp,
           id: String(Date.now()),
           name: `${restoredComp.name} (مستعادة)`,
+          isActive: hasAnotherActive ? false : Boolean(restoredComp.isActive),
         }
-      : { ...restoredComp };
+      : {
+          ...restoredComp,
+          isActive: hasAnotherActive ? false : Boolean(restoredComp.isActive),
+        };
 
     updateCompetitions([compToInsert, ...competitions]);
   };
@@ -2176,6 +2190,10 @@ export default function CompetitionManager({
             committees: lvl.committees
               ? lvl.committees.map(c => ({
                   ...c,
+                  headEvaluatorId:
+                    options?.copyEvaluators && c.headEvaluatorId
+                      ? evalIdMap.get(Number(c.headEvaluatorId))
+                      : undefined,
                   evaluatorIds: options?.copyEvaluators
                     ? (c.evaluatorIds || [])
                         .map(oldId => evalIdMap.get(Number(oldId)))
@@ -2196,11 +2214,13 @@ export default function CompetitionManager({
           }))
         : [];
 
+    const hasAlreadyActiveCompetition = competitions.some(c => c.isActive);
+
     const newComp: Competition = {
       id: baseTime.toString(),
       name,
       seasonText: sourceComp?.seasonText || 'الموسم الثالث عشر - لعام 1447 هـ / 2026 م',
-      isActive: true,
+      isActive: !hasAlreadyActiveCompetition,
       evaluatorPasswordMode:
         sourceComp?.evaluatorPasswordMode === 'individual' ? 'individual' : 'shared',
       sharedEvaluatorPassword:
@@ -2219,6 +2239,14 @@ export default function CompetitionManager({
       evaluators: clonedEvaluators,
       participants: clonedParticipants,
       evaluations: [],
+      attendanceCertificate: sourceComp?.attendanceCertificate
+        ? {
+            ...sourceComp.attendanceCertificate,
+            shareEnabled: false,
+            shareToken: generateLiveShareToken(12),
+            updatedAt: baseTime,
+          }
+        : undefined,
     };
 
     // وضع أحدث مسابقة في أعلى القائمة
@@ -2230,13 +2258,20 @@ export default function CompetitionManager({
       setIsViewingDetails(true);
     }
 
+    const inactiveHint = hasAlreadyActiveCompetition
+      ? ' (أُضيفت غير مفعّلة لوجود مسابقة أخرى مفعّلة حالياً، ويمكنك تفعيلها متى شئت)'
+      : '';
+
     if (sourceComp) {
       showToast(
-        `تم نسخ إعدادات ومستويات "${sourceComp.name}" إلى "${name}" بنجاح!`,
+        `تم نسخ إعدادات ومستويات "${sourceComp.name}" إلى "${name}" بنجاح!${inactiveHint}`,
         'success'
       );
     } else {
-      showToast('تمت إضافة المسابقة الجديدة أعلى القائمة بنجاح! انقر عليها لتعديل تفاصيلها.', 'success');
+      showToast(
+        `تمت إضافة المسابقة الجديدة أعلى القائمة بنجاح!${inactiveHint}`,
+        'success'
+      );
     }
   };
 
@@ -2250,16 +2285,56 @@ export default function CompetitionManager({
     const targetComp = competitions.find(c => c.id === compId);
     if (!targetComp) return;
     const nextActive = targetState !== undefined ? targetState : !targetComp.isActive;
+
+    // منع تفعيل أكثر من مسابقة في نفس الوقت — طلب تأكيد المشرف قبل إلغاء تفعيل السابقة
+    if (nextActive) {
+      const otherActiveComps = competitions.filter(c => c.id !== compId && c.isActive);
+      if (otherActiveComps.length > 0) {
+        setPendingActivationSwitch({
+          targetComp,
+          currentlyActiveComps: otherActiveComps,
+        });
+        return;
+      }
+
+      updateCompetitions(
+        competitions.map(c => ({
+          ...c,
+          isActive: c.id === compId,
+        }))
+      );
+      showToast(
+        `تم تفعيل المسابقة "${targetComp.name}"! يمكن للمقيمين الآن تسجيل الدخول والاطلاع على أسماء المشاركين.`,
+        'success'
+      );
+      return;
+    }
+
     updateCompetitions(
       competitions.map(c =>
-        c.id === compId ? { ...c, isActive: nextActive } : c
+        c.id === compId ? { ...c, isActive: false } : c
       )
     );
     showToast(
-      nextActive
-        ? `تم تفعيل المسابقة "${targetComp.name}"! يمكن للمقيمين الآن تسجيل الدخول والاطلاع على أسماء المشاركين.`
-        : `تم إيقاف تفعيل المسابقة "${targetComp.name}". لن يتمكن المقيمون من الدخول أو رؤية أسماء المشاركين.`,
-      nextActive ? 'success' : 'info'
+      `تم إيقاف تفعيل المسابقة "${targetComp.name}". لن يتمكن المقيمون من الدخول أو رؤية أسماء المشاركين.`,
+      'info'
+    );
+  };
+
+  const handleConfirmActivationSwitch = () => {
+    if (!pendingActivationSwitch) return;
+    const { targetComp, currentlyActiveComps } = pendingActivationSwitch;
+    updateCompetitions(
+      competitions.map(c => ({
+        ...c,
+        isActive: c.id === targetComp.id,
+      }))
+    );
+    const prevNames = currentlyActiveComps.map(c => `«${c.name}»`).join(' و ');
+    setPendingActivationSwitch(null);
+    showToast(
+      `تم إلغاء تفعيل ${prevNames} وتفعيل مسابقة «${targetComp.name}» بنجاح!`,
+      'success'
     );
   };
 
@@ -2373,6 +2448,94 @@ export default function CompetitionManager({
         showToast={showToast}
         onEntriesCountChange={setDeletedArchiveCount}
       />
+
+      {/* نافذة تأكيد تبديل المسابقة المفعّلة (منع تفعيل أكثر من مسابقة في نفس الوقت) */}
+      {pendingActivationSwitch && (
+        <div
+          className="fixed inset-0 z-[10005] flex justify-center items-center p-3 sm:p-6 overflow-hidden animate-in fade-in duration-200"
+          role="dialog"
+          aria-modal="true"
+          dir="rtl"
+        >
+          <div
+            className="absolute inset-0 bg-black/70 backdrop-blur-sm"
+            onClick={() => setPendingActivationSwitch(null)}
+            aria-hidden="true"
+          />
+          <div
+            className="relative bg-white dark:bg-slate-900 rounded-3xl shadow-2xl w-[94vw] sm:w-full max-w-md border-2 border-amber-400/50 dark:border-amber-600/50 z-[10006] overflow-hidden animate-in zoom-in-95 duration-200"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="bg-gradient-to-l from-amber-600 via-amber-500 to-emerald-700 p-4 sm:p-5 text-white flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-10 h-10 rounded-2xl bg-white/20 border border-white/30 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-5 h-5 text-white" />
+                </div>
+                <h3 className="text-sm sm:text-base font-black leading-snug">
+                  تأكيد تبديل المسابقة المفعّلة
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingActivationSwitch(null)}
+                className="p-1.5 rounded-full hover:bg-white/20 transition cursor-pointer shrink-0"
+                aria-label="إغلاق"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-6 space-y-3.5">
+              <p className="text-xs sm:text-sm font-bold text-slate-700 dark:text-slate-200 leading-relaxed">
+                لا يمكن تفعيل أكثر من مسابقة واحدة في نفس الوقت. هل تريد إلغاء تفعيل المسابقة السابقة وتفعيل المسابقة الحالية بدلاً منها؟
+              </p>
+
+              <div className="space-y-2">
+                <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 space-y-1">
+                  <span className="text-[11px] font-black text-red-700 dark:text-red-300 block">
+                    المسابقة المفعّلة حالياً (سيتم إلغاء تفعيلها):
+                  </span>
+                  {pendingActivationSwitch.currentlyActiveComps.map(c => (
+                    <div
+                      key={c.id}
+                      className="text-xs sm:text-sm font-black text-red-950 dark:text-red-100 break-words"
+                    >
+                      • {c.name}
+                    </div>
+                  ))}
+                </div>
+
+                <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 space-y-1">
+                  <span className="text-[11px] font-black text-emerald-700 dark:text-emerald-300 block">
+                    المسابقة المطلوب تفعيلها الآن:
+                  </span>
+                  <div className="text-xs sm:text-sm font-black text-emerald-950 dark:text-emerald-100 break-words">
+                    ✓ {pendingActivationSwitch.targetComp.name}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={handleConfirmActivationSwitch}
+                  className="min-h-[46px] px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 active:scale-95 text-white font-black text-xs sm:text-sm transition flex items-center justify-center gap-1.5 shadow-md cursor-pointer"
+                >
+                  <Check size={16} className="shrink-0" />
+                  <span>إلغاء السابقة وتفعيل الحالية</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPendingActivationSwitch(null)}
+                  className="min-h-[46px] px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 active:scale-95 text-slate-700 dark:text-slate-200 font-bold text-xs sm:text-sm transition flex items-center justify-center cursor-pointer"
+                >
+                  إلغاء
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 
@@ -2576,13 +2739,19 @@ export default function CompetitionManager({
           icon={<Users size={17} />}
           label={`المشاركين (${(activeCompetition.participants || []).length})`}
         />
-        <div className={!onOpenPassagesPage ? 'col-span-2 sm:col-span-1' : ''}>
+        <TabButton
+          active={activeTab === 'reports'}
+          onClick={() => setActiveTab('reports')}
+          icon={<FileText size={17} />}
+          label="التقارير والنتائج"
+        />
+        <div className={onOpenPassagesPage ? 'col-span-3 sm:col-span-1' : ''}>
           <TabButton
-            active={activeTab === 'reports'}
-            onClick={() => setActiveTab('reports')}
-            icon={<FileText size={17} />}
-            label="التقارير والنتائج"
-            fullWidthMobile={!onOpenPassagesPage}
+            active={activeTab === 'attendance'}
+            onClick={() => setActiveTab('attendance')}
+            icon={<Award size={17} />}
+            label="شهادات الحضور"
+            fullWidthMobile={Boolean(onOpenPassagesPage)}
           />
         </div>
       </div>
@@ -2593,6 +2762,9 @@ export default function CompetitionManager({
           <CompetitionSettings
             comp={activeCompetition}
             onUpdate={handleUpdateActiveComp}
+            onToggleActive={targetState =>
+              handleToggleCompetitionActive(activeCompetition.id, targetState)
+            }
             onOpenPassagesPage={onOpenPassagesPage}
             setupPdfColumns={setupPdfColumns}
             onOpenSetupPdfColumns={() => setShowSetupPdfColumnsModal(true)}
@@ -2640,6 +2812,16 @@ export default function CompetitionManager({
             onUpdate={handleUpdateActiveComp}
           />
         )}
+        {activeTab === 'attendance' && (
+          <AttendanceCertificateTab
+            comp={activeCompetition}
+            allCompetitions={competitions}
+            onUpdate={handleUpdateActiveComp}
+            showToast={showToast}
+            darkMode={darkMode}
+            onToggleDarkMode={toggleDarkMode}
+          />
+        )}
       </div>
 
       <SetupPdfColumnsModal
@@ -2672,8 +2854,10 @@ function TabButton({
       type="button"
       onClick={onClick}
       className={`${
-        fullWidthMobile ? 'w-full' : 'w-full sm:w-auto'
-      } min-h-[54px] sm:min-h-[46px] flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 px-1.5 sm:px-4 py-2 sm:py-2.5 rounded-xl font-black text-[11px] sm:text-sm transition-all active:scale-95 cursor-pointer text-center leading-tight ${
+        fullWidthMobile
+          ? 'w-full min-h-[44px] sm:min-h-[46px] flex-row gap-2 px-3 sm:px-4'
+          : 'w-full sm:w-auto min-h-[54px] sm:min-h-[46px] flex-col sm:flex-row gap-1 sm:gap-2 px-1.5 sm:px-4'
+      } flex items-center justify-center py-2 sm:py-2.5 rounded-xl font-black text-[11px] sm:text-sm transition-all active:scale-95 cursor-pointer text-center leading-tight ${
         active
           ? 'bg-emerald-700 text-white shadow-md shadow-emerald-700/20'
           : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
@@ -3158,6 +3342,7 @@ function CompetitionGeneralSettings({
 function CompetitionSettings({
   comp,
   onUpdate,
+  onToggleActive,
   onOpenPassagesPage,
   setupPdfColumns,
   onOpenSetupPdfColumns,
@@ -3167,6 +3352,7 @@ function CompetitionSettings({
 }: {
   comp: Competition;
   onUpdate: (c: Competition) => void;
+  onToggleActive: (targetState: boolean) => void;
   onOpenPassagesPage?: () => void;
   setupPdfColumns: SetupPdfColumnConfig;
   onOpenSetupPdfColumns: () => void;
@@ -3697,11 +3883,7 @@ function CompetitionSettings({
             type="button"
             onClick={() => {
               if (!comp.isActive) {
-                onUpdate({ ...comp, isActive: true });
-                context?.showToast(
-                  'تم تفعيل المسابقة! يمكن للمقيمين الآن تسجيل الدخول والاطلاع على أسماء المشاركين.',
-                  'success'
-                );
+                onToggleActive(true);
               }
             }}
             className={`min-h-[46px] px-4 py-2.5 rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition cursor-pointer border-2 ${
@@ -3718,11 +3900,7 @@ function CompetitionSettings({
             type="button"
             onClick={() => {
               if (comp.isActive) {
-                onUpdate({ ...comp, isActive: false });
-                context?.showToast(
-                  'تم إيقاف تفعيل المسابقة. لن يتمكن المقيمون من الدخول أو رؤية أسماء المشاركين.',
-                  'info'
-                );
+                onToggleActive(false);
               }
             }}
             className={`min-h-[46px] px-4 py-2.5 rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition cursor-pointer border-2 ${
@@ -4480,6 +4658,36 @@ function LevelEditor({
       chosenEv
         ? `تم تعيين «${chosenEv.name}» رئيساً لـ «${level.name}» بنجاح!`
         : `تم إلغاء تعيين رئيس مستوى «${level.name}».`,
+      chosenEv ? 'success' : 'info'
+    );
+  };
+
+  const handleSetCommitteeHeadEvaluator = (
+    level: CompetitionLevel,
+    committeeId: number,
+    headEvaluatorIdRaw: string
+  ) => {
+    const parsedId = headEvaluatorIdRaw ? Number(headEvaluatorIdRaw) : undefined;
+    const currentCommittees = resolveLevelCommittees(level, comp.evaluators || []);
+    const targetComm = currentCommittees.find(c => Number(c.id) === Number(committeeId));
+    const updatedCommittees = currentCommittees.map(c =>
+      Number(c.id) === Number(committeeId) ? { ...c, headEvaluatorId: parsedId } : c
+    );
+    const nextLevels = levels.map(l =>
+      Number(l.id) === Number(level.id) ? { ...l, committees: updatedCommittees } : l
+    );
+    setLevels(nextLevels);
+    onUpdate({
+      ...comp,
+      levels: nextLevels,
+    });
+    const chosenEv = parsedId
+      ? (comp.evaluators || []).find(e => Number(e.id) === parsedId)
+      : null;
+    context?.showToast(
+      chosenEv
+        ? `تم تعيين «${chosenEv.name}» رئيساً لـ «${targetComm?.name || 'اللجنة'}» بنجاح!`
+        : `تم إلغاء تعيين رئيس «${targetComm?.name || 'اللجنة'}».`,
       chosenEv ? 'success' : 'info'
     );
   };
@@ -6154,6 +6362,16 @@ function LevelEditor({
                                     }}
                                     className="px-3 py-2 flex items-center gap-1.5 cursor-pointer"
                                   >
+                                    {comm.headEvaluatorId && (
+                                      <Crown
+                                        size={12}
+                                        className={
+                                          isSelectedComm
+                                            ? 'text-amber-300 shrink-0'
+                                            : 'text-amber-500 shrink-0'
+                                        }
+                                      />
+                                    )}
                                     <span>{comm.name}</span>
                                     <span
                                       className={`px-1.5 py-0.5 rounded-md text-[10px] font-black ${
@@ -6208,6 +6426,92 @@ function LevelEditor({
                             </button>
                           )}
                         </div>
+
+                        {/* تعيين رئيس اللجنة النشطة (يمكن أن يتكرر الاسم كرئيس مستوى ورئيس لجنة) */}
+                        {activeCommittee && (() => {
+                          const activeCommMemberIds = new Set(
+                            (activeCommittee.evaluatorIds || []).map(Number)
+                          );
+                          const activeCommHeadEvaluator =
+                            activeCommittee.headEvaluatorId !== undefined
+                              ? sortedLevelEvaluators.find(
+                                  e => Number(e.id) === Number(activeCommittee.headEvaluatorId)
+                                ) || null
+                              : null;
+                          const commMembersForSelect = sortedLevelEvaluators.filter(ev =>
+                            activeCommMemberIds.has(Number(ev.id))
+                          );
+                          const otherLevelEvalsForComm = evaluatorsInThisLevel.filter(
+                            ev => !activeCommMemberIds.has(Number(ev.id))
+                          );
+                          const remainingCompEvalsForComm = otherCompEvaluators.filter(
+                            ev => !activeCommMemberIds.has(Number(ev.id))
+                          );
+                          return (
+                            <div className="bg-indigo-50/80 dark:bg-indigo-950/30 p-2.5 sm:p-3 rounded-xl border border-indigo-300/90 dark:border-indigo-800/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <div className="w-7 h-7 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                                  <Crown size={14} />
+                                </div>
+                                <div className="min-w-0">
+                                  <span className="text-xs font-black text-indigo-950 dark:text-indigo-200 block">
+                                    رئيس {activeCommittee.name}
+                                  </span>
+                                  <span className="text-[10.5px] font-bold text-indigo-800/90 dark:text-indigo-300/80 block truncate">
+                                    {activeCommHeadEvaluator
+                                      ? `رئيس اللجنة: ${activeCommHeadEvaluator.name}`
+                                      : 'يمكن اختيار أي مقيم (ولو كان رئيساً لمستوى أو لجنة أخرى)'}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <select
+                                value={
+                                  activeCommittee.headEvaluatorId
+                                    ? String(activeCommittee.headEvaluatorId)
+                                    : ''
+                                }
+                                onChange={e =>
+                                  handleSetCommitteeHeadEvaluator(
+                                    level,
+                                    activeCommittee.id,
+                                    e.target.value
+                                  )
+                                }
+                                className="w-full sm:w-64 min-h-[40px] border-2 border-indigo-300 dark:border-indigo-700 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 font-black text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 cursor-pointer"
+                              >
+                                <option value="">-- بدون تحديد رئيس للجنة --</option>
+                                {commMembersForSelect.length > 0 && (
+                                  <optgroup label={`أعضاء ${activeCommittee.name}`}>
+                                    {commMembersForSelect.map(ev => (
+                                      <option key={ev.id} value={ev.id}>
+                                        ★ {ev.name}
+                                      </option>
+                                    ))}
+                                  </optgroup>
+                                )}
+                                {otherLevelEvalsForComm.length > 0 && (
+                                  <optgroup label="بقية مقيمي هذا المستوى">
+                                    {otherLevelEvalsForComm.map(ev => (
+                                      <option key={ev.id} value={ev.id}>
+                                        {ev.name}
+                                      </option>
+                                    ))}
+                                  </optgroup>
+                                )}
+                                {remainingCompEvalsForComm.length > 0 && (
+                                  <optgroup label="بقية مقيمي المسابقة">
+                                    {remainingCompEvalsForComm.map(ev => (
+                                      <option key={ev.id} value={ev.id}>
+                                        {ev.name}
+                                      </option>
+                                    ))}
+                                  </optgroup>
+                                )}
+                              </select>
+                            </div>
+                          );
+                        })()}
 
                         {/* المقيمون في اللجنة النشطة (مرتبون هجائياً) + زر إضافة المقيمين في اللجنة */}
                         <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
@@ -6329,6 +6633,18 @@ function LevelEditor({
                                 const isLevelHead =
                                   level.headEvaluatorId !== undefined &&
                                   Number(level.headEvaluatorId) === Number(ev.id);
+                                const isCommitteeHead =
+                                  activeCommittee?.headEvaluatorId !== undefined &&
+                                  Number(activeCommittee.headEvaluatorId) === Number(ev.id);
+                                const isAnyHead = isLevelHead || isCommitteeHead;
+                                const headBadgeText =
+                                  isLevelHead && isCommitteeHead
+                                    ? 'رئيس المستوى واللجنة'
+                                    : isCommitteeHead
+                                    ? 'رئيس اللجنة'
+                                    : isLevelHead
+                                    ? 'رئيس المستوى'
+                                    : '';
                                 return (
                                   <button
                                     key={ev.id}
@@ -6342,14 +6658,23 @@ function LevelEditor({
                                     }
                                     className={`px-2.5 py-1 rounded-xl text-xs font-black flex items-center gap-1 transition active:scale-95 cursor-pointer border ${
                                       isAssignedToComm
-                                        ? isLevelHead
+                                        ? isAnyHead
                                           ? 'bg-amber-600 text-white border-amber-700 shadow-2xs'
                                           : 'bg-emerald-700 text-white border-emerald-700 shadow-2xs'
+                                        : isAnyHead
+                                        ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-900 dark:text-amber-200 border-amber-300 dark:border-amber-700'
                                         : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700'
                                     }`}
                                   >
-                                    {isLevelHead ? (
-                                      <Crown size={12} className="shrink-0 text-amber-200" />
+                                    {isAnyHead ? (
+                                      <Crown
+                                        size={12}
+                                        className={`shrink-0 ${
+                                          isAssignedToComm
+                                            ? 'text-amber-200'
+                                            : 'text-amber-500'
+                                        }`}
+                                      />
                                     ) : (
                                       <Check
                                         size={12}
@@ -6359,9 +6684,15 @@ function LevelEditor({
                                       />
                                     )}
                                     <span>{ev.name}</span>
-                                    {isLevelHead && (
-                                      <span className="text-[9px] px-1 py-0.2 rounded bg-black/20">
-                                        رئيس
+                                    {headBadgeText && (
+                                      <span
+                                        className={`text-[9px] px-1 py-0.2 rounded ${
+                                          isAssignedToComm
+                                            ? 'bg-black/20 text-white'
+                                            : 'bg-amber-200/70 dark:bg-amber-900 text-amber-900 dark:text-amber-200'
+                                        }`}
+                                      >
+                                        {headBadgeText}
                                       </span>
                                     )}
                                   </button>
@@ -8350,33 +8681,128 @@ function CompetitionEvaluators({
                             lvlCommittees.length === 1 && commEvals.length === 0
                               ? levelEvaluators
                               : commEvals;
+                          const commHeadEval = comm.headEvaluatorId
+                            ? (comp.evaluators || []).find(
+                                ev => Number(ev.id) === Number(comm.headEvaluatorId)
+                              ) || null
+                            : null;
+                          const commEvalIdsSet = new Set(
+                            effectiveCommEvals.map(ev => Number(ev.id))
+                          );
+                          const otherLevelEvalsForComm = levelEvaluators.filter(
+                            ev => !commEvalIdsSet.has(Number(ev.id))
+                          );
+                          const otherCompEvalsForComm = otherEvalsForSelect.filter(
+                            ev => !commEvalIdsSet.has(Number(ev.id))
+                          );
+
                           return (
                             <div
                               key={comm.id}
-                              className="p-2 rounded-xl bg-white/80 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 space-y-1"
+                              className="p-2 rounded-xl bg-white/80 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 space-y-1.5"
                             >
-                              <span className="text-[10px] font-black text-indigo-800 dark:text-indigo-300 block">
-                                {comm.name} ({effectiveCommEvals.length} مقيم):
-                              </span>
+                              <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                                <span className="text-[10.5px] font-black text-indigo-800 dark:text-indigo-300">
+                                  {comm.name} ({effectiveCommEvals.length} مقيم):
+                                </span>
+                                {commHeadEval && (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-800 text-[9.5px] font-black">
+                                    <Crown size={10} className="text-amber-500 shrink-0" />
+                                    <span>رئيس اللجنة: {commHeadEval.name}</span>
+                                  </span>
+                                )}
+                              </div>
+
+                              {/* اختيار رئيس اللجنة مباشرة (مع إمكانية تكرار الاسم كرئيس مستوى أو لجنة أخرى) */}
+                              <select
+                                value={comm.headEvaluatorId ? String(comm.headEvaluatorId) : ''}
+                                onChange={e => {
+                                  const val = e.target.value ? Number(e.target.value) : undefined;
+                                  const nextComms = lvlCommittees.map(cm =>
+                                    Number(cm.id) === Number(comm.id)
+                                      ? { ...cm, headEvaluatorId: val }
+                                      : cm
+                                  );
+                                  const nextLevels = (comp.levels || []).map(item =>
+                                    Number(item.id) === Number(lvl.id)
+                                      ? { ...item, committees: nextComms }
+                                      : item
+                                  );
+                                  onUpdate({ ...comp, levels: nextLevels });
+                                  const picked = val
+                                    ? (comp.evaluators || []).find(ev => Number(ev.id) === val)
+                                    : null;
+                                  context?.showToast(
+                                    picked
+                                      ? `تم تعيين «${picked.name}» رئيساً لـ «${comm.name}»!`
+                                      : `تم إلغاء رئيس «${comm.name}».`,
+                                    picked ? 'success' : 'info'
+                                  );
+                                }}
+                                className="w-full min-h-[32px] border border-indigo-200 dark:border-indigo-800 px-2 py-1 rounded-lg bg-indigo-50/50 dark:bg-slate-900 font-bold text-[10.5px] text-slate-900 dark:text-white cursor-pointer"
+                              >
+                                <option value="">-- اختر رئيس {comm.name} --</option>
+                                {effectiveCommEvals.length > 0 && (
+                                  <optgroup label={`أعضاء ${comm.name}`}>
+                                    {effectiveCommEvals.map(ev => (
+                                      <option key={ev.id} value={ev.id}>
+                                        ★ {ev.name}
+                                      </option>
+                                    ))}
+                                  </optgroup>
+                                )}
+                                {otherLevelEvalsForComm.length > 0 && (
+                                  <optgroup label="بقية مقيمي هذا المستوى">
+                                    {otherLevelEvalsForComm.map(ev => (
+                                      <option key={ev.id} value={ev.id}>
+                                        {ev.name}
+                                      </option>
+                                    ))}
+                                  </optgroup>
+                                )}
+                                {otherCompEvalsForComm.length > 0 && (
+                                  <optgroup label="بقية مقيمي المسابقة">
+                                    {otherCompEvalsForComm.map(ev => (
+                                      <option key={ev.id} value={ev.id}>
+                                        {ev.name}
+                                      </option>
+                                    ))}
+                                  </optgroup>
+                                )}
+                              </select>
+
                               {effectiveCommEvals.length > 0 ? (
                                 <div className="flex flex-wrap gap-1">
                                   {effectiveCommEvals.map(ev => {
-                                    const isHead =
+                                    const isLvlHead =
                                       levelHeadEval && Number(levelHeadEval.id) === Number(ev.id);
+                                    const isCommHead =
+                                      commHeadEval && Number(commHeadEval.id) === Number(ev.id);
+                                    const hasRole = Boolean(isLvlHead || isCommHead);
+                                    const roleTags: string[] = [];
+                                    if (isCommHead) roleTags.push('رئيس اللجنة');
+                                    if (isLvlHead) roleTags.push('رئيس المستوى');
                                     return (
                                       <span
                                         key={ev.id}
-                                        className={`px-2 py-0.5 rounded-lg text-[11px] font-black border inline-flex items-center gap-1 ${
-                                          isHead
+                                        className={`px-2 py-1 rounded-lg text-[11px] font-black border inline-flex flex-col items-start leading-tight ${
+                                          hasRole
                                             ? 'bg-amber-100 dark:bg-amber-950 text-amber-950 dark:text-amber-200 border-amber-400 dark:border-amber-700'
                                             : 'bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-200 border-slate-300 dark:border-slate-700'
                                         }`}
                                       >
-                                        {isHead && <Crown size={11} className="text-amber-600 dark:text-amber-400 shrink-0" />}
-                                        <span>{ev.name}</span>
-                                        {isHead && (
-                                          <span className="text-[9px] text-amber-800 dark:text-amber-300">
-                                            (رئيس)
+                                        <span className="inline-flex items-center gap-1">
+                                          {hasRole && (
+                                            <Crown
+                                              size={11}
+                                              className="text-amber-600 dark:text-amber-400 shrink-0"
+                                            />
+                                          )}
+                                          <span>{ev.name}</span>
+                                        </span>
+                                        {roleTags.length > 0 && (
+                                          <span className="text-[9px] font-extrabold text-amber-800 dark:text-amber-300 mt-0.5">
+                                            {roleTags.join(' • ')}
                                           </span>
                                         )}
                                       </span>

@@ -5,43 +5,133 @@ import { Logo } from '../Logo';
 const RIGHT_GOVERNORATE_LOGO_URL = '/dhahirah_gov_logo.png';
 const CENTER_COMPETITION_LOGO_URL = '/dhahirah_comp_center.png';
 const LEFT_AWQAF_LOGO_URL = '/awqaf_dark_transparent.png';
+const LEFT_AWQAF_GOLD_LOGO_URL = '/awqaf_gold_transparent.png';
 
 interface OfficialBannerCrestsBandProps {
   compactMobile?: boolean;
+  variant?: 'default' | 'supervisor' | 'login';
   className?: string;
 }
 
 /**
- * شريط الترويسة الثلاثي المفصول:
+ * شريط الترويسة الثلاثي الرسمي:
  * - أقصى اليمين: شعار محافظة الظاهرة
  * - الوسط: شعار واسم مسابقة محافظة الظاهرة للقرآن الكريم
  * - أقصى اليسار: شعار وزارة الأوقاف والشؤون الدينية - إدارة الأوقاف بمحافظة الظاهرة
- * مع خلفية هندسية متصلة تتكيف مع شاشات الهواتف والحواسيب وتقارير الـ PDF
+ * - في الواجهة (login): خلفية شفافة بالكامل تندمج مع خلفية الواجهة الملكية الكحلية
+ * - في صفحات المشرف والمقيم: تنسيق متوازن ومتجاوب لجميع الشاشات والوضعين النهاري والليلي
  */
 export const OfficialBannerCrestsBand: React.FC<OfficialBannerCrestsBandProps> = ({
   compactMobile = false,
+  variant = 'default',
   className = '',
 }) => {
+  const isLogin = variant === 'login';
+  const isSupervisor = variant === 'supervisor';
+
+  if (isLogin) {
+    return (
+      <div
+        dir="rtl"
+        className={`relative w-full overflow-hidden bg-transparent ${className}`.trim()}
+      >
+        {/* توهج ذهبي ناعم وشفاف جداً يندمج مع خلفية الواجهة الكحلية بدون أي صندوق أبيض */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,rgba(243,215,125,0.14)_0%,rgba(255,255,255,0.03)_45%,transparent_80%)]"
+        />
+
+        <div className="relative z-10 w-full grid grid-cols-[minmax(0,1fr)_minmax(0,2.1fr)_minmax(0,1fr)] sm:grid-cols-[minmax(0,1fr)_minmax(0,1.85fr)_minmax(0,1fr)] items-center gap-2 sm:gap-3 px-3 sm:px-6 pt-3 pb-2.5 sm:pt-4 sm:pb-3">
+          {/* أقصى اليمين: شعار محافظة الظاهرة */}
+          <div className="flex items-center justify-start min-w-0">
+            <img
+              src={RIGHT_GOVERNORATE_LOGO_URL}
+              alt="محافظة الظاهرة"
+              referrerPolicy="no-referrer"
+              crossOrigin="anonymous"
+              className="max-h-[40px] sm:max-h-[54px] max-w-full w-auto h-auto object-contain select-none block [filter:brightness(1.28)_contrast(1.1)_drop-shadow(0_0_2.5px_rgba(255,255,255,0.92))_drop-shadow(0_0_8px_rgba(243,215,125,0.38))]"
+            />
+          </div>
+
+          {/* الوسط: شعار واسم مسابقة محافظة الظاهرة للقرآن الكريم */}
+          <div className="flex items-center justify-center min-w-0">
+            <img
+              src={CENTER_COMPETITION_LOGO_URL}
+              alt="مسابقة محافظة الظاهرة للقرآن الكريم"
+              referrerPolicy="no-referrer"
+              crossOrigin="anonymous"
+              className="max-h-[46px] sm:max-h-[62px] max-w-full w-auto h-auto object-contain select-none block mx-auto [filter:brightness(1.3)_contrast(1.08)_drop-shadow(0_0_2.5px_rgba(255,255,255,0.92))_drop-shadow(0_0_10px_rgba(243,215,125,0.42))]"
+            />
+          </div>
+
+          {/* أقصى اليسار: شعار وزارة الأوقاف الذهبي الشفاف المتناسق مع الخلفية الكحلية */}
+          <div className="flex items-center justify-end min-w-0">
+            <img
+              src={LEFT_AWQAF_GOLD_LOGO_URL}
+              alt="وزارة الأوقاف والشؤون الدينية — إدارة الأوقاف والشؤون الدينية بمحافظة الظاهرة"
+              referrerPolicy="no-referrer"
+              crossOrigin="anonymous"
+              className="max-h-[40px] sm:max-h-[54px] max-w-full w-auto h-auto object-contain select-none block drop-shadow-[0_1px_6px_rgba(0,0,0,0.5)]"
+            />
+          </div>
+        </div>
+
+        {/* فاصل ذهبي رفيع ومتدرج يفصل الترويسة بنعومة عن شعار التطبيق */}
+        <div
+          aria-hidden="true"
+          className="h-px w-[88%] mx-auto bg-gradient-to-r from-transparent via-[#D4AF37]/55 to-transparent"
+        />
+      </div>
+    );
+  }
+
+  const surfaceClasses = isSupervisor
+    ? 'bg-gradient-to-b from-[#FAFDF9]/90 via-[#F4F8F4]/85 to-[#ECF3EE]/90 dark:from-[#0B172E]/95 dark:via-[#112346]/90 dark:to-[#0B172E]/95 backdrop-blur-md border-b border-[#D4AF37]/60'
+    : 'bg-gradient-to-b from-[#FAFDF9]/95 via-[#F3F8F3]/90 to-[#EAF3EC]/95 dark:from-[#0B172E]/95 dark:via-[#112346]/90 dark:to-[#0B172E]/95 backdrop-blur-md border-b border-[#D4AF37]/60';
+
+  const innerPaddingClasses = isSupervisor
+    ? 'max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-2 sm:py-3'
+    : compactMobile
+    ? 'max-w-7xl mx-auto px-2.5 sm:px-6 md:px-10 py-2 sm:py-3.5 md:py-4'
+    : 'max-w-7xl mx-auto px-2.5 sm:px-6 md:px-10 py-2.5 sm:py-4 md:py-5';
+
+  const gridClasses =
+    'grid-cols-[minmax(0,1fr)_minmax(0,2.05fr)_minmax(0,1fr)] sm:grid-cols-[minmax(0,1fr)_minmax(0,1.8fr)_minmax(0,1fr)] gap-2 sm:gap-4';
+
+  const sideLogoSizeClasses = isSupervisor
+    ? 'max-h-[42px] sm:max-h-[60px] md:max-h-[70px] max-w-full sm:max-w-[165px]'
+    : compactMobile
+    ? 'max-h-[48px] sm:max-h-[76px] md:max-h-[88px] max-w-full sm:max-w-[180px]'
+    : 'max-h-[54px] sm:max-h-[84px] md:max-h-[96px] max-w-full sm:max-w-[185px]';
+
+  const leftAwqafSizeClasses = isSupervisor
+    ? 'max-h-[42px] sm:max-h-[60px] md:max-h-[70px] max-w-full sm:max-w-[190px]'
+    : compactMobile
+    ? 'max-h-[48px] sm:max-h-[76px] md:max-h-[88px] max-w-full sm:max-w-[205px]'
+    : 'max-h-[54px] sm:max-h-[84px] md:max-h-[96px] max-w-full sm:max-w-[210px]';
+
+  const centerLogoSizeClasses = isSupervisor
+    ? 'max-h-[48px] sm:max-h-[68px] md:max-h-[78px] max-w-full sm:max-w-[380px] md:max-w-[440px]'
+    : compactMobile
+    ? 'max-h-[54px] sm:max-h-[84px] md:max-h-[96px] max-w-full sm:max-w-[440px] md:max-w-[500px]'
+    : 'max-h-[60px] sm:max-h-[92px] md:max-h-[104px] max-w-full sm:max-w-[460px] md:max-w-[520px]';
+
   return (
     <div
       dir="rtl"
-      className={`relative w-full overflow-hidden bg-gradient-to-b from-[#f8fcf8] via-[#f2f8f2] to-[#eaf3ea] border-b border-[#D4AF37]/55 ${className}`.trim()}
+      className={`relative w-full overflow-hidden ${surfaceClasses} ${className}`.trim()}
     >
-      {/* خلفية هندسية إسلامية خفيفة ممتدة بكامل عرض الترويسة */}
+      {/* خلفية هندسية إسلامية خفيفة متناسقة مع هوية التطبيق */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-[repeating-linear-gradient(45deg,rgba(15,35,71,0.045)_0px,rgba(15,35,71,0.045)_1px,transparent_1px,transparent_22px),repeating-linear-gradient(-45deg,rgba(15,35,71,0.045)_0px,rgba(15,35,71,0.045)_1px,transparent_1px,transparent_22px)]"
-      />
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,rgba(255,255,255,0.68)_0%,transparent_72%)]"
+        className="pointer-events-none absolute inset-0 bg-[repeating-linear-gradient(45deg,rgba(15,35,71,0.035)_0px,rgba(15,35,71,0.035)_1px,transparent_1px,transparent_22px),repeating-linear-gradient(-45deg,rgba(15,35,71,0.035)_0px,rgba(15,35,71,0.035)_1px,transparent_1px,transparent_22px)] dark:bg-[radial-gradient(ellipse_at_center,rgba(243,215,125,0.1)_0%,transparent_72%)]"
       />
 
-      {/* زخارف الزوايا الذهبية */}
+      {/* زخارف الزوايا الذهبية الرقيقة */}
       <svg
         aria-hidden="true"
         viewBox="0 0 36 36"
-        className="pointer-events-none absolute top-1.5 right-1.5 sm:top-2.5 sm:right-3 w-5 h-5 sm:w-7 sm:h-7 text-[#B8860B]/40"
+        className="pointer-events-none absolute top-1.5 right-1.5 sm:top-2 sm:right-3 w-4 h-4 sm:w-5 sm:h-5 text-[#B8860B]/40 dark:text-[#D4AF37]/45"
         fill="none"
       >
         <path
@@ -49,16 +139,11 @@ export const OfficialBannerCrestsBand: React.FC<OfficialBannerCrestsBandProps> =
           stroke="currentColor"
           strokeWidth="1.75"
         />
-        <path
-          d="M28 7H14a7 7 0 0 0-7 7v14"
-          stroke="currentColor"
-          strokeWidth="1"
-        />
       </svg>
       <svg
         aria-hidden="true"
         viewBox="0 0 36 36"
-        className="pointer-events-none absolute top-1.5 left-1.5 sm:top-2.5 sm:left-3 w-5 h-5 sm:w-7 sm:h-7 text-[#B8860B]/40 -scale-x-100"
+        className="pointer-events-none absolute top-1.5 left-1.5 sm:top-2 sm:left-3 w-4 h-4 sm:w-5 sm:h-5 text-[#B8860B]/40 dark:text-[#D4AF37]/45 -scale-x-100"
         fill="none"
       >
         <path
@@ -66,58 +151,49 @@ export const OfficialBannerCrestsBand: React.FC<OfficialBannerCrestsBandProps> =
           stroke="currentColor"
           strokeWidth="1.75"
         />
-        <path
-          d="M28 7H14a7 7 0 0 0-7 7v14"
-          stroke="currentColor"
-          strokeWidth="1"
-        />
       </svg>
 
-      {/* توزيع الشعارات الثلاثة على مستوى واحد في الهاتف والحاسوب: يمين (أقصى اليمين) • وسط (متمركز) • يسار (أقصى اليسار) */}
+      {/* توزيع الشعارات الثلاثة على صف واحد متوازن: يمين • وسط • يسار */}
       <div
-        className={`relative z-10 w-full px-2 xs:px-3 sm:px-6 md:px-10 lg:px-14 ${
-          compactMobile ? 'py-2 xs:py-2.5 sm:py-3.5 md:py-4' : 'py-2.5 sm:py-4 md:py-5'
-        } grid grid-cols-[minmax(0,1fr)_minmax(0,2.35fr)_minmax(0,1fr)] sm:grid-cols-[minmax(0,1fr)_minmax(0,1.75fr)_minmax(0,1fr)] items-center gap-1.5 xs:gap-2.5 sm:gap-4`}
+        className={`relative z-10 w-full grid items-center ${innerPaddingClasses} ${gridClasses}`}
       >
         {/* أقصى اليمين: شعار محافظة الظاهرة */}
-        <div className="justify-self-start flex items-center justify-start w-full">
+        <div className="flex items-center justify-start min-w-0">
           <img
             src={RIGHT_GOVERNORATE_LOGO_URL}
             alt="محافظة الظاهرة"
+            referrerPolicy="no-referrer"
             crossOrigin="anonymous"
-            className={`${
-              compactMobile
-                ? 'max-h-12 xs:max-h-14 sm:max-h-20 md:max-h-24'
-                : 'max-h-14 xs:max-h-16 sm:max-h-24 md:max-h-28'
-            } w-auto max-w-full sm:max-w-[175px] object-contain select-none block mr-0 ml-auto`}
+            className={`${sideLogoSizeClasses} w-auto h-auto object-contain select-none block dark:[filter:brightness(1.28)_contrast(1.1)_drop-shadow(0_0_2.5px_rgba(255,255,255,0.9))_drop-shadow(0_0_8px_rgba(243,215,125,0.35))]`}
           />
         </div>
 
         {/* الوسط: شعار واسم مسابقة محافظة الظاهرة للقرآن الكريم */}
-        <div className="justify-self-center flex flex-col items-center justify-center text-center w-full min-w-0">
+        <div className="flex items-center justify-center min-w-0">
           <img
             src={CENTER_COMPETITION_LOGO_URL}
             alt="مسابقة محافظة الظاهرة للقرآن الكريم"
+            referrerPolicy="no-referrer"
             crossOrigin="anonymous"
-            className={`${
-              compactMobile
-                ? 'max-h-14 xs:max-h-16 sm:max-h-22 md:max-h-26'
-                : 'max-h-16 xs:max-h-20 sm:max-h-24 md:max-h-28'
-            } w-auto max-w-full sm:max-w-[440px] md:max-w-[500px] object-contain select-none block mx-auto`}
+            className={`${centerLogoSizeClasses} w-auto h-auto object-contain select-none block mx-auto dark:[filter:brightness(1.28)_contrast(1.08)_drop-shadow(0_0_2.5px_rgba(255,255,255,0.9))_drop-shadow(0_0_10px_rgba(243,215,125,0.38))]`}
           />
         </div>
 
-        {/* أقصى اليسار: شعار وزارة الأوقاف والشؤون الدينية بمحافظة الظاهرة */}
-        <div className="justify-self-end flex items-center justify-end w-full">
+        {/* أقصى اليسار: شعار وزارة الأوقاف (داكن بالوضع النهاري، ذهبي بالوضع الليلي) */}
+        <div className="flex items-center justify-end min-w-0">
           <img
             src={LEFT_AWQAF_LOGO_URL}
             alt="وزارة الأوقاف والشؤون الدينية — إدارة الأوقاف والشؤون الدينية بمحافظة الظاهرة"
+            referrerPolicy="no-referrer"
             crossOrigin="anonymous"
-            className={`${
-              compactMobile
-                ? 'max-h-12 xs:max-h-14 sm:max-h-20 md:max-h-24'
-                : 'max-h-14 xs:max-h-16 sm:max-h-24 md:max-h-28'
-            } w-auto max-w-full sm:max-w-[205px] object-contain select-none block ml-0 mr-auto`}
+            className={`${leftAwqafSizeClasses} w-auto h-auto object-contain select-none block dark:hidden`}
+          />
+          <img
+            src={LEFT_AWQAF_GOLD_LOGO_URL}
+            alt="وزارة الأوقاف والشؤون الدينية — إدارة الأوقاف والشؤون الدينية بمحافظة الظاهرة"
+            referrerPolicy="no-referrer"
+            crossOrigin="anonymous"
+            className={`${leftAwqafSizeClasses} w-auto h-auto object-contain select-none hidden dark:block`}
           />
         </div>
       </div>
@@ -184,10 +260,10 @@ export const OfficialReportMasthead: React.FC<OfficialReportMastheadProps> = ({
               aria-hidden="true"
               className="hidden sm:block h-px w-12 md:w-24 bg-gradient-to-l from-[#D4AF37]/80 to-transparent"
             />
-            <span className="inline-flex items-center justify-center gap-1.5 text-[#F3E5AB] font-black text-xs xs:text-sm sm:text-base md:text-lg leading-snug text-balance">
+            <span className="inline-flex items-center justify-center gap-1.5 text-[#F3E5AB] font-black text-xs sm:text-base md:text-lg leading-snug text-balance">
               <Award
                 size={15}
-                className="text-[#D4AF37] shrink-0 hidden xs:inline"
+                className="text-[#D4AF37] shrink-0 hidden sm:inline"
               />
               <span>{resolvedSeason}</span>
             </span>
@@ -289,7 +365,7 @@ export const EvaluatorReportHeader: React.FC<EvaluatorReportHeaderProps> = ({
                 <button
                   type="button"
                   onClick={onToggleTheme}
-                  className="min-h-[44px] min-w-[44px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-amber-300 transition active:scale-95 flex items-center justify-center gap-1.5 text-xs font-bold cursor-pointer shadow-2xs"
+                  className="min-h-[44px] min-w-[44px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-amber-300 transition active:scale-95 flex items-center justify-center gap-1.5 text-xs font-bold cursor-pointer shadow-sm"
                   title={
                     theme === 'light'
                       ? 'التبديل إلى الوضع الليلي'
@@ -315,7 +391,7 @@ export const EvaluatorReportHeader: React.FC<EvaluatorReportHeaderProps> = ({
               <button
                 type="button"
                 onClick={onLogout}
-                className="min-h-[44px] flex-1 sm:flex-initial px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl transition active:scale-95 flex items-center justify-center gap-1.5 text-xs sm:text-sm font-black shrink-0 shadow-xs cursor-pointer"
+                className="min-h-[44px] flex-1 sm:flex-initial px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl transition active:scale-95 flex items-center justify-center gap-1.5 text-xs sm:text-sm font-black shrink-0 shadow-sm cursor-pointer"
                 title="تسجيل الخروج"
               >
                 <LogOut size={16} className="shrink-0" />

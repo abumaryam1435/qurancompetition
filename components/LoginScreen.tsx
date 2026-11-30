@@ -7,7 +7,8 @@ import {
   REMEMBER_ME_PREFERENCE_KEY,
 } from '../constants';
 import { safeLocalStorage } from '../utils/storage';
-import Logo, { AwqafBadge } from './Logo';
+import Logo from './Logo';
+import { OfficialBannerCrestsBand } from './competition/EvaluatorReportHeader';
 import MobileInstallModal from './MobileInstallModal';
 import { usePWAInstall } from '../utils/usePWAInstall';
 import { compareArabicNames } from '../utils/juzUtils';
@@ -249,8 +250,8 @@ const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin }) => {
 
   return (
     <div className="flex flex-col items-center justify-between min-h-[100dvh] w-full bg-gradient-to-b from-[#071124] via-[#0F2347] to-[#071124] p-2 sm:p-5 overflow-x-hidden select-none">
-      {/* الإطار الملكي المذهّب الذي يملأ شاشة الهاتف بالكامل */}
-      <div className="flex-1 w-full max-w-md mx-auto rounded-[1.9rem] sm:rounded-[2.4rem] p-[4px] sm:p-[6px] bg-gradient-to-b from-[#F3D77D] via-[#B88924] to-[#F3D77D] shadow-[0_24px_70px_rgba(0,0,0,0.65)] flex flex-col my-auto min-h-[calc(100dvh-1rem)] sm:min-h-[640px] sm:max-h-[860px]">
+      {/* الإطار الملكي المذهّب المتكيف مع شاشات الهواتف والحواسيب */}
+      <div className="flex-1 w-full max-w-md sm:max-w-lg lg:max-w-xl mx-auto rounded-[1.9rem] sm:rounded-[2.4rem] p-[4px] sm:p-[6px] bg-gradient-to-b from-[#F3D77D] via-[#B88924] to-[#F3D77D] shadow-[0_24px_70px_rgba(0,0,0,0.65)] flex flex-col my-auto min-h-[calc(100dvh-1rem)] sm:min-h-[640px] sm:max-h-[860px]">
         {/* الإطار الداخلي المزخرف بخلفية كحلية فاتحة */}
         <div className="flex-1 rounded-[1.65rem] sm:rounded-[2.1rem] bg-gradient-to-b from-[#18345C] via-[#162F54] to-[#132746] border-2 border-[#D4AF37]/50 relative overflow-hidden flex flex-col justify-between shadow-inner">
           {/* زخارف الزوايا الأربع الذهبية */}
@@ -291,20 +292,23 @@ const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin }) => {
             <circle cx="11" cy="11" r="2.5" fill="currentColor" />
           </svg>
 
-          {/* القسم العلوي الملكي (شعار الأوقاف في أعلى الشاشة تماماً بدون خلفية بيضاء، يليه شعار التطبيق) */}
-          <div className="relative bg-gradient-to-b from-[#09152C] via-[#122954] to-[#183663] text-white pt-2.5 pb-4 px-4 text-center border-b-2 border-[#D4AF37]/60 shadow-md shrink-0">
-            {/* حالة الاتصال السحابي في الزاوية العلوية حتى يرتفع شعار الأوقاف لأعلى الشاشة تماماً */}
-            <div className="absolute top-2.5 left-9 z-20">
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#09152C]/90 border border-[#D4AF37]/40 shadow-xs">
-                <span
-                  className={`w-2 h-2 rounded-full ${
-                    firebaseConnectionStatus === 'connected'
-                      ? 'bg-sky-400 animate-pulse'
-                      : firebaseConnectionStatus === 'connecting'
-                      ? 'bg-amber-400 animate-bounce'
-                      : 'bg-amber-500/80'
-                  }`}
-                />
+          {/* 1. القسم العلوي الملكي: ترويسة الشعارات الشفافة + شعار المصحف الذهبي وعنوان المنصة على نفس الخلفية الملكية */}
+          <div className="relative bg-gradient-to-b from-[#09152C] via-[#122954] to-[#183663] text-white pb-4 border-b-2 border-[#D4AF37]/60 shadow-md shrink-0">
+            <OfficialBannerCrestsBand variant="login" compactMobile={true} />
+
+            {/* حالة الاتصال السحابي */}
+            <div className="relative pt-3 px-4 text-center">
+              <div className="absolute top-2.5 left-3.5 sm:left-5 z-20">
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#09152C]/85 border border-[#D4AF37]/40 shadow-sm">
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      firebaseConnectionStatus === 'connected'
+                        ? 'bg-sky-400 animate-pulse'
+                        : firebaseConnectionStatus === 'connecting'
+                        ? 'bg-amber-400 animate-bounce'
+                        : 'bg-amber-500/80'
+                    }`}
+                  />
                 <span className="text-[10px] font-extrabold text-amber-100/90">
                   {firebaseConnectionStatus === 'connected'
                     ? 'متصل'
@@ -315,26 +319,22 @@ const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin }) => {
               </div>
             </div>
 
-            {/* 1. شعار الأوقاف في أعلى الشاشة تماماً في الوسط بدون خلفية بيضاء */}
-            <div className="flex justify-center pt-0.5 mb-2">
-              <AwqafBadge variant="login" />
-            </div>
-
-            {/* 2. شعار التطبيق منزل قليلاً بتناسق وأناقة */}
-            <div className="flex justify-center mt-1.5 mb-2">
-              <div className="p-1.5 rounded-full bg-gradient-to-b from-[#F5D77F] via-[#D4AF37] to-[#B8860B] shadow-[0_4px_22px_rgba(212,175,55,0.45)]">
-                <Logo size="lg" className="border-0 shadow-none" />
+              {/* شعار التطبيق الذهبي الدائري */}
+              <div className="flex justify-center mt-0.5 mb-2">
+                <div className="p-1.5 rounded-full bg-gradient-to-b from-[#F5D77F] via-[#D4AF37] to-[#B8860B] shadow-[0_4px_22px_rgba(212,175,55,0.45)]">
+                  <Logo size="lg" className="border-0 shadow-none" />
+                </div>
               </div>
-            </div>
 
-            <h1 className="text-xl sm:text-2xl font-black text-[#F5D77F] mb-1 leading-snug px-2 drop-shadow-xs">
-              {appName}
-            </h1>
-            <p className="text-blue-100/85 text-xs sm:text-sm font-bold">
-              {isLoadingFirebase
-                ? 'جاري مزامنة بيانات المسابقات...'
-                : 'منصة التحكيم والتقييم للمسابقات القرآنية'}
-            </p>
+              <h1 className="text-lg sm:text-2xl font-black text-[#F5D77F] mb-1 leading-snug px-2 drop-shadow-sm text-balance">
+                {appName}
+              </h1>
+              <p className="text-blue-100/85 text-xs sm:text-sm font-bold">
+                {isLoadingFirebase
+                  ? 'جاري مزامنة بيانات المسابقات...'
+                  : 'منصة التحكيم والتقييم للمسابقات القرآنية'}
+              </p>
+            </div>
           </div>
 
           {/* القسم الأوسط التفاعلي (خلفية كحلي فاتح خلف أزرار الدخول) */}

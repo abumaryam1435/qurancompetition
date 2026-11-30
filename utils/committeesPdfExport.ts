@@ -58,6 +58,8 @@ export interface CommitteeLevelAssignment {
   juzsOrSurahs: string;
   participantsCount: number;
   headEvaluatorName: string | null;
+  committeeHeadEvaluatorId: number | null;
+  committeeHeadEvaluatorName: string | null;
 }
 
 export interface GroupedCommitteeSummary {
@@ -65,6 +67,8 @@ export interface GroupedCommitteeSummary {
   name: string;
   evaluators: CompetitionEvaluator[];
   evaluatorIds: number[];
+  headEvaluators: CompetitionEvaluator[];
+  headEvaluatorIds: number[];
   levels: CommitteeLevelAssignment[];
   totalParticipants: number;
 }
@@ -72,6 +76,7 @@ export interface GroupedCommitteeSummary {
 export interface LevelCommitteeDetail {
   committeeId: number;
   committeeName: string;
+  headEvaluator: CompetitionEvaluator | null;
   evaluators: CompetitionEvaluator[];
   participantsCount: number;
 }
@@ -87,6 +92,7 @@ export interface LevelDistributionSummary {
 export interface EvaluatorDistributionSummary {
   evaluator: CompetitionEvaluator;
   headedLevelNames: string[];
+  headedCommitteeNames: string[];
   committeeNames: string[];
   levelNames: string[];
   participantsCount: number;
@@ -102,6 +108,7 @@ export interface CompetitionCommitteesReportData {
   totalEvaluators: number;
   totalParticipants: number;
   assignedHeadsCount: number;
+  assignedCommitteeHeadsCount: number;
 }
 
 function getEffectiveEvaluatorsForCommittee(
@@ -126,7 +133,46 @@ function getEffectiveEvaluatorsForCommittee(
 }
 
 /**
- * تجميع بيانات توزيع اللجان والمستويات ورؤساء المستويات بشكل مترابط ودقيق
+ * بطاقة مقيم مرتبة تظهر اسمه بالأعلى ومعلومات رئاسته (رئيس اللجنة / رئيس المستوى) تحته بخط صغير
+ */
+function renderEvaluatorChipWithRolesHtml(
+  name: string,
+  roles: string[],
+  variant: 'committee' | 'level' = 'committee'
+): string {
+  const hasRoles = roles.length > 0;
+  const bg = hasRoles
+    ? '#fef3c7'
+    : variant === 'committee'
+    ? '#eff6ff'
+    : '#ffffff';
+  const color = hasRoles
+    ? '#92400e'
+    : variant === 'committee'
+    ? '#1e3a8a'
+    : '#0f172a';
+  const border = hasRoles
+    ? '#f59e0b'
+    : variant === 'committee'
+    ? '#bfdbfe'
+    : '#cbd5e1';
+
+  const subtitleHtml = hasRoles
+    ? `<div style="font-size:8.5px;line-height:1.35;color:#b45309;font-weight:800;margin-top:2px;border-top:1px dashed rgba(217,119,6,0.35);padding-top:1.5px;">${roles
+        .map(r => escapeHtml(r))
+        .join(' • ')}</div>`
+    : '';
+
+  return `<span style="display:inline-block;vertical-align:top;background:${bg};color:${color};border:1px solid ${border};border-radius:6px;padding:4px 8px;margin:2px;text-align:right;">
+    <div style="font-size:${variant === 'committee' ? '11px' : '10.5px'};font-weight:900;line-height:1.3;">${
+      hasRoles ? '★ ' : ''
+    }${escapeHtml(name)}</div>
+    ${subtitleHtml}
+  </span>`;
+}
+
+/**
+ * تجميع بيانات توزيع اللجان والمستويات ورؤساء اللجان ورؤساء المستويات بشكل مترابط ودقيق
  */
 export function buildCompetitionCommitteesReportData(
   comp: Competition
@@ -159,12 +205,15 @@ export function buildCompetitionCommitteesReportData(
         lvlCommittees,
         evaluators
       );
+      const commHeadEvaluator =
+        comm.headEvaluatorId && evaluatorById.has(Number(comm.headEvaluatorId))
+          ? evaluatorById.get(Number(comm.headEvaluatorId)) || null
+          : null;
       const commParticipantsCount = levelParticipants.filter(
         p => Number(resolveParticipantCommitteeId(p, lvlCommittees)) === Number(comm.id)
       ).length;
 
-      // تحديد مفتاح تجميع اللجنة عبر المستويات:
-      // إذا كان اسم اللجنة محدداً (مثل: اللجنة الأولى (لجنة 1)) أو تشترك نفس مجموعة المقيمين في أكثر من مستوى نجمعها في لجنة واحدة
+      // تحديد مفتاح تجميع اللجنة عبر المستويات
       const normName = normalizeCommitteeNameKey(comm.name);
       const sortedEvalIds = commEvaluators
         .map(e => Number(e.id))
@@ -193,6 +242,8 @@ export function buildCompetitionCommitteesReportData(
           name: displayName,
           evaluators: [...commEvaluators],
           evaluatorIds: [...sortedEvalIds],
+          headEvaluators: commHeadEvaluator ? [commHeadEvaluator] : [],
+          headEvaluatorIds: commHeadEvaluator ? [Number(commHeadEvaluator.id)] : [],
           levels: [],
           totalParticipants: 0,
         };
@@ -209,6 +260,15 @@ export function buildCompetitionCommitteesReportData(
         });
         group.evaluators = sortByArabicName(group.evaluators);
         group.evaluatorIds.sort((a, b) => a - b);
+
+        if (
+          commHeadEvaluator &&
+          !group.headEvaluatorIds.includes(Number(commHeadEvaluator.id))
+        ) {
+          group.headEvaluatorIds.push(Number(commHeadEvaluator.id));
+          group.headEvaluators.push(commHeadEvaluator);
+          group.headEvaluators = sortByArabicName(group.headEvaluators);
+        }
       }
 
       group.levels.push({
@@ -218,12 +278,15 @@ export function buildCompetitionCommitteesReportData(
         juzsOrSurahs: formatJuzsOrSurahsDisplay(level.juzsOrSurahs),
         participantsCount: commParticipantsCount,
         headEvaluatorName: headEvaluator ? headEvaluator.name : null,
+        committeeHeadEvaluatorId: commHeadEvaluator ? Number(commHeadEvaluator.id) : null,
+        committeeHeadEvaluatorName: commHeadEvaluator ? commHeadEvaluator.name : null,
       });
       group.totalParticipants += commParticipantsCount;
 
       return {
         committeeId: Number(comm.id),
         committeeName: comm.name,
+        headEvaluator: commHeadEvaluator,
         evaluators: commEvaluators,
         participantsCount: commParticipantsCount,
       };
@@ -253,24 +316,29 @@ export function buildCompetitionCommitteesReportData(
     return g;
   });
 
-  // فهرس المقيمين: اللجان والمستويات ورئاسة المستويات
+  // فهرس المقيمين: اللجان والمستويات ورئاسة اللجان ورئاسة المستويات
   const evaluatorsSummary: EvaluatorDistributionSummary[] = evaluators.map(ev => {
     const headedLevelNames = levelsSummary
       .filter(ls => ls.headEvaluator && Number(ls.headEvaluator.id) === Number(ev.id))
       .map(ls => ls.level.name);
 
+    const headedCommitteeNameSet = new Set<string>();
     const committeeNameSet = new Set<string>();
     const levelNameSet = new Set<string>();
     let participantsCount = 0;
 
     levelsSummary.forEach(ls => {
       ls.committees.forEach(comm => {
+        const commDisplayLabel =
+          ls.committees.length > 1
+            ? `${comm.committeeName} (${ls.level.name})`
+            : comm.committeeName;
+
+        if (comm.headEvaluator && Number(comm.headEvaluator.id) === Number(ev.id)) {
+          headedCommitteeNameSet.add(commDisplayLabel);
+        }
         if (comm.evaluators.some(ce => Number(ce.id) === Number(ev.id))) {
-          committeeNameSet.add(
-            ls.committees.length > 1
-              ? `${comm.committeeName} (${ls.level.name})`
-              : comm.committeeName
-          );
+          committeeNameSet.add(commDisplayLabel);
           levelNameSet.add(ls.level.name);
           participantsCount += comm.participantsCount;
         }
@@ -280,6 +348,7 @@ export function buildCompetitionCommitteesReportData(
     return {
       evaluator: ev,
       headedLevelNames,
+      headedCommitteeNames: Array.from(headedCommitteeNameSet),
       committeeNames: Array.from(committeeNameSet),
       levelNames: Array.from(levelNameSet),
       participantsCount,
@@ -296,11 +365,14 @@ export function buildCompetitionCommitteesReportData(
     totalEvaluators: evaluators.length,
     totalParticipants: participants.length,
     assignedHeadsCount: levelsSummary.filter(l => Boolean(l.headEvaluator)).length,
+    assignedCommitteeHeadsCount: groupedCommittees.filter(
+      g => g.headEvaluators.length > 0
+    ).length,
   };
 }
 
 /**
- * تصدير وثيقة توزيع اللجان والمستويات ورؤساء المستويات بصيغة PDF رسمية منسقة
+ * تصدير وثيقة توزيع اللجان والمستويات ورؤساء اللجان والمستويات بصيغة PDF رسمية منسقة
  */
 export async function exportCommitteesDistributionPDF(
   comp: Competition,
@@ -333,7 +405,7 @@ export async function exportCommitteesDistributionPDF(
     const tableStyle =
       'width:100%;border-collapse:collapse;font-size:11.5px;page-break-inside:auto;background:#ffffff;';
 
-    // خريطة رؤساء المستويات لتمييز الرئيس داخل بطاقة كل لجنة
+    // خريطة رؤساء المستويات لتمييز الرئيس تحت اسم المقيم
     const headedLevelsByEvalId = new Map<number, string[]>();
     report.levelsSummary.forEach(ls => {
       if (ls.headEvaluator) {
@@ -343,38 +415,70 @@ export async function exportCommitteesDistributionPDF(
       }
     });
 
-    // القسم الأول: جدول كل لجنة (من فيها من المقيمين + المستويات التي ستقيمها)
+    // القسم الأول: جدول كل لجنة (من فيها من المقيمين مع صفة الرئاسة تحت اسم المقيم بخط صغير + المستويات التي ستقيمها)
     const committeesRowsHtml =
       report.groupedCommittees.length > 0
         ? report.groupedCommittees
             .map((comm, idx) => {
               const commLevelNames = new Set(comm.levels.map(l => l.levelName));
+              // التأكد من ظهور رئيس اللجنة أيضاً إذا اختير من خارج قائمة أعضاء اللجنة المباشرين
+              const displayedEvaluators: CompetitionEvaluator[] = [...comm.evaluators];
+              const displayedIds = new Set(displayedEvaluators.map(e => Number(e.id)));
+              comm.headEvaluators.forEach(hEv => {
+                if (!displayedIds.has(Number(hEv.id))) {
+                  displayedIds.add(Number(hEv.id));
+                  displayedEvaluators.push(hEv);
+                }
+              });
+
               const evaluatorsHtml =
-                comm.evaluators.length > 0
-                  ? comm.evaluators
+                displayedEvaluators.length > 0
+                  ? displayedEvaluators
                       .map(ev => {
-                        const headedInThisComm = (
-                          headedLevelsByEvalId.get(Number(ev.id)) || []
-                        ).filter(ln => commLevelNames.has(ln));
-                        const isHead = headedInThisComm.length > 0;
-                        return `<span style="display:inline-block;background:${
-                          isHead ? '#fef3c7' : '#eff6ff'
-                        };color:${
-                          isHead ? '#92400e' : '#1e3a8a'
-                        };border:1px solid ${
-                          isHead ? '#f59e0b' : '#bfdbfe'
-                        };border-radius:6px;padding:3px 8px;margin:2px;font-size:11px;font-weight:800;">${
-                          isHead ? '★ ' : ''
-                        }${escapeHtml(ev.name)}${
-                          isHead
-                            ? ` <span style="font-size:9.5px;color:#b45309;">(رئيس ${escapeHtml(
-                                headedInThisComm.join('، ')
-                              )})</span>`
-                            : ''
-                        }</span>`;
+                        const rolesUnderName: string[] = [];
+                        const isCommHead = comm.headEvaluatorIds.includes(Number(ev.id));
+                        if (isCommHead) {
+                          const headedSpecificLevels = comm.levels
+                            .filter(lv => Number(lv.committeeHeadEvaluatorId) === Number(ev.id))
+                            .map(lv => lv.levelName);
+                          if (
+                            comm.levels.length > 1 &&
+                            headedSpecificLevels.length > 0 &&
+                            headedSpecificLevels.length < comm.levels.length
+                          ) {
+                            rolesUnderName.push(
+                              `رئيس اللجنة (${headedSpecificLevels.join('، ')})`
+                            );
+                          } else {
+                            rolesUnderName.push('رئيس اللجنة');
+                          }
+                        }
+
+                        const allHeadedLevels = headedLevelsByEvalId.get(Number(ev.id)) || [];
+                        const headedInThisComm = allHeadedLevels.filter(ln =>
+                          commLevelNames.has(ln)
+                        );
+                        const levelsToDisplay =
+                          headedInThisComm.length > 0 ? headedInThisComm : allHeadedLevels;
+                        if (levelsToDisplay.length > 0) {
+                          rolesUnderName.push(`رئيس ${levelsToDisplay.join('، ')}`);
+                        }
+
+                        return renderEvaluatorChipWithRolesHtml(
+                          ev.name,
+                          rolesUnderName,
+                          'committee'
+                        );
                       })
                       .join(' ')
                   : `<span style="color:#dc2626;font-weight:700;font-size:11px;">لم يُسند مقيمون لهذه اللجنة بعد</span>`;
+
+              const commHeadBadgeHtml =
+                comm.headEvaluators.length > 0
+                  ? `<div style="font-size:9.5px;color:#b45309;font-weight:900;margin-top:4px;background:#fef3c7;border:1px solid #f59e0b;border-radius:5px;padding:2px 6px;display:inline-block;">★ رئيس اللجنة: ${escapeHtml(
+                      comm.headEvaluators.map(h => h.name).join('، ')
+                    )}</div>`
+                  : '';
 
               const levelsHtml = comm.levels
                 .map(
@@ -395,20 +499,21 @@ export async function exportCommitteesDistributionPDF(
               return `
                 <tr style="background:${idx % 2 === 0 ? '#ffffff' : '#f8fafc'};">
                   <td style="padding:8px;border:1px solid #cbd5e1;text-align:center;font-weight:900;width:36px;">${idx + 1}</td>
-                  <td style="padding:8px 10px;border:1px solid #cbd5e1;font-weight:900;color:#1e1b4b;width:155px;background:#eef2ff;">
+                  <td style="padding:8px 10px;border:1px solid #cbd5e1;font-weight:900;color:#1e1b4b;width:165px;background:#eef2ff;vertical-align:top;">
                     <div>${escapeHtml(comm.name)}</div>
                     <div style="font-size:10px;color:#4338ca;font-weight:700;margin-top:2px;">${comm.evaluators.length} مقيم • ${comm.levels.length} ${comm.levels.length === 1 ? 'مستوى' : comm.levels.length === 2 ? 'مستويان' : 'مستويات'}</div>
+                    ${commHeadBadgeHtml}
                   </td>
                   <td style="padding:8px 10px;border:1px solid #cbd5e1;vertical-align:top;">${evaluatorsHtml}</td>
-                  <td style="padding:8px 10px;border:1px solid #cbd5e1;vertical-align:top;width:255px;">${levelsHtml}</td>
-                  <td style="padding:8px;border:1px solid #cbd5e1;text-align:center;font-weight:900;color:#047857;width:72px;">${comm.totalParticipants}</td>
+                  <td style="padding:8px 10px;border:1px solid #cbd5e1;vertical-align:top;width:245px;">${levelsHtml}</td>
+                  <td style="padding:8px;border:1px solid #cbd5e1;text-align:center;font-weight:900;color:#047857;width:70px;">${comm.totalParticipants}</td>
                 </tr>
               `;
             })
             .join('')
         : `<tr><td colspan="5" style="padding:14px;border:1px solid #cbd5e1;text-align:center;color:#64748b;font-weight:700;">لا توجد لجان مسجلة حالياً</td></tr>`;
 
-    // القسم الثاني: جدول كل مستوى (رئيس المستوى + اللجان التي ستقيمه وأعضاء كل لجنة)
+    // القسم الثاني: جدول كل مستوى (رئيس المستوى + اللجان التي ستقيمه وأعضاء كل لجنة مع الصفة تحت اسم كل مقيم)
     const levelsRowsHtml =
       report.levelsSummary.length > 0
         ? report.levelsSummary
@@ -419,29 +524,50 @@ export async function exportCommitteesDistributionPDF(
 
               const committeesHtml = ls.committees
                 .map(comm => {
+                  const commDisplayEvaluators = [...comm.evaluators];
+                  if (
+                    comm.headEvaluator &&
+                    !commDisplayEvaluators.some(
+                      e => Number(e.id) === Number(comm.headEvaluator!.id)
+                    )
+                  ) {
+                    commDisplayEvaluators.unshift(comm.headEvaluator);
+                  }
+
                   const membersHtml =
-                    comm.evaluators.length > 0
-                      ? comm.evaluators
+                    commDisplayEvaluators.length > 0
+                      ? commDisplayEvaluators
                           .map(ev => {
+                            const rolesUnderName: string[] = [];
+                            const isCommHead =
+                              comm.headEvaluator &&
+                              Number(comm.headEvaluator.id) === Number(ev.id);
                             const isLevelHead =
                               ls.headEvaluator &&
                               Number(ls.headEvaluator.id) === Number(ev.id);
-                            return `<span style="display:inline-block;background:${
-                              isLevelHead ? '#fef3c7' : '#ffffff'
-                            };color:${
-                              isLevelHead ? '#92400e' : '#0f172a'
-                            };border:1px solid ${
-                              isLevelHead ? '#f59e0b' : '#cbd5e1'
-                            };border-radius:5px;padding:2px 7px;margin:2px;font-size:10.5px;font-weight:800;">${
-                              isLevelHead ? '★ ' : ''
-                            }${escapeHtml(ev.name)}</span>`;
+
+                            if (isCommHead) rolesUnderName.push('رئيس اللجنة');
+                            if (isLevelHead) rolesUnderName.push('رئيس المستوى');
+
+                            return renderEvaluatorChipWithRolesHtml(
+                              ev.name,
+                              rolesUnderName,
+                              'level'
+                            );
                           })
                           .join(' ')
                       : `<span style="color:#dc2626;font-size:10px;font-weight:700;">لم يُسند مقيم</span>`;
 
                   return `<div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:7px;padding:6px 8px;margin-bottom:5px;">
-                    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;border-bottom:1px dashed #e2e8f0;padding-bottom:3px;">
-                      <span style="font-weight:900;color:#312e81;font-size:11px;">${escapeHtml(comm.committeeName)}</span>
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:4px;border-bottom:1px dashed #e2e8f0;padding-bottom:3px;">
+                      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                        <span style="font-weight:900;color:#312e81;font-size:11px;">${escapeHtml(comm.committeeName)}</span>
+                        ${
+                          comm.headEvaluator
+                            ? `<span style="font-size:9.5px;font-weight:900;color:#92400e;background:#fef3c7;border:1px solid #f59e0b;border-radius:5px;padding:1px 6px;">★ رئيس اللجنة: ${escapeHtml(comm.headEvaluator.name)}</span>`
+                            : ''
+                        }
+                      </div>
                       <span style="font-size:10px;font-weight:800;color:#047857;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:5px;padding:1px 6px;">${comm.evaluators.length} مقيم • ${comm.participantsCount} متسابق</span>
                     </div>
                     <div>${membersHtml}</div>
@@ -457,7 +583,7 @@ export async function exportCommitteesDistributionPDF(
                     <div style="font-size:10px;color:#475569;font-weight:700;margin-top:3px;">المقرر: ${escapeHtml(formatJuzsOrSurahsDisplay(ls.level.juzsOrSurahs) || '-')}</div>
                     <div style="font-size:10px;color:#047857;font-weight:800;margin-top:3px;">عدد اللجان: ${ls.committees.length} • المتسابقون: ${ls.totalParticipants}</div>
                   </td>
-                  <td style="padding:8px 10px;border:1px solid #cbd5e1;text-align:center;vertical-align:middle;width:155px;background:#fffbeb;">${headHtml}</td>
+                  <td style="padding:8px 10px;border:1px solid #cbd5e1;text-align:center;vertical-align:middle;width:150px;background:#fffbeb;">${headHtml}</td>
                   <td style="padding:8px 10px;border:1px solid #cbd5e1;vertical-align:top;">${committeesHtml}</td>
                 </tr>
               `;
@@ -465,21 +591,44 @@ export async function exportCommitteesDistributionPDF(
             .join('')
         : `<tr><td colspan="4" style="padding:14px;border:1px solid #cbd5e1;text-align:center;color:#64748b;font-weight:700;">لا توجد مستويات مسجلة حالياً</td></tr>`;
 
-    // القسم الثالث: فهرس المقيمين السريع
+    // القسم الثالث: فهرس المقيمين السريع (مع إظهار صفة الرئاسة تحت اسم المقيم بخط صغير أيضاً)
     const evaluatorsIndexRowsHtml =
       report.evaluatorsSummary.length > 0
         ? report.evaluatorsSummary
             .map((item, idx) => {
-              const roleBadge =
-                item.headedLevelNames.length > 0
-                  ? `<span style="display:inline-block;background:#fef3c7;color:#92400e;border:1px solid #f59e0b;border-radius:5px;padding:2px 7px;font-size:10px;font-weight:900;">★ رئيس: ${escapeHtml(item.headedLevelNames.join(' ، '))}</span>`
+              const roleLines: string[] = [];
+              if (item.headedCommitteeNames.length > 0) {
+                roleLines.push(`رئيس لجنة: ${item.headedCommitteeNames.join('، ')}`);
+              }
+              if (item.headedLevelNames.length > 0) {
+                roleLines.push(`رئيس مستوى: ${item.headedLevelNames.join('، ')}`);
+              }
+
+              const roleBadgesHtml =
+                roleLines.length > 0
+                  ? roleLines
+                      .map(
+                        line =>
+                          `<div style="display:inline-block;background:#fef3c7;color:#92400e;border:1px solid #f59e0b;border-radius:5px;padding:2px 6px;margin:1.5px;font-size:9.5px;font-weight:900;">★ ${escapeHtml(line)}</div>`
+                      )
+                      .join('')
                   : `<span style="color:#475569;font-size:10.5px;font-weight:700;">عضو لجنة</span>`;
+
+              const smallSubUnderName =
+                roleLines.length > 0
+                  ? `<div style="font-size:8.5px;color:#b45309;font-weight:800;margin-top:2px;line-height:1.35;">★ ${roleLines
+                      .map(escapeHtml)
+                      .join(' • ')}</div>`
+                  : '';
 
               return `
                 <tr style="background:${idx % 2 === 0 ? '#ffffff' : '#f8fafc'};">
                   <td style="padding:6px 8px;border:1px solid #cbd5e1;text-align:center;font-weight:800;width:36px;">${idx + 1}</td>
-                  <td style="padding:6px 10px;border:1px solid #cbd5e1;font-weight:900;color:#0f172a;">${escapeHtml(item.evaluator.name)}</td>
-                  <td style="padding:6px 10px;border:1px solid #cbd5e1;text-align:center;">${roleBadge}</td>
+                  <td style="padding:6px 10px;border:1px solid #cbd5e1;font-weight:900;color:#0f172a;">
+                    <div>${escapeHtml(item.evaluator.name)}</div>
+                    ${smallSubUnderName}
+                  </td>
+                  <td style="padding:6px 10px;border:1px solid #cbd5e1;text-align:center;">${roleBadgesHtml}</td>
                   <td style="padding:6px 10px;border:1px solid #cbd5e1;font-weight:700;color:#312e81;">${escapeHtml(item.committeeNames.join(' ، ') || 'غير مسند')}</td>
                   <td style="padding:6px 10px;border:1px solid #cbd5e1;font-weight:700;color:#065f46;">${escapeHtml(item.levelNames.join(' ، ') || 'غير مسند')}</td>
                 </tr>
@@ -495,12 +644,12 @@ export async function exportCommitteesDistributionPDF(
           <div>
             <div style="font-size: 11px; color: #fcd34d; font-weight: 800;">سلطنة عُمان • وزارة الأوقاف والشؤون الدينية</div>
             <div style="font-size: 11px; color: #e2e8f0; font-weight: 700; margin-bottom: 4px;">إدارة الأوقاف والشؤون الدينية بمحافظة الظاهرة</div>
-            <div style="font-size: 18px; font-weight: 900; color: #ffffff;">كشف وتوزيع لجان التحكيم ورؤساء المستويات</div>
+            <div style="font-size: 18px; font-weight: 900; color: #ffffff;">كشف وتوزيع لجان التحكيم ورؤساء اللجان والمستويات</div>
             <div style="font-size: 13px; font-weight: 800; color: #fde68a; margin-top: 2px;">${escapeHtml(comp.name)}${comp.seasonText ? ` — ${escapeHtml(comp.seasonText)}` : ''}</div>
           </div>
           <div style="text-align: left; font-size: 11px; color: #e2e8f0; line-height: 1.7; flex-shrink: 0;">
             <div><strong>تاريخ الإصدار:</strong> ${escapeHtml(dateStr)}</div>
-            <div><strong>عدد اللجان:</strong> ${report.totalUniqueCommittees} لجان</div>
+            <div><strong>رؤساء اللجان:</strong> ${report.assignedCommitteeHeadsCount} من ${report.totalUniqueCommittees}</div>
             <div><strong>رؤساء المستويات:</strong> ${report.assignedHeadsCount} من ${report.totalLevels}</div>
           </div>
         </div>
@@ -527,17 +676,17 @@ export async function exportCommitteesDistributionPDF(
 
         <!-- أولاً: توزيع اللجان (كل لجنة ومن فيها وما هي المستويات التي ستقيمها) -->
         <div class="section-title pdf-avoid-break" style="${sectionTitleStyle}">
-          <span>أولاً: توزيع لجان التحكيم (أعضاء كل لجنة والمستويات التي ستقيمها)</span>
+          <span>أولاً: توزيع لجان التحكيم (أعضاء كل لجنة ورؤساؤها والمستويات التي ستقيمها)</span>
           <span style="font-size: 11px; color: #fde68a;">إجمالي اللجان: ${report.totalUniqueCommittees}</span>
         </div>
         <table style="${tableStyle}">
           <thead>
             <tr style="background: #ecfdf5; color: #064e3b;">
               <th style="padding: 8px; border: 1px solid #cbd5e1; width: 36px; text-align: center;">م</th>
-              <th style="padding: 8px 10px; border: 1px solid #cbd5e1; width: 155px;">اسم اللجنة</th>
-              <th style="padding: 8px 10px; border: 1px solid #cbd5e1;">أعضاء اللجنة (المقيمون فيها)</th>
-              <th style="padding: 8px 10px; border: 1px solid #cbd5e1; width: 255px;">المستويات التي ستقيمها اللجنة</th>
-              <th style="padding: 8px; border: 1px solid #cbd5e1; width: 72px; text-align: center;">المتسابقون</th>
+              <th style="padding: 8px 10px; border: 1px solid #cbd5e1; width: 165px;">اسم اللجنة ورئيسها</th>
+              <th style="padding: 8px 10px; border: 1px solid #cbd5e1;">أعضاء اللجنة (المقيمون وصفات الرئاسة)</th>
+              <th style="padding: 8px 10px; border: 1px solid #cbd5e1; width: 245px;">المستويات التي ستقيمها اللجنة</th>
+              <th style="padding: 8px; border: 1px solid #cbd5e1; width: 70px; text-align: center;">المتسابقون</th>
             </tr>
           </thead>
           <tbody>
@@ -555,7 +704,7 @@ export async function exportCommitteesDistributionPDF(
             <tr style="background: #ecfdf5; color: #064e3b;">
               <th style="padding: 8px; border: 1px solid #cbd5e1; width: 36px; text-align: center;">م</th>
               <th style="padding: 8px 10px; border: 1px solid #cbd5e1; width: 165px;">المستوى والمقرر</th>
-              <th style="padding: 8px 10px; border: 1px solid #cbd5e1; width: 155px; text-align: center;">رئيس المستوى</th>
+              <th style="padding: 8px 10px; border: 1px solid #cbd5e1; width: 150px; text-align: center;">رئيس المستوى</th>
               <th style="padding: 8px 10px; border: 1px solid #cbd5e1;">اللجان المكلّفة بتقييم هذا المستوى وأعضاؤها</th>
             </tr>
           </thead>
@@ -574,7 +723,7 @@ export async function exportCommitteesDistributionPDF(
             <tr style="background: #ecfdf5; color: #064e3b;">
               <th style="padding: 7px 8px; border: 1px solid #cbd5e1; width: 36px; text-align: center;">م</th>
               <th style="padding: 7px 10px; border: 1px solid #cbd5e1;">اسم المقيم</th>
-              <th style="padding: 7px 10px; border: 1px solid #cbd5e1; text-align: center; width: 155px;">الصفة / رئاسة المستوى</th>
+              <th style="padding: 7px 10px; border: 1px solid #cbd5e1; text-align: center; width: 175px;">الصفة / رئاسة اللجنة والمستوى</th>
               <th style="padding: 7px 10px; border: 1px solid #cbd5e1;">اللجان المشارك فيها</th>
               <th style="padding: 7px 10px; border: 1px solid #cbd5e1;">المستويات المسندة</th>
             </tr>

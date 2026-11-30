@@ -63,13 +63,18 @@ export const Settings: React.FC = () => {
 
   const handleRestoreCompetitionFromArchive = (restoredComp: Competition) => {
     const hasSameId = competitions.some(c => String(c.id) === String(restoredComp.id));
+    const hasAnotherActive = competitions.some(c => c.isActive);
     const compToInsert: Competition = hasSameId
       ? {
           ...restoredComp,
           id: String(Date.now()),
           name: `${restoredComp.name} (مستعادة)`,
+          isActive: hasAnotherActive ? false : Boolean(restoredComp.isActive),
         }
-      : { ...restoredComp };
+      : {
+          ...restoredComp,
+          isActive: hasAnotherActive ? false : Boolean(restoredComp.isActive),
+        };
 
     updateCompetitions([compToInsert, ...competitions]);
     showFeedback('success', `تمت استعادة مسابقة «${compToInsert.name}» بنجاح بجميع بياناتها`);
@@ -135,6 +140,10 @@ export const Settings: React.FC = () => {
               id: Number(c.id),
               name: String(c.name || ''),
               evaluatorIds: (c.evaluatorIds || []).map(Number),
+              headEvaluatorId:
+                c.headEvaluatorId && Number(c.headEvaluatorId) > 0
+                  ? Number(c.headEvaluatorId)
+                  : undefined,
             }))
           : undefined,
         errors: Array.isArray(lvl.errors) ? lvl.errors : [],
@@ -182,6 +191,19 @@ export const Settings: React.FC = () => {
         s + (c.levels || []).filter(l => Boolean(l.headEvaluatorId)).length,
       0
     );
+    const totalCommitteeHeads = fullCompetitions.reduce(
+      (s, c) =>
+        s +
+        (c.levels || []).reduce(
+          (ls, l) =>
+            ls +
+            (Array.isArray(l.committees)
+              ? l.committees.filter(cm => Boolean(cm.headEvaluatorId)).length
+              : 0),
+          0
+        ),
+      0
+    );
     const totalParticipants = fullCompetitions.reduce(
       (s, c) => s + (c.participants?.length || 0),
       0
@@ -205,6 +227,7 @@ export const Settings: React.FC = () => {
         levelsCount: totalLevels,
         committeesCount: totalCommittees,
         levelHeadsCount: totalLevelHeads,
+        committeeHeadsCount: totalCommitteeHeads,
         globalEvaluatorsCount: (globalEvaluators || []).length,
         participantsCount: totalParticipants,
         evaluationsCount: totalEvaluations,

@@ -562,6 +562,12 @@ export function resolveLevelCommittees(
       : idx === 0
       ? levelEvalIds
       : [],
+    headEvaluatorId:
+      c?.headEvaluatorId !== undefined &&
+      c?.headEvaluatorId !== null &&
+      Number(c.headEvaluatorId) > 0
+        ? Number(c.headEvaluatorId)
+        : undefined,
   }));
 }
 

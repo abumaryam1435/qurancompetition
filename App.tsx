@@ -39,12 +39,16 @@ import {
 } from './utils/dhahirahCommitteeDistribution';
 import LiveExecutiveDashboard from './components/competition/LiveExecutiveDashboard';
 import LiveCameraOperatorPage from './components/competition/LiveCameraOperatorPage';
+import AttendanceCertificatePublicPage from './components/competition/AttendanceCertificatePublicPage';
 import {
   parseLiveViewParamsFromLocation,
   parseLiveCameraParamsFromLocation,
+  parseAttendanceCertParamsFromLocation,
   LiveViewUrlParams,
   LiveCameraUrlParams,
+  AttendanceCertUrlParams,
 } from './utils/liveShareUrl';
+import { normalizeAttendanceCertificateConfig } from './utils/attendanceCertificate';
 
 initSwipeNavigation();
 
@@ -131,6 +135,12 @@ const normalizeCompetition = (c: any): Competition =>
             id: Number(comm?.id || cIdx + 1),
             name: String(comm?.name || `اللجنة ${cIdx + 1}`),
             evaluatorIds: toArray<number>(comm?.evaluatorIds).map(Number),
+            headEvaluatorId:
+              comm?.headEvaluatorId !== undefined &&
+              comm?.headEvaluatorId !== null &&
+              Number(comm.headEvaluatorId) > 0
+                ? Number(comm.headEvaluatorId)
+                : undefined,
           }))
         : undefined,
       headEvaluatorId:
@@ -196,6 +206,7 @@ const normalizeCompetition = (c: any): Competition =>
             updatedAt: Number(c.liveShare.updatedAt || Date.now()),
           }
         : undefined,
+    attendanceCertificate: normalizeAttendanceCertificateConfig(c?.attendanceCertificate),
   });
 
 interface AppDataState {
@@ -410,11 +421,14 @@ const App: React.FC = () => {
   const [liveCameraParams, setLiveCameraParams] = useState<LiveCameraUrlParams | null>(() =>
     parseLiveCameraParamsFromLocation()
   );
+  const [attendanceCertParams, setAttendanceCertParams] =
+    useState<AttendanceCertUrlParams | null>(() => parseAttendanceCertParamsFromLocation());
 
   useEffect(() => {
     const syncLiveParams = () => {
       setLiveViewParams(parseLiveViewParamsFromLocation());
       setLiveCameraParams(parseLiveCameraParamsFromLocation());
+      setAttendanceCertParams(parseAttendanceCertParamsFromLocation());
     };
     window.addEventListener('popstate', syncLiveParams);
     window.addEventListener('hashchange', syncLiveParams);
@@ -1295,6 +1309,16 @@ const App: React.FC = () => {
             firebaseConnectionStatus={firebaseConnectionStatus}
             darkMode={darkMode}
             onToggleDarkMode={toggleDarkMode}
+          />
+        ) : attendanceCertParams ? (
+          <AttendanceCertificatePublicPage
+            competitionId={attendanceCertParams.competitionId}
+            certToken={attendanceCertParams.certToken}
+            competitions={contextValue.competitions}
+            isLoadingFirebase={isLoadingFirebase}
+            darkMode={darkMode}
+            onToggleDarkMode={toggleDarkMode}
+            showToast={showToast}
           />
         ) : (
           (() => {

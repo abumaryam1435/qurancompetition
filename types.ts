@@ -39,6 +39,7 @@ export interface CompetitionCommittee {
   id: number;
   name: string;
   evaluatorIds: number[];
+  headEvaluatorId?: number;
 }
 
 export interface CompetitionLevel {
@@ -137,6 +138,40 @@ export interface CompetitionLiveShareConfig {
 
 export type EvaluatorPasswordMode = 'shared' | 'individual';
 
+export type AttendanceDateSource = 'today' | 'evaluation' | 'custom';
+export type AttendanceBorderStyle = 'royal' | 'classic_bw';
+export type AttendanceFontSize = 'sm' | 'md' | 'lg';
+export type AttendanceTextAlign = 'center' | 'right';
+export type AttendanceStampSize = 'sm' | 'md' | 'lg';
+
+export interface CompetitionAttendanceCertificateConfig {
+  title: string;
+  addresseeLine?: string;
+  bodyText: string;
+  signatoryText: string;
+  stampImage?: string | null;
+  signatureImage?: string | null;
+  transparentBlend?: boolean;
+  stampSize?: AttendanceStampSize;
+  signatureSize?: AttendanceStampSize;
+  dateSource?: AttendanceDateSource;
+  customDateIso?: string;
+  hijriOffsetDays?: number;
+  referencePrefix?: string;
+  showReferenceNumber?: boolean;
+  showParticipantInfoBar?: boolean;
+  autoGenderWording?: boolean;
+  bodyFontSize?: AttendanceFontSize;
+  bodyTextAlign?: AttendanceTextAlign;
+  borderStyle?: AttendanceBorderStyle;
+  footerNote?: string;
+  shareEnabled?: boolean;
+  shareToken?: string;
+  allowPublicCustomAddressee?: boolean;
+  allowPublicMultiPrint?: boolean;
+  updatedAt?: number;
+}
+
 export interface Competition {
   id: string;
   name: string;
@@ -154,6 +189,7 @@ export interface Competition {
   previewLinesPerSegment?: number;
   manualPassages?: ManualPassageRange[];
   liveShare?: CompetitionLiveShareConfig;
+  attendanceCertificate?: CompetitionAttendanceCertificateConfig;
 }
 
 export interface FullBackupData {

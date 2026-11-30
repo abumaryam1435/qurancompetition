@@ -175,3 +175,55 @@ export function ensureLiveShareConfig(comp: Competition): CompetitionLiveShareCo
     updatedAt: existing?.updatedAt || Date.now(),
   };
 }
+
+export interface AttendanceCertUrlParams {
+  competitionId: string;
+  certToken: string;
+}
+
+/**
+ * إنشاء رابط عام قابل للمشاركة لتبويب طباعة شهادات الحضور للمتسابقين الذين تم تقييمهم
+ */
+export function buildCompetitionAttendanceCertUrl(
+  compId: string,
+  certToken: string
+): string {
+  const query = `?attendanceCert=${encodeURIComponent(compId)}&certToken=${encodeURIComponent(certToken)}`;
+  const base = getBaseAppUrl();
+  return base ? `${base}${query}` : query;
+}
+
+/**
+ * قراءة معاملات رابط شهادات الحضور من عنوان URL
+ */
+export function parseAttendanceCertParamsFromLocation(): AttendanceCertUrlParams | null {
+  for (const params of extractParamsFromLocation()) {
+    const compId = params.get('attendanceCert')?.trim();
+    const certToken = params.get('certToken')?.trim();
+    if (compId && certToken) {
+      return { competitionId: compId, certToken };
+    }
+  }
+  return null;
+}
+
+/**
+ * بناء رسالة واتساب جاهزة لإرسال رابط طباعة شهادات الحضور لأي شخص مخوّل
+ */
+export function buildAttendanceCertWhatsAppShareUrl(
+  compName: string,
+  seasonText: string | undefined,
+  certUrl: string
+): string {
+  const lines = [
+    'السلام عليكم ورحمة الله وبركاته،',
+    'هذا رابط استخراج وطباعة شهادات حضور المتسابقين (لتقديمها لجهة العمل أو المدرسة) لمسابقة:',
+    `*${compName}*`,
+    ...(seasonText?.trim() ? [seasonText.trim()] : []),
+    '',
+    'يمكنكم عبر الرابط اختيار اسم المتسابق (ممن تم تقييمهم) وطباعة شهادة الحضور أو تحميلها بصيغة PDF مباشرة:',
+    certUrl,
+  ];
+  return `https://wa.me/?text=${encodeURIComponent(lines.join('\n'))}`;
+}
+

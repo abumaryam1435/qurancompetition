@@ -16,6 +16,7 @@
         "participants": { "type": "array" },
         "evaluations": { "type": "array" },
         "liveShare": { "type": "object" },
+        "attendanceCertificate": { "type": "object" },
         "updatedAt": { "type": "number" }
       },
       "required": ["id", "name"]

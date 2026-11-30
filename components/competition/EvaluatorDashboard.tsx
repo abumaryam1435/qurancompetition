@@ -16,7 +16,7 @@ import {
   Clock,
 } from 'lucide-react';
 import ParticipantEvaluation from './ParticipantEvaluation';
-import EvaluatorReportHeader from './EvaluatorReportHeader';
+import EvaluatorReportHeader, { OfficialBannerCrestsBand } from './EvaluatorReportHeader';
 import { Logo } from '../Logo';
 import {
   formatJuzsOrSurahsDisplay,
@@ -102,20 +102,29 @@ export default function EvaluatorDashboard({
   if (!comp) {
     return (
       <div
-        className="min-h-screen flex flex-col items-center justify-center p-6 text-center bg-slate-50 dark:bg-slate-950"
+        className="min-h-screen flex flex-col bg-[#FAF8F5] dark:bg-[#070E1C]"
         dir="rtl"
       >
-        <Logo size="lg" className="mb-4" />
-        <p className="text-red-600 dark:text-red-400 font-black text-lg mb-4">
-          لا توجد مسابقة نشطة حالياً أو جاري تحميل بيانات المسابقة...
-        </p>
-        <button
-          onClick={onLogout}
-          className="min-h-[48px] px-6 py-3 bg-emerald-700 text-white rounded-2xl font-black text-sm flex items-center gap-2 shadow-md active:scale-95 cursor-pointer"
-        >
-          <LogOut size={18} />
-          <span>العودة لشاشة الدخول</span>
-        </button>
+        <div className="w-full">
+          <div
+            aria-hidden="true"
+            className="h-2 w-full bg-gradient-to-r from-[#09152C] via-[#1C3B70] to-[#09152C] border-b border-[#D4AF37]/70"
+          />
+          <OfficialBannerCrestsBand variant="supervisor" compactMobile={true} />
+        </div>
+        <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
+          <Logo size="lg" className="mb-4" />
+          <p className="text-red-600 dark:text-red-400 font-black text-lg mb-4">
+            لا توجد مسابقة نشطة حالياً أو جاري تحميل بيانات المسابقة...
+          </p>
+          <button
+            onClick={onLogout}
+            className="min-h-[48px] px-6 py-3 bg-emerald-700 text-white rounded-2xl font-black text-sm flex items-center gap-2 shadow-md active:scale-95 cursor-pointer"
+          >
+            <LogOut size={18} />
+            <span>العودة لشاشة الدخول</span>
+          </button>
+        </div>
       </div>
     );
   }
@@ -135,20 +144,29 @@ export default function EvaluatorDashboard({
   if (!evaluator) {
     return (
       <div
-        className="min-h-screen flex flex-col items-center justify-center p-6 text-center bg-slate-50 dark:bg-slate-950"
+        className="min-h-screen flex flex-col bg-[#FAF8F5] dark:bg-[#070E1C]"
         dir="rtl"
       >
-        <Logo size="lg" className="mb-4" />
-        <p className="text-red-600 dark:text-red-400 font-black text-lg mb-4">
-          حساب المقيم غير موجود في هذه المسابقة.
-        </p>
-        <button
-          onClick={onLogout}
-          className="min-h-[48px] px-6 py-3 bg-emerald-700 text-white rounded-2xl font-black text-sm flex items-center gap-2 shadow-md active:scale-95 cursor-pointer"
-        >
-          <LogOut size={18} />
-          <span>العودة لشاشة الدخول</span>
-        </button>
+        <div className="w-full">
+          <div
+            aria-hidden="true"
+            className="h-2 w-full bg-gradient-to-r from-[#09152C] via-[#1C3B70] to-[#09152C] border-b border-[#D4AF37]/70"
+          />
+          <OfficialBannerCrestsBand variant="supervisor" compactMobile={true} />
+        </div>
+        <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
+          <Logo size="lg" className="mb-4" />
+          <p className="text-red-600 dark:text-red-400 font-black text-lg mb-4">
+            حساب المقيم غير موجود في هذه المسابقة.
+          </p>
+          <button
+            onClick={onLogout}
+            className="min-h-[48px] px-6 py-3 bg-emerald-700 text-white rounded-2xl font-black text-sm flex items-center gap-2 shadow-md active:scale-95 cursor-pointer"
+          >
+            <LogOut size={18} />
+            <span>العودة لشاشة الدخول</span>
+          </button>
+        </div>
       </div>
     );
   }
