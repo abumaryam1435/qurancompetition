@@ -34,14 +34,20 @@ import { generateLiveShareToken } from './liveShareUrl';
 
 export const DEFAULT_ATTENDANCE_TITLE = 'إفادة حضور ومشاركة';
 
-export const DEFAULT_ATTENDANCE_ADDRESSEE = 'إلى من يهمه الأمر،،،';
+export const DEFAULT_ATTENDANCE_ADDRESSEE = '';
+
+const LEGACY_DEFAULT_CLOSING_LINE =
+  'وقد أُعطيت له/لها هذه الإفادة بناءً على طلبه/طلبها لتقديمها إلى جهة عمله/عملها أو مدرسته/مدرستها، دون أدنى مسؤولية على الإدارة تجاه الغير.';
+
+export const DEFAULT_ATTENDANCE_CLOSING_LINE =
+  'وقد أعطيت له بناء على طلبه دون تحمل اللجنة المنظمة أدنى مسؤولية';
 
 export const DEFAULT_ATTENDANCE_BODY_TEXT = [
   'السلام عليكم ورحمة الله وبركاته،، وبعد:',
   'تشهد اللجنة المنظمة لمسابقة {المسابقة} ({الموسم}) بأن الفاضل/الفاضلة:',
   '{اسم_المتسابق}',
   'قد حضر/ت وشارك/ت في تصفيات المسابقة ضمن {المستوى}، وذلك يوم {تاريخ_التقييم}.',
-  'وقد أُعطيت له/لها هذه الإفادة بناءً على طلبه/طلبها لتقديمها إلى جهة عمله/عملها أو مدرسته/مدرستها، دون أدنى مسؤولية على الإدارة تجاه الغير.',
+  DEFAULT_ATTENDANCE_CLOSING_LINE,
   'وتفضلوا بقبول فائق الاحترام والتقدير،،،',
 ].join('\n');
 
@@ -65,7 +71,7 @@ export const ATTENDANCE_TEXT_TEMPLATES: AttendanceTextTemplate[] = [
     label: 'نموذج عام (عمل / مدرسة)',
     description: 'مناسب لجميع المتسابقين (موظفين وطلبة)',
     title: 'إفادة حضور ومشاركة',
-    addresseeLine: 'إلى من يهمه الأمر،،،',
+    addresseeLine: DEFAULT_ATTENDANCE_ADDRESSEE,
     bodyText: DEFAULT_ATTENDANCE_BODY_TEXT,
   },
   {
@@ -221,7 +227,10 @@ export function normalizeAttendanceCertificateConfig(
         : DEFAULT_ATTENDANCE_ADDRESSEE,
     bodyText:
       typeof raw.bodyText === 'string' && raw.bodyText.trim()
-        ? raw.bodyText
+        ? raw.bodyText.replace(
+            LEGACY_DEFAULT_CLOSING_LINE,
+            DEFAULT_ATTENDANCE_CLOSING_LINE
+          )
         : DEFAULT_ATTENDANCE_BODY_TEXT,
     signatoryText:
       typeof raw.signatoryText === 'string'
@@ -572,6 +581,8 @@ export function resolveAttendanceTextForParticipant(params: {
   for (const [token, replacement] of Object.entries(map)) {
     text = text.split(token).join(replacement);
   }
+  // منع تكرار كلمة «مسابقة» تلقائياً إذا كان اسم المسابقة يبدأ بها مسبقاً
+  text = text.replace(/لمسابقة\s+مسابقة\s+/g, 'لمسابقة ');
   return text;
 }
 
@@ -763,16 +774,20 @@ export function buildAttendanceCertificatePageHtml(params: {
       if (!trimmed) {
         return `<div style="height:10px;"></div>`;
       }
-      // تمييز السطر الذي يحتوي على اسم المتسابق فقط بشكل مهيب وواضح
+      // تمييز السطر الذي يحتوي على اسم المتسابق فقط بشكل مهيب ومتوسط أفقياً وعمودياً داخل خانته
       if (
         participantNameClean &&
         (trimmed === participantNameClean ||
           trimmed === `«${participantNameClean}»` ||
           trimmed === `"${participantNameClean}"`)
       ) {
-        return `<div style="margin:14px auto;padding:10px 26px;display:inline-block;min-width:58%;text-align:center;font-size:22px;font-weight:900;color:${primaryColor};background:${subtleBg};border-top:2px solid ${accentGold};border-bottom:2px solid ${accentGold};border-radius:8px;letter-spacing:0.2px;">${escapeHtml(
-          trimmed
-        )}</div>`;
+        return `<div style="margin:16px 0;width:100%;display:flex;justify-content:center;align-items:center;">
+          <div style="display:inline-flex;align-items:center;justify-content:center;min-width:60%;max-width:92%;min-height:54px;padding:10px 30px;text-align:center;font-size:22px;line-height:1.35;font-weight:900;color:${primaryColor};background:${subtleBg};border-top:2px solid ${accentGold};border-bottom:2px solid ${accentGold};border-right:1px solid ${softGoldBorder};border-left:1px solid ${softGoldBorder};border-radius:10px;box-sizing:border-box;">
+            <span style="display:block;line-height:1.35;text-align:center;">${escapeHtml(
+              trimmed
+            )}</span>
+          </div>
+        </div>`;
       }
       // تمييز اسم المتسابق داخل السطر بخط عريض كحلي
       let safeLineHtml = escapeHtml(trimmed);
@@ -831,20 +846,20 @@ export function buildAttendanceCertificatePageHtml(params: {
 
   const participantInfoBarHtml =
     config.showParticipantInfoBar && infoItems.length > 0
-      ? `<div style="margin:18px 0 6px 0;padding:10px 14px;border-radius:10px;background:${subtleBg};border:1px solid ${softGoldBorder};display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:14px;">
+      ? `<div style="margin:20px 0 6px 0;padding:10px 18px;min-height:44px;border-radius:10px;background:${subtleBg};border:1px solid ${softGoldBorder};display:flex;flex-wrap:wrap;align-items:center;justify-content:center;column-gap:16px;row-gap:6px;line-height:1.4;box-sizing:border-box;">
           ${infoItems
             .map(
-              item => `<div style="font-size:12px;color:#334155;font-weight:700;">
-                <span style="color:${accentGold};font-weight:900;">${escapeHtml(
+              item => `<div style="display:inline-flex;align-items:center;justify-content:center;gap:5px;font-size:13px;line-height:1.4;color:#334155;font-weight:700;">
+                <span style="color:${accentGold};font-weight:900;line-height:1.4;">${escapeHtml(
                 item.label
               )}:</span>
-                <span style="color:${primaryColor};font-weight:800;margin-right:4px;">${escapeHtml(
+                <span style="color:${primaryColor};font-weight:800;line-height:1.4;">${escapeHtml(
                 item.value
               )}</span>
               </div>`
             )
             .join(
-              `<span style="color:${softGoldBorder};font-weight:900;">|</span>`
+              `<span style="display:inline-flex;align-items:center;color:${softGoldBorder};font-weight:900;line-height:1;">|</span>`
             )}
         </div>`
       : '';
@@ -883,23 +898,21 @@ export function buildAttendanceCertificatePageHtml(params: {
                   ? `<div style="font-size:15.5px;font-weight:900;color:${primaryColor};line-height:1.65;">${escapeHtml(
                       addresseeResolved
                     )}</div>`
-                  : `<div style="font-size:13px;font-weight:800;color:#475569;">${escapeHtml(
-                      comp.name
-                    )}</div>`
+                  : ''
               }
             </div>
-            <div style="flex-shrink:0;text-align:left;direction:rtl;background:${subtleBg};border:1px solid ${softGoldBorder};border-radius:8px;padding:7px 13px;min-width:205px;">
-              <div style="font-size:12.5px;font-weight:900;color:${primaryColor};line-height:1.6;display:flex;justify-content:space-between;gap:10px;">
+            <div style="flex-shrink:0;text-align:left;direction:rtl;background:${subtleBg};border:1px solid ${softGoldBorder};border-radius:8px;padding:8px 14px;min-width:210px;box-sizing:border-box;">
+              <div style="font-size:12.5px;font-weight:900;color:${primaryColor};line-height:1.5;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:1px 0;">
                 <span style="color:${accentGold};font-weight:800;">التاريخ:</span>
                 <span>${escapeHtml(dates.hijri)}</span>
               </div>
-              <div style="font-size:12px;font-weight:800;color:#334155;line-height:1.6;display:flex;justify-content:space-between;gap:10px;border-top:1px dashed ${softGoldBorder};margin-top:3px;padding-top:3px;">
+              <div style="font-size:12px;font-weight:800;color:#334155;line-height:1.5;display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px dashed ${softGoldBorder};margin-top:4px;padding-top:4px;">
                 <span style="color:#64748b;font-weight:700;">الموافق:</span>
                 <span>${escapeHtml(dates.gregorian)}</span>
               </div>
               ${
                 refNumberText
-                  ? `<div style="font-size:11.5px;font-weight:800;color:#475569;line-height:1.5;display:flex;justify-content:space-between;gap:10px;border-top:1px dashed ${softGoldBorder};margin-top:3px;padding-top:3px;">
+                  ? `<div style="font-size:11.5px;font-weight:800;color:#475569;line-height:1.5;display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px dashed ${softGoldBorder};margin-top:4px;padding-top:4px;">
                       <span style="color:#64748b;font-weight:700;">الرقم:</span>
                       <span style="font-family:monospace;font-weight:900;">${escapeHtml(
                         refNumberText
@@ -911,17 +924,19 @@ export function buildAttendanceCertificatePageHtml(params: {
           </div>
 
           <!-- عنوان الوثيقة الوسطي -->
-          <div style="text-align:center;margin:20px 0 14px 0;">
-            <div style="display:inline-block;padding:8px 30px;border-radius:10px;background:${
+          <div style="margin:20px 0 14px 0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;">
+            <div style="display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:10px 36px;border-radius:10px;background:${
               isRoyal
                 ? 'linear-gradient(135deg,#09152C,#162F5B)'
                 : '#1f2937'
             };color:${
     isRoyal ? '#F8E6A0' : '#ffffff'
-  };font-size:21px;font-weight:900;letter-spacing:0.3px;border:1.5px solid ${
+  };font-size:21px;line-height:1.3;font-weight:900;border:1.5px solid ${
     isRoyal ? '#D4AF37' : '#111827'
-  };">
-              ${escapeHtml(resolvedTitle)}
+  };box-sizing:border-box;">
+              <span style="display:block;line-height:1.3;text-align:center;">${escapeHtml(
+                resolvedTitle
+              )}</span>
             </div>
             <div style="width:140px;height:2.5px;margin:10px auto 0 auto;background:${
               isRoyal

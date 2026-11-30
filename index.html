@@ -429,9 +429,9 @@
       })();
     </script>
     <style>
-      /* إخفاء شارة أو زر Powered by Netlify وأي عناصر خارجية محقونة خارج #root (مع استثناء حاويات تصدير PDF) */
+      /* إخفاء شارة أو زر Powered by Netlify وأي عناصر خارجية محقونة خارج #root (مع استثناء حاويات تصدير PDF ومسبار قياس الخطوط في html2canvas) */
       html > *:not(head):not(body),
-      body > *:not(#root):not(#fast-pdf-render-host):not([data-pdf-export-host]):not(.html2canvas-container):not(script):not(style):not(link):not(noscript),
+      body > *:not(#root):not(#fast-pdf-render-host):not([data-pdf-export-host]):not(.html2canvas-container):not([style*="white-space: nowrap"]):not(script):not(style):not(link):not(noscript),
       a[href*="netlify.com"],
       a[href*="netlify.app"]:not(#root a),
       iframe[src*="netlify"]:not(.html2canvas-container),
@@ -454,6 +454,11 @@
         max-height: 0 !important;
         overflow: hidden !important;
         z-index: -99999 !important;
+      }
+
+      /* ضمان بقاء مسبار قياس خط الأساس (1x1 img) في html2canvas كعنصر inline متوافق مع Tailwind */
+      body > div[style*="white-space: nowrap"] > img[width="1"][height="1"] {
+        display: inline !important;
       }
     </style>
 </head>

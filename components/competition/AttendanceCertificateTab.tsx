@@ -1059,14 +1059,35 @@ export const AttendanceCertificateTab: React.FC<AttendanceCertificateTabProps> =
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-xs font-black text-slate-700 dark:text-slate-300">
-                      الجهة الموجّه إليها (افتراضي — اختياري)
-                    </label>
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-black text-slate-700 dark:text-slate-300">
+                        الجهة الموجّه إليها (اختياري)
+                      </label>
+                      {(draft.addresseeLine || '').trim() ? (
+                        <button
+                          type="button"
+                          onClick={() => updateDraft({ addresseeLine: '' })}
+                          className="text-[11px] font-extrabold text-rose-600 dark:text-rose-400 hover:underline"
+                        >
+                          مسح
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateDraft({ addresseeLine: 'إلى من يهمه الأمر،،،' })
+                          }
+                          className="text-[11px] font-extrabold text-emerald-700 dark:text-emerald-400 hover:underline"
+                        >
+                          + إضافة «إلى من يهمه الأمر»
+                        </button>
+                      )}
+                    </div>
                     <input
                       type="text"
                       value={draft.addresseeLine || ''}
                       onChange={e => updateDraft({ addresseeLine: e.target.value })}
-                      placeholder="إلى من يهمه الأمر،،،"
+                      placeholder="فارغ افتراضياً — اكتب عبارة التوجيه عند الرغبة"
                       className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-bold text-slate-900 dark:text-white"
                     />
                   </div>

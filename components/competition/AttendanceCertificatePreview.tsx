@@ -292,22 +292,18 @@ export const AttendanceCertificatePreview: React.FC<
                     >
                       {addresseeResolved}
                     </div>
-                  ) : (
-                    <div className="text-[13px] font-extrabold text-slate-600">
-                      {comp.name}
-                    </div>
-                  )}
+                  ) : null}
                 </div>
 
                 <div
-                  className={`shrink-0 rounded-[8px] px-[13px] py-[7px] min-w-[210px] border ${
+                  className={`shrink-0 rounded-[8px] px-[14px] py-[8px] min-w-[210px] border box-border ${
                     isRoyal
                       ? 'bg-[#faf8f2] border-[#D4AF37]/65'
                       : 'bg-slate-50 border-slate-300'
                   }`}
                 >
                   <div
-                    className={`text-[12.5px] font-black leading-[1.6] flex justify-between gap-2.5 ${
+                    className={`text-[12.5px] font-black leading-[1.5] flex items-center justify-between gap-2.5 py-[1px] ${
                       isRoyal ? 'text-[#09152C]' : 'text-slate-900'
                     }`}
                   >
@@ -323,7 +319,7 @@ export const AttendanceCertificatePreview: React.FC<
                     <span className="tabular-nums">{dates.hijri}</span>
                   </div>
                   <div
-                    className={`text-[12px] font-extrabold text-slate-700 leading-[1.6] flex justify-between gap-2.5 border-t border-dashed mt-[3px] pt-[3px] ${
+                    className={`text-[12px] font-extrabold text-slate-700 leading-[1.5] flex items-center justify-between gap-2.5 border-t border-dashed mt-[4px] pt-[4px] ${
                       isRoyal ? 'border-[#D4AF37]/50' : 'border-slate-300'
                     }`}
                   >
@@ -332,7 +328,7 @@ export const AttendanceCertificatePreview: React.FC<
                   </div>
                   {refNumberText && (
                     <div
-                      className={`text-[11.5px] font-extrabold text-slate-600 leading-[1.5] flex justify-between gap-2.5 border-t border-dashed mt-[3px] pt-[3px] ${
+                      className={`text-[11.5px] font-extrabold text-slate-600 leading-[1.5] flex items-center justify-between gap-2.5 border-t border-dashed mt-[4px] pt-[4px] ${
                         isRoyal ? 'border-[#D4AF37]/50' : 'border-slate-300'
                       }`}
                     >
@@ -346,9 +342,9 @@ export const AttendanceCertificatePreview: React.FC<
               </div>
 
               {/* عنوان الوثيقة الوسطي */}
-              <div className="text-center my-[20px] mb-[14px]">
+              <div className="my-[20px] mb-[14px] flex flex-col items-center justify-center text-center">
                 <div
-                  className={`inline-block px-[30px] py-[8px] rounded-[10px] text-[21px] font-black border-[1.5px] ${
+                  className={`inline-flex items-center justify-center min-h-[48px] px-[36px] py-[10px] rounded-[10px] text-[21px] leading-[1.3] font-black border-[1.5px] box-border ${
                     isRoyal
                       ? 'text-[#F8E6A0] border-[#D4AF37]'
                       : 'bg-slate-800 text-white border-slate-900'
@@ -362,7 +358,9 @@ export const AttendanceCertificatePreview: React.FC<
                       : undefined
                   }
                 >
-                  {resolvedTitle}
+                  <span className="block leading-[1.3] text-center">
+                    {resolvedTitle}
+                  </span>
                 </div>
                 <div
                   className="w-[140px] h-[2.5px] mx-auto mt-[10px]"
@@ -393,13 +391,19 @@ export const AttendanceCertificatePreview: React.FC<
                       return (
                         <div
                           key={idx}
-                          className={`my-[14px] mx-auto px-[26px] py-[10px] inline-block min-w-[58%] text-center text-[22px] font-black rounded-[8px] border-t-2 border-b-2 ${
-                            isRoyal
-                              ? 'text-[#09152C] bg-[#faf8f2] border-[#B8860B]'
-                              : 'text-slate-900 bg-slate-50 border-slate-700'
-                          }`}
+                          className="my-[16px] w-full flex items-center justify-center"
                         >
-                          {trimmed}
+                          <div
+                            className={`inline-flex items-center justify-center min-w-[60%] max-w-[92%] min-h-[54px] px-[30px] py-[10px] text-center text-[22px] leading-[1.35] font-black rounded-[10px] border-t-2 border-b-2 border-r border-l box-border ${
+                              isRoyal
+                                ? 'text-[#09152C] bg-[#faf8f2] border-t-[#B8860B] border-b-[#B8860B] border-x-[#D4AF37]/50'
+                                : 'text-slate-900 bg-slate-50 border-t-slate-700 border-b-slate-700 border-x-slate-300'
+                            }`}
+                          >
+                            <span className="block leading-[1.35] text-center">
+                              {trimmed}
+                            </span>
+                          </div>
                         </div>
                       );
                     }
@@ -447,7 +451,7 @@ export const AttendanceCertificatePreview: React.FC<
 
                 {config.showParticipantInfoBar && infoItems.length > 0 && (
                   <div
-                    className={`mt-[18px] mb-[6px] px-[14px] py-[10px] rounded-[10px] border flex flex-wrap items-center justify-center gap-[12px] ${
+                    className={`mt-[20px] mb-[6px] px-[18px] py-[10px] min-h-[44px] rounded-[10px] border flex flex-wrap items-center justify-center gap-x-[16px] gap-y-[6px] leading-[1.4] box-border ${
                       isRoyal
                         ? 'bg-[#faf8f2] border-[#D4AF37]/60'
                         : 'bg-slate-50 border-slate-300'
@@ -457,30 +461,30 @@ export const AttendanceCertificatePreview: React.FC<
                       <React.Fragment key={item.label}>
                         {idx > 0 && (
                           <span
-                            className={
+                            className={`inline-flex items-center leading-none ${
                               isRoyal
                                 ? 'text-[#D4AF37] font-black'
                                 : 'text-slate-400 font-black'
-                            }
+                            }`}
                           >
                             |
                           </span>
                         )}
-                        <div className="text-[12px] font-bold text-slate-700">
+                        <div className="inline-flex items-center justify-center gap-[5px] text-[13px] leading-[1.4] font-bold text-slate-700">
                           <span
                             className={
                               isRoyal
-                                ? 'text-[#B8860B] font-black'
-                                : 'text-slate-600 font-black'
+                                ? 'text-[#B8860B] font-black leading-[1.4]'
+                                : 'text-slate-600 font-black leading-[1.4]'
                             }
                           >
                             {item.label}:
-                          </span>{' '}
+                          </span>
                           <span
                             className={
                               isRoyal
-                                ? 'text-[#09152C] font-extrabold'
-                                : 'text-slate-900 font-extrabold'
+                                ? 'text-[#09152C] font-extrabold leading-[1.4]'
+                                : 'text-slate-900 font-extrabold leading-[1.4]'
                             }
                           >
                             {item.value}

@@ -392,9 +392,31 @@ export function sanitizePdfFileName(fileName: string): string {
 
 /**
  * تغليف CanvasRenderingContext2D.fillText لضبط اتجاه النصوص العربية بشكل صحيح أثناء التصيير
+ * مع ضمان دقة قياس خط الأساس (baseline) للخطوط العربية داخل html2canvas بوجود Tailwind CSS
  */
 export function withRtlCanvasText<T>(fn: () => Promise<T>): Promise<T> {
   const origFillText = CanvasRenderingContext2D.prototype.fillText;
+  let baselineStyleEl: HTMLStyleElement | null = null;
+  if (typeof document !== 'undefined' && document.head) {
+    baselineStyleEl = document.createElement('style');
+    baselineStyleEl.setAttribute('data-html2canvas-baseline-fix', 'true');
+    baselineStyleEl.textContent = `
+      body > div[style*="white-space: nowrap"] {
+        display: block !important;
+        position: static !important;
+        width: auto !important;
+        height: auto !important;
+        max-width: none !important;
+        max-height: none !important;
+        overflow: visible !important;
+      }
+      body > div[style*="white-space: nowrap"] > img[width="1"][height="1"] {
+        display: inline !important;
+      }
+    `;
+    document.head.appendChild(baselineStyleEl);
+  }
+
   CanvasRenderingContext2D.prototype.fillText = function (
     text: string,
     x: number,
@@ -408,6 +430,9 @@ export function withRtlCanvasText<T>(fn: () => Promise<T>): Promise<T> {
   };
   return fn().finally(() => {
     CanvasRenderingContext2D.prototype.fillText = origFillText;
+    if (baselineStyleEl && baselineStyleEl.parentNode) {
+      baselineStyleEl.parentNode.removeChild(baselineStyleEl);
+    }
   });
 }
 
