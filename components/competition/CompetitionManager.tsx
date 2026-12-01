@@ -2093,12 +2093,13 @@ export default function CompetitionManager({
 
     const archiveResult = await archiveDeletedCompetitionToCloud(
       targetComp,
-      'حذف مسابقة من لوحة المشرف'
+      'حذف مسابقة من لوحة المشرف',
+      { downloadToDevice: true }
     );
 
-    if (!archiveResult.savedToCloud) {
+    if (!archiveResult.ok) {
       throw new Error(
-        'تعذر حفظ النسخة الاحتياطية للمسابقة في فايربيس قبل الحذف. يرجى التحقق من الاتصال بالإنترنت ثم إعادة المحاولة لضمان عدم فقدان المسابقة.'
+        'تعذر حفظ النسخة الاحتياطية الإلزامية على الجهاز قبل الحذف. يرجى المحاولة مرة أخرى لضمان عدم فقدان المسابقة.'
       );
     }
 
@@ -2109,7 +2110,7 @@ export default function CompetitionManager({
     }
     setDeletedArchiveCount(prev => prev + 1);
     showToast(
-      `تم حفظ نسخة احتياطية كاملة في فايربيس وحذف مسابقة «${targetComp.name}» بنجاح (يمكن استعادتها من سجل الاستعادة)`,
+      `تم حفظ وتنزيل نسخة احتياطية كاملة على جهازك وحذف مسابقة «${targetComp.name}» بنجاح (ويمكن استعادتها من سجل الاستعادة المحلي)`,
       'success'
     );
   };
@@ -2970,7 +2971,7 @@ function CompetitionGeneralSettings({
             type="button"
             onClick={onOpenRestoreArchive}
             className="flex-1 sm:flex-initial min-h-[48px] px-3.5 sm:px-4 py-2.5 rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition active:scale-95 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/50 dark:hover:bg-amber-900/60 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-800 cursor-pointer"
-            title="عرض سجل المسابقات المحذوفة واستعادتها من فايربيس"
+            title="عرض سجل المسابقات المحذوفة المحفوظة محلياً على الجهاز واستعادتها"
           >
             <History size={17} className="shrink-0" />
             <span>سجل الاستعادة</span>
@@ -3346,16 +3347,16 @@ function CompetitionGeneralSettings({
         </div>
       )}
 
-      {/* نافذة التأكيد المحمية لحذف المسابقة مع الحفظ التلقائي في فايربيس */}
+      {/* نافذة التأكيد المحمية لحذف المسابقة مع النسخ الاحتياطي الإلزامي على الجهاز */}
       <ConfirmDeleteModal
         isOpen={!!deleteTargetComp}
-        title="تأكيد حذف المسابقة مع حفظ نسخة في فايربيس"
+        title="تأكيد حذف المسابقة مع حفظ نسخة على الجهاز"
         message="لحماية المسابقة من الحذف بالخطأ، يرجى تأكيد رغبتك في حذف هذه المسابقة وجميع بياناتها الحالية (المستويات، اللجان، المقيمين، المشاركين، التقييمات)."
         itemTitle={deleteTargetComp?.name}
         requireConfirmWord="حذف"
-        backupNote="سيتم تلقائياً حفظ نسخة احتياطية كاملة من هذه المسابقة في سجل الاستعادة بفايربيس قبل حذفها، ويمكنك استعادتها بالكامل في أي وقت."
-        confirmLabel="حفظ نسخة وحذف المسابقة"
-        busyLabel="جاري الحفظ في فايربيس..."
+        backupNote="سيتم تلقائياً وبشكل إلزامي حفظ نسخة احتياطية كاملة من هذه المسابقة على جهازك (تنزيل ملف JSON + حفظها في سجل الاستعادة المحلي) قبل حذفها، دون استهلاك حصة فايربيس."
+        confirmLabel="حفظ نسخة على الجهاز وحذف المسابقة"
+        busyLabel="جاري حفظ النسخة على الجهاز..."
         cancelLabel="إلغاء وتراجع"
         onConfirm={async () => {
           if (deleteTargetComp) {

@@ -6,6 +6,10 @@ import {
   CompetitionParticipant,
 } from '../types';
 import officialRosterRaw from './dhahirahOfficialRoster.json';
+import {
+  DEFAULT_ERROR_CATEGORIES,
+  DEFAULT_COMPETITION_ERRORS,
+} from './juzUtils';
 
 export interface OfficialRosterEntry {
   name: string;
@@ -798,4 +802,128 @@ export function applyOfficialDhahirahCommitteesWithReport(
  */
 export function applyOfficialDhahirahCommittees(comp: Competition): Competition {
   return applyOfficialDhahirahCommitteesWithReport(comp).updatedComp;
+}
+
+/**
+ * إنشاء المسابقة الرسمية الكاملة لمحافظة الظاهرة بجميع المستويات الـ 7 واللجان الـ 7 وكافة المتسابقين الـ 526
+ * تُستخدم تلقائياً عند تهيئة قاعدة بيانات Firebase جديدة فارغة دون فقدان أي متسابق.
+ */
+export function buildOfficialDhahirahCompetitionSeed(): Competition {
+  const defaultCategories = DEFAULT_ERROR_CATEGORIES.map(c => ({ ...c }));
+  const defaultErrors = DEFAULT_COMPETITION_ERRORS.map(e => ({ ...e }));
+
+  const levelSpecs: Array<{
+    id: number;
+    name: string;
+    juzsOrSurahs: string;
+    segmentsCount: number;
+    linesPerSegment: number;
+    committees: CompetitionCommittee[];
+  }> = [
+    {
+      id: 1,
+      name: 'المستوى الأول: حفظ القرآن الكريم كاملاً بإتقان مع التجويد',
+      juzsOrSurahs: 'القرآن الكريم كاملاً (30 جزءاً)',
+      segmentsCount: 5,
+      linesPerSegment: 7,
+      committees: [{ id: 1, name: 'اللجنة الأولى (لجنة 1)', evaluatorIds: [] }],
+    },
+    {
+      id: 2,
+      name: 'المستوى الثاني: حفظ خمسة وعشرين جزءاً متتالية بإتقان مع التجويد',
+      juzsOrSurahs: '25 جزءاً متتالية',
+      segmentsCount: 5,
+      linesPerSegment: 7,
+      committees: [{ id: 1, name: 'اللجنة الأولى (لجنة 1)', evaluatorIds: [] }],
+    },
+    {
+      id: 3,
+      name: 'المستوى الثالث: حفظ عشرين جزءاً متتالية بإتقان مع التجويد',
+      juzsOrSurahs: '20 جزءاً متتالية',
+      segmentsCount: 5,
+      linesPerSegment: 7,
+      committees: [{ id: 1, name: 'اللجنة الأولى (لجنة 1)', evaluatorIds: [] }],
+    },
+    {
+      id: 4,
+      name: 'المستوى الرابع: حفظ خمسة عشر جزءاً متتالية بإتقان مع التجويد',
+      juzsOrSurahs: '15 جزءاً متتالية',
+      segmentsCount: 5,
+      linesPerSegment: 7,
+      committees: [{ id: 1, name: 'اللجنة الأولى (لجنة 2)', evaluatorIds: [] }],
+    },
+    {
+      id: 5,
+      name: 'المستوى الخامس: حفظ عشرة أجزاء متتالية بإتقان مع التجويد',
+      juzsOrSurahs: '10 أجزاء متتالية',
+      segmentsCount: 5,
+      linesPerSegment: 7,
+      committees: [
+        { id: 1, name: 'اللجنة الأولى (لجنة 3)', evaluatorIds: [] },
+        { id: 2, name: 'اللجنة الثانية (لجنة 4)', evaluatorIds: [] },
+        { id: 3, name: 'اللجنة الثالثة (لجنة 5)', evaluatorIds: [] },
+      ],
+    },
+    {
+      id: 6,
+      name: 'المستوى السادس: حفظ خمسة أجزاء متتالية مع التجويد (مواليد 2011 وما بعدهم)',
+      juzsOrSurahs: '5 أجزاء متتالية',
+      segmentsCount: 5,
+      linesPerSegment: 7,
+      committees: [
+        { id: 1, name: 'اللجنة الأولى (لجنة 6)', evaluatorIds: [] },
+        { id: 2, name: 'اللجنة الثانية (لجنة 7)', evaluatorIds: [] },
+      ],
+    },
+    {
+      id: 7,
+      name: 'المستوى السابع: حفظ ثلاثة أجزاء متتالية مع التجويد (مواليد 2016 وما بعدهم)',
+      juzsOrSurahs: '3 أجزاء متتالية',
+      segmentsCount: 5,
+      linesPerSegment: 7,
+      committees: [{ id: 1, name: 'اللجنة الأولى', evaluatorIds: [] }],
+    },
+  ];
+
+  const levels: CompetitionLevel[] = levelSpecs.map(spec => ({
+    id: spec.id,
+    name: spec.name,
+    juzsOrSurahs: spec.juzsOrSurahs,
+    segmentsCount: spec.segmentsCount,
+    linesPerSegment: spec.linesPerSegment,
+    maxScore: 100,
+    committees: spec.committees,
+    errorCategories: defaultCategories.map(c => ({ ...c })),
+    errors: defaultErrors.map(e => ({ ...e })),
+  }));
+
+  const juzByLevelId = new Map<number, string>(levels.map(l => [l.id, l.juzsOrSurahs]));
+
+  const participants: CompetitionParticipant[] = OFFICIAL_DHAHIRAH_ROSTER.map((entry, idx) => ({
+    id: 100001 + idx,
+    name: entry.name,
+    levelId: entry.levelNumber,
+    committeeId: entry.committeeId || 1,
+    juzsOrSurahs: juzByLevelId.get(entry.levelNumber) || '',
+    civilId: entry.civilId,
+    phone: entry.phone,
+    gender: entry.gender,
+    wilayat: entry.wilayat,
+  }));
+
+  return {
+    id: '1794213672451',
+    name: 'مسابقة محافظة الظاهرة للقرآن الكريم (الرسمية)',
+    seasonText: 'الموسم الثالث عشر - لعام 1447 هـ / 2026 م',
+    isActive: true,
+    evaluatorPasswordMode: 'shared',
+    sharedEvaluatorPassword: '1234',
+    passageMode: 'random',
+    errorCategories: defaultCategories,
+    errors: defaultErrors,
+    levels,
+    evaluators: [],
+    participants,
+    evaluations: [],
+  };
 }

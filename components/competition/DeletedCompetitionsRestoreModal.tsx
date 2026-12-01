@@ -71,7 +71,7 @@ export const DeletedCompetitionsRestoreModal: React.FC<DeletedCompetitionsRestor
     } catch {
       setStatusMessage({
         type: 'error',
-        text: 'تعذر تحميل سجل الاستعادة من فايربيس حالياً. تحقق من الاتصال بالإنترنت.',
+        text: 'تعذر تحميل سجل الاستعادة المحلي من الجهاز حالياً.',
       });
     } finally {
       setIsLoading(false);
@@ -109,7 +109,7 @@ export const DeletedCompetitionsRestoreModal: React.FC<DeletedCompetitionsRestor
     try {
       const comp = await loadDeletedCompetitionBackupFromCloud(entry.backupId);
       if (!comp) {
-        const msg = 'تعذر العثور على بيانات هذه النسخة الاحتياطية في فايربيس.';
+        const msg = 'تعذر العثور على بيانات هذه النسخة الاحتياطية في الذاكرة المحلية للجهاز.';
         setStatusMessage({ type: 'error', text: msg });
         showToast?.(msg, 'error');
         return;
@@ -174,7 +174,7 @@ export const DeletedCompetitionsRestoreModal: React.FC<DeletedCompetitionsRestor
     try {
       const ok = await purgeDeletedCompetitionBackupFromCloud(entry.backupId);
       if (!ok) {
-        const msg = 'تعذر حذف النسخة من سجل فايربيس حالياً.';
+        const msg = 'تعذر حذف النسخة من السجل المحلي حالياً.';
         setStatusMessage({ type: 'error', text: msg });
         showToast?.(msg, 'error');
         return;
@@ -223,10 +223,10 @@ export const DeletedCompetitionsRestoreModal: React.FC<DeletedCompetitionsRestor
             </div>
             <div className="min-w-0">
               <h3 className="text-base sm:text-lg font-black leading-snug">
-                سجل استعادة المسابقات المحذوفة (فايربيس)
+                سجل استعادة المسابقات المحذوفة (محلي على الجهاز)
               </h3>
               <p className="text-[11px] sm:text-xs text-emerald-100 font-bold mt-0.5 leading-relaxed">
-                يتم حفظ نسخة احتياطية سحابية كاملة تلقائياً في فايربيس قبل حذف أي مسابقة لضمان استعادتها في أي وقت.
+                يتم حفظ نسخة احتياطية إلزامية على جهازك تلقائياً (وتنزيل ملف JSON) قبل حذف أي مسابقة دون استهلاك حصة فايربيس.
               </p>
             </div>
           </div>
@@ -237,7 +237,7 @@ export const DeletedCompetitionsRestoreModal: React.FC<DeletedCompetitionsRestor
               onClick={loadArchiveList}
               disabled={isLoading || !!busyBackupId}
               className="p-2 rounded-xl bg-white/15 hover:bg-white/25 transition cursor-pointer disabled:opacity-50"
-              title="تحديث السجل من فايربيس"
+              title="تحديث السجل المحلي"
               aria-label="تحديث"
             >
               <RefreshCw size={18} className={isLoading ? 'animate-spin' : ''} />
@@ -277,17 +277,17 @@ export const DeletedCompetitionsRestoreModal: React.FC<DeletedCompetitionsRestor
             <div className="py-14 flex flex-col items-center justify-center gap-3 text-slate-500 dark:text-slate-400">
               <Loader2 size={28} className="animate-spin text-emerald-600" />
               <span className="text-xs sm:text-sm font-bold">
-                جاري تحميل سجل النسخ الاحتياطية من فايربيس...
+                جاري تحميل سجل النسخ الاحتياطية المحلية...
               </span>
             </div>
           ) : entries.length === 0 ? (
             <div className="py-12 px-4 text-center rounded-2xl border-2 border-dashed border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 space-y-2">
-              <Cloud size={34} className="mx-auto text-slate-400" />
+              <HardDrive size={34} className="mx-auto text-slate-400" />
               <p className="text-sm font-black text-slate-700 dark:text-slate-200">
-                سجل الاستعادة فارغ حالياً
+                سجل الاستعادة المحلي فارغ حالياً
               </p>
               <p className="text-xs font-bold text-slate-500 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
-                عند حذف أي مسابقة مستقبلاً، سيتم حفظ نسخة احتياطية كاملة منها هنا تلقائياً في فايربيس لتتمكن من استعادتها بضغطة زر.
+                عند حذف أي مسابقة مستقبلاً، سيتم حفظ نسخة احتياطية كاملة منها محلياً على جهازك وتنزيل ملف JSON تلقائياً دون استهلاك حصة فايربيس.
               </p>
             </div>
           ) : (
@@ -371,7 +371,7 @@ export const DeletedCompetitionsRestoreModal: React.FC<DeletedCompetitionsRestor
                     {isConfirmingPurge ? (
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800">
                         <span className="text-xs font-black text-red-800 dark:text-red-200">
-                          حذف هذه النسخة نهائياً من سجل الاستعادة بفايربيس؟
+                          حذف هذه النسخة نهائياً من سجل الاستعادة المحلي على الجهاز؟
                         </span>
                         <div className="grid grid-cols-2 sm:flex gap-2 shrink-0">
                           <button

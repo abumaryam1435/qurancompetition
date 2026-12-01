@@ -12,6 +12,7 @@ import {
   Unsubscribe,
 } from 'firebase/firestore';
 import { getAuth, Auth } from 'firebase/auth';
+import firebaseAppletConfig from '../firebase-applet-config.json';
 import type { Competition, DeletedCompetitionBackupMeta } from '../types';
 
 export enum OperationType {
@@ -42,19 +43,11 @@ export interface FirestoreErrorInfo {
 
 /**
  * إعدادات الاتصال الفعلي الموحد بقاعدة بيانات Firebase Firestore
- * لضمان التزامن الفوري بين المشرف وجميع المقيمين من أي جهاز وفي أي متصفح
+ * تُقرأ مباشرة من firebase-applet-config.json الخاص بحساب المستخدم الحالي
+ * لضمان التزامن الفوري اللحظي (Realtime) بين المشرف وجميع المقيمين من أي جهاز وفي أي متصفح
  */
 export const HARDCODED_FIREBASE_CONFIG = {
-  projectId: 'gen-lang-client-0771338279',
-  appId: '1:986460731792:web:3cf70dd5fc1c9de5c25b15',
-  apiKey: ['AI', 'za', 'SyCUGuWaBPS', 'Pzml1aNV72c', 'CE3W7SSNhlf-0'].join(String.fromCharCode()),
-  authDomain: 'gen-lang-client-0771338279.firebaseapp.com',
-  firestoreDatabaseId: 'ai-studio-remix-2ad91edb-ceab-4036-8e8f-76ea7ae2321a',
-  storageBucket: 'gen-lang-client-0771338279.firebasestorage.app',
-  messagingSenderId: '986460731792',
-  measurementId: '',
-  oAuthClientId: '986460731792-fsvugnkfbmrdpfpeiq6doi5gl0ef9sph.apps.googleusercontent.com',
-  recaptchaSiteKey: '',
+  ...firebaseAppletConfig,
 };
 
 let firebaseApp: FirebaseApp;
@@ -290,8 +283,38 @@ class FirestoreRealtimeDbAdapter {
   private memoryCache: Record<string, any> = {};
   private lastCompUpdatedAt = 0;
   private hasLoadedCompetitionsFromCloud = false;
+  private cloudCompetitionsDocExists: boolean | null = null;
   private isFlushingPending = false;
   private hydrateGeneration = 0;
+  private quotaExceededUntil = 0;
+  private lastWrittenCompHashById: Map<string, string> = new Map();
+  private splitCompUnsubs: Map<string, Unsubscribe> = new Map();
+  private splitCompDataById: Map<string, any> = new Map();
+  private lastSplitStubs: any[] = [];
+
+  private isQuotaExceededError(err: any): boolean {
+    const code = String(err?.code || '').toLowerCase();
+    const msg = String(err?.message || err || '').toLowerCase();
+    return (
+      code.includes('resource-exhausted') ||
+      msg.includes('resource-exhausted') ||
+      msg.includes('quota limit exceeded') ||
+      msg.includes('quota exceeded')
+    );
+  }
+
+  private markQuotaExceededIfApplicable(err: any): boolean {
+    if (this.isQuotaExceededError(err)) {
+      // إيقاف إعادة المحاولات التلقائية مؤقتاً لمنع إغراق السحابة عند نفاد الحصة اليومية
+      this.quotaExceededUntil = Date.now() + 5 * 60 * 1000;
+      return true;
+    }
+    return false;
+  }
+
+  public isQuotaCoolingDown(): boolean {
+    return Date.now() < this.quotaExceededUntil;
+  }
 
   constructor() {
     this.initDocListeners();
@@ -400,23 +423,6 @@ class FirestoreRealtimeDbAdapter {
   ): Promise<{ byteSize: number; isSplit: boolean }> {
     const cleanList = normalizeToArray(sanitizeForFirebase(listToSave));
 
-    // حفظ نسخة مستقلة لكل مسابقة في مستند خاص داخل مجموعة competitions/{id}
-    // حتى لا تتعرض البيانات أبداً لحد الـ 1 ميجابايت للمستند الواحد
-    await Promise.all(
-      cleanList.map(async (comp: any) => {
-        if (!comp?.id) return;
-        const compDocPayload = {
-          competition: comp,
-          updatedAt: now,
-        };
-        try {
-          await this.safeWriteDoc('competitions', String(comp.id), compDocPayload);
-        } catch (err) {
-          console.warn('Per-competition mirror write warning:', comp.id, err);
-        }
-      })
-    );
-
     const fullPayload = {
       list: cleanList,
       compIds: cleanList.map((c: any) => String(c?.id || '')).filter(Boolean),
@@ -426,11 +432,25 @@ class FirestoreRealtimeDbAdapter {
     };
     const fullByteSize = this.measureUtf8ByteSize(fullPayload);
 
-    // إذا كان الحجم الإجمالي مريحاً تحت 780 كيلوبايت نحفظ القائمة كاملة في appData/competitions
-    // للتوافق الفوري، وإذا تجاوز ذلك نستخدم مراجع خفيفة تُحمَّل تلقائياً من competitions/{id}
+    // إذا كان الحجم الإجمالي مريحاً تحت 780 كيلوبايت نحفظ في مستند واحد فقط لتقليل استهلاك وحدات الكتابة اليومية
     if (fullByteSize <= 780000) {
       await this.safeWriteDoc('appData', 'competitions', fullPayload);
       return { byteSize: fullByteSize, isSplit: false };
+    }
+
+    // عند تجاوز 780 كيلوبايت نوزّع فقط المسابقات التي تغيّرت في مستنداتها المستقلة competitions/{id}
+    for (const comp of cleanList) {
+      if (!comp?.id) continue;
+      const compId = String(comp.id);
+      const serialized = JSON.stringify(comp);
+      if (this.lastWrittenCompHashById.get(compId) === serialized) {
+        continue;
+      }
+      await this.safeWriteDoc('competitions', compId, {
+        competition: comp,
+        updatedAt: now,
+      });
+      this.lastWrittenCompHashById.set(compId, serialized);
     }
 
     const splitStubs = cleanList.map((c: any) => ({
@@ -452,6 +472,89 @@ class FirestoreRealtimeDbAdapter {
     return { byteSize: fullByteSize, isSplit: true };
   }
 
+  private clearSplitCompetitionListeners() {
+    this.splitCompUnsubs.forEach(unsub => {
+      try {
+        unsub();
+      } catch {}
+    });
+    this.splitCompUnsubs.clear();
+    this.splitCompDataById.clear();
+    this.lastSplitStubs = [];
+  }
+
+  private emitMergedSplitCompetitions() {
+    if (this.lastSplitStubs.length === 0) return;
+    const resolved = this.lastSplitStubs.map((stub: any) => {
+      if (!stub?._storedInSeparateDoc || !stub?.id) return stub;
+      const fullComp = this.splitCompDataById.get(String(stub.id));
+      if (fullComp && typeof fullComp === 'object') {
+        return {
+          ...fullComp,
+          isActive:
+            stub.isActive !== undefined ? Boolean(stub.isActive) : Boolean(fullComp.isActive),
+        };
+      }
+      return stub;
+    });
+    // لا نُطلق إشعاراً غير مكتمل ما دام هناك مستند لم يُحمَّل بعد ونسخة سابقة كاملة موجودة
+    const allReady = resolved.every((c: any) => !c?._storedInSeparateDoc);
+    if (!allReady && Array.isArray(this.memoryCache['data/competitions']) && this.memoryCache['data/competitions'].length > 0) {
+      return;
+    }
+    const list = mergeAllPendingEvaluationsIntoList(resolved);
+    this.memoryCache['data/competitions'] = list;
+    this.notify('data/competitions', list);
+    this.notify('data', {
+      competitions: list,
+      users: this.memoryCache['data/users'] || [],
+      globalEvaluators: this.memoryCache['data/globalEvaluators'] || [],
+    });
+  }
+
+  private syncSplitCompetitionListeners(stubs: any[]) {
+    this.lastSplitStubs = stubs;
+    const activeIds = new Set<string>(
+      stubs
+        .filter((s: any) => Boolean(s?._storedInSeparateDoc && s?.id))
+        .map((s: any) => String(s.id))
+    );
+
+    // إلغاء المستمعين للمسابقات التي أُزيلت
+    this.splitCompUnsubs.forEach((unsub, compId) => {
+      if (!activeIds.has(compId)) {
+        try {
+          unsub();
+        } catch {}
+        this.splitCompUnsubs.delete(compId);
+        this.splitCompDataById.delete(compId);
+      }
+    });
+
+    // إضافة مستمع لحظي onSnapshot لكل مسابقة مقسّمة لضمان المزامنة الفورية المباشرة
+    activeIds.forEach(compId => {
+      if (this.splitCompUnsubs.has(compId)) return;
+      const compDocRef = doc(rawFirestore, 'competitions', compId);
+      const unsub = onSnapshot(
+        compDocRef,
+        snap => {
+          this.markConnected();
+          if (snap.exists()) {
+            const payload = snap.data();
+            if (payload?.competition && typeof payload.competition === 'object') {
+              this.splitCompDataById.set(compId, payload.competition);
+              this.emitMergedSplitCompetitions();
+            }
+          }
+        },
+        err => {
+          console.warn('Split competition realtime snapshot note:', compId, err?.message || err);
+        }
+      );
+      this.splitCompUnsubs.set(compId, unsub);
+    });
+  }
+
   public listenToCompetitions() {
     if (this.unsubs.has('appData/competitions')) {
       return;
@@ -463,7 +566,11 @@ class FirestoreRealtimeDbAdapter {
       snapshot => {
         this.markConnected();
         this.hasLoadedCompetitionsFromCloud = true;
-        if (!snapshot.exists()) return;
+        this.cloudCompetitionsDocExists = snapshot.exists();
+        if (!snapshot.exists()) {
+          this.clearSplitCompetitionListeners();
+          return;
+        }
         const data = snapshot.data();
         const serverUpdatedAt = Number(data?.updatedAt || 0);
         if (serverUpdatedAt > this.lastCompUpdatedAt) {
@@ -488,10 +595,19 @@ class FirestoreRealtimeDbAdapter {
         };
 
         if (rawList.some((c: any) => Boolean(c?._storedInSeparateDoc))) {
+          this.syncSplitCompetitionListeners(rawList);
           this.hydrateCompetitionsList(rawList)
-            .then(applyHydratedList)
+            .then(hydrated => {
+              hydrated.forEach((c: any) => {
+                if (c?.id && !c?._storedInSeparateDoc) {
+                  this.splitCompDataById.set(String(c.id), c);
+                }
+              });
+              applyHydratedList(hydrated);
+            })
             .catch(() => applyHydratedList(rawList));
         } else {
+          this.clearSplitCompetitionListeners();
           applyHydratedList(rawList);
         }
       },
@@ -625,6 +741,10 @@ class FirestoreRealtimeDbAdapter {
     return this.hasLoadedCompetitionsFromCloud;
   }
 
+  public getCloudCompetitionsDocExists(): boolean | null {
+    return this.cloudCompetitionsDocExists;
+  }
+
   private async saveSafetyBackupIfCompetitionsRemoved(prevList: any[], nextList: any[]) {
     try {
       if (!Array.isArray(prevList) || prevList.length === 0) return;
@@ -646,21 +766,8 @@ class FirestoreRealtimeDbAdapter {
       if (atRiskComps.length === 0) return;
 
       const now = Date.now();
-      const backupByteSize = this.measureUtf8ByteSize(prevList);
-      if (backupByteSize <= 850000) {
-        await this.safeWriteDoc('appData', 'competitions_last_backup', {
-          list: sanitizeForFirebase(prevList),
-          removedCompetitions: atRiskComps.map((c: any) => ({
-            id: c?.id ?? null,
-            name: String(c?.name || ''),
-            participantsCount: Array.isArray(c?.participants) ? c.participants.length : 0,
-          })),
-          deletedAt: now,
-          deletedAtIso: new Date(now).toISOString(),
-        });
-      }
 
-      // حفظ سجل استعادة تلقائي في فايربيس لكل مسابقة أُزيلت أو انخفض عدد متسابقيها فجأة
+      // حفظ نسخة أمان محلية فقط على الجهاز (دون أي كتابة إلى Firebase لتوفير الحصة اليومية)
       for (const compItem of atRiskComps) {
         if (!compItem || !compItem.id) continue;
         const lastArchivedAt = recentlyArchivedCompetitionIds.get(String(compItem.id)) || 0;
@@ -669,12 +776,13 @@ class FirestoreRealtimeDbAdapter {
         await archiveDeletedCompetitionToCloud(
           compItem as Competition,
           isRemoved
-            ? 'نسخة أمان تلقائية عند إزالة المسابقة'
-            : 'نسخة أمان تلقائية قبل تغيير كبير في قائمة المتسابقين'
+            ? 'نسخة أمان محلية تلقائية عند إزالة المسابقة'
+            : 'نسخة أمان محلية تلقائية قبل تغيير كبير في قائمة المتسابقين',
+          { downloadToDevice: false }
         );
       }
     } catch (err) {
-      console.warn('Safety backup snapshot skipped:', err);
+      console.warn('Local safety backup snapshot skipped:', err);
     }
   }
 
@@ -692,6 +800,9 @@ class FirestoreRealtimeDbAdapter {
         await setDoc(docRef, payload);
       }
     } catch (err: any) {
+      if (this.markQuotaExceededIfApplicable(err)) {
+        throw err;
+      }
       const msg = String(err?.message || err || '');
       // في حال حدوث انقطاع لحظي في دفق WebChannel مثل missing stream token أو Unexpected state، نعيد المحاولة بعد مهلة قصيرة
       if (
@@ -805,8 +916,9 @@ class FirestoreRealtimeDbAdapter {
               const users = userSnap.exists() ? normalizeToArray(userSnap.data()?.list) : undefined;
               const evals = evalSnap.exists() ? normalizeToArray(evalSnap.data()?.list) : undefined;
 
+              this.hasLoadedCompetitionsFromCloud = true;
+              this.cloudCompetitionsDocExists = compSnap.exists();
               if (compSnap.exists()) {
-                this.hasLoadedCompetitionsFromCloud = true;
                 const serverTs = Number(compSnap.data()?.updatedAt || 0);
                 if (serverTs > this.lastCompUpdatedAt) this.lastCompUpdatedAt = serverTs;
               }
@@ -1141,7 +1253,9 @@ class FirestoreRealtimeDbAdapter {
   public async flushPendingEvaluations(): Promise<{ synced: number; remaining: number }> {
     const pending = getPendingCloudEvaluations();
     if (pending.length === 0) return { synced: 0, remaining: 0 };
-    if (this.isFlushingPending) return { synced: 0, remaining: pending.length };
+    if (this.isFlushingPending || this.isQuotaCoolingDown()) {
+      return { synced: 0, remaining: pending.length };
+    }
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       return { synced: 0, remaining: pending.length };
     }
@@ -1217,6 +1331,14 @@ class FirestoreRealtimeDbAdapter {
       return { ok: true, byteSize };
     } catch (err: any) {
       const msg = String(err?.message || err || 'تعذر الاتصال بقاعدة البيانات السحابية');
+      if (this.markQuotaExceededIfApplicable(err)) {
+        return {
+          ok: false,
+          byteSize,
+          error:
+            'تم بلوغ الحد الأقصى اليومي لعمليات الكتابة في الباقة المجانية لقاعدة بيانات فايربيس (Quota exceeded). تُجدَّد الحصة تلقائياً في اليوم التالي، أو يمكنك ترقية قاعدة البيانات من لوحة تحكم Firebase.',
+        };
+      }
       if (msg.includes('exceeds the maximum allowed size') || msg.includes('1048576')) {
         return {
           ok: false,
@@ -1378,15 +1500,11 @@ export const createSupervisorAutoCloudConfig = (_supervisorIdentifier?: string) 
 };
 
 /* ============================================================================
- * سجل النسخ الاحتياطية للمسابقات المحذوفة في Firebase Firestore
- * يُحفظ كل سجل مسابقة محذوفة في مستند مستقل (appData/deleted_comp_<id>)
- * مع فهرس خفيف (appData/deleted_competitions_index) لضمان الاستعادة الفورية
+ * سجل النسخ الاحتياطية الإلزامية المحلية على الجهاز عند حذف المسابقات
+ * يتم الحفظ في ذاكرة الجهاز المحلية وتنزيل ملف JSON دون أي كتابة إلى Firebase
  * ============================================================================ */
 
-const DELETED_COMPETITIONS_INDEX_DOC = 'deleted_competitions_index';
-const DELETED_COMPETITION_DOC_PREFIX = 'deleted_comp_';
 const DELETED_COMPETITIONS_LOCAL_ARCHIVE_KEY = 'quran_deleted_competitions_archive_v1';
-const MAX_DELETED_ARCHIVE_ENTRIES = 100;
 const recentlyArchivedCompetitionIds = new Map<string, number>();
 
 interface LocalDeletedArchiveStore {
@@ -1466,34 +1584,51 @@ const buildDeletedCompetitionMeta = (
   };
 };
 
-const setDocWithTransientRetry = async (
-  docRef: ReturnType<typeof doc>,
-  payload: Record<string, any>
-): Promise<void> => {
+const downloadCompetitionBackupJsonToDevice = (
+  comp: Competition,
+  meta: DeletedCompetitionBackupMeta
+): boolean => {
   try {
-    await setDoc(docRef, payload);
-  } catch (err: any) {
-    const msg = String(err?.message || err || '');
-    if (
-      msg.includes('missing stream token') ||
-      msg.includes('Unexpected state') ||
-      msg.includes('INTERNAL ASSERTION FAILED')
-    ) {
-      await new Promise(resolve => setTimeout(resolve, 600));
-      await setDoc(docRef, payload);
-      return;
-    }
-    throw err;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return false;
+    const payload = {
+      version: '3.0',
+      exportedAt: new Date(meta.deletedAt).toISOString(),
+      backupMeta: meta,
+      competitions: [comp],
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const safeName = (comp.name || 'competition').replace(/[^\u0600-\u06FFa-zA-Z0-9_-]+/g, '_');
+    const dateStamp = new Date(meta.deletedAt).toISOString().split('T')[0];
+    a.download = `backup_deleted_${safeName}_${dateStamp}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    return true;
+  } catch (err) {
+    console.warn('Could not trigger local JSON backup download:', err);
+    return false;
   }
 };
 
+/**
+ * حفظ نسخة احتياطية إلزامية محلياً على الجهاز عند الحذف (في سجل الاستعادة المحلي + تنزيل ملف JSON)
+ * تم إلغاء التخزين السحابي للنسخ الاحتياطية في Firebase بالكامل لتوفير الحصة اليومية المجانية.
+ */
 export const archiveDeletedCompetitionToCloud = async (
   comp: Competition,
-  reason: string = 'حذف مسابقة'
+  reason: string = 'حذف مسابقة',
+  options?: { downloadToDevice?: boolean }
 ): Promise<{
   ok: boolean;
   savedToCloud: boolean;
   savedLocally: boolean;
+  downloadedToDevice: boolean;
   meta: DeletedCompetitionBackupMeta;
   error?: string;
 }> => {
@@ -1501,14 +1636,13 @@ export const archiveDeletedCompetitionToCloud = async (
   const safeCompId = String(comp?.id || 'comp').replace(/[^a-zA-Z0-9_-]/g, '');
   const backupId = `${now}_${safeCompId}_${Math.random().toString(36).slice(2, 7)}`;
   const sanitizedComp = sanitizeForFirebase(comp) as Competition;
-  const baseMeta = buildDeletedCompetitionMeta(sanitizedComp, backupId, now, reason, 'cloud');
+  const localMeta = buildDeletedCompetitionMeta(sanitizedComp, backupId, now, reason, 'local');
 
-  // تسجيل منع التكرار المؤقت قبل أي كتابة سحابية لاحقة
+  // تسجيل منع التكرار المؤقت
   recentlyArchivedCompetitionIds.set(String(comp?.id || ''), now);
 
-  // 1) حفظ نسخة احتياطية محلية فورية كطبقة أمان إضافية
+  // 1) حفظ النسخة الاحتياطية في السجل المحلي على الجهاز
   const localStore = readLocalDeletedArchive();
-  const localMeta: DeletedCompetitionBackupMeta = { ...baseMeta, source: 'local' };
   const nextLocalEntries = [
     localMeta,
     ...localStore.entries.filter(e => e.backupId !== backupId),
@@ -1522,138 +1656,38 @@ export const archiveDeletedCompetitionToCloud = async (
     payloads: nextLocalPayloads,
   });
 
-  // 2) رفع النسخة الاحتياطية الكاملة إلى Firebase Firestore في مستند مستقل + تحديث الفهرس
-  try {
-    const payloadDocRef = doc(rawFirestore, 'appData', `${DELETED_COMPETITION_DOC_PREFIX}${backupId}`);
-    await setDocWithTransientRetry(payloadDocRef, {
-      backupId,
-      meta: sanitizeForFirebase(baseMeta),
-      competition: sanitizedComp,
-      deletedAt: now,
-      deletedAtIso: baseMeta.deletedAtIso,
-    });
+  // 2) تنزيل ملف النسخة الاحتياطية الإلزامي مباشرة على الجهاز عند الحذف الصريح
+  const shouldDownload = options?.downloadToDevice !== false;
+  const downloadedToDevice = shouldDownload
+    ? downloadCompetitionBackupJsonToDevice(sanitizedComp, localMeta)
+    : false;
 
-    const indexDocRef = doc(rawFirestore, 'appData', DELETED_COMPETITIONS_INDEX_DOC);
-    let existingEntries: DeletedCompetitionBackupMeta[] = [];
-    try {
-      const serverSnap = await getDocFromServer(indexDocRef);
-      if (serverSnap.exists()) {
-        existingEntries = normalizeToArray(serverSnap.data()?.entries);
-      }
-    } catch {
-      try {
-        const cachedSnap = await getDoc(indexDocRef);
-        if (cachedSnap.exists()) {
-          existingEntries = normalizeToArray(cachedSnap.data()?.entries);
-        }
-      } catch {
-        existingEntries = [];
-      }
-    }
-
-    const mergedEntries = [
-      baseMeta,
-      ...existingEntries.filter(e => e && e.backupId && e.backupId !== backupId),
-    ]
-      .sort((a, b) => Number(b.deletedAt || 0) - Number(a.deletedAt || 0))
-      .slice(0, MAX_DELETED_ARCHIVE_ENTRIES);
-
-    await setDocWithTransientRetry(indexDocRef, {
-      entries: sanitizeForFirebase(mergedEntries),
-      updatedAt: now,
-      updatedAtIso: baseMeta.deletedAtIso,
-    });
-
-    // تحديث العلامة المحلية لتشير أنها محفوظة سحابياً
-    const updatedLocal = readLocalDeletedArchive();
-    writeLocalDeletedArchive({
-      entries: updatedLocal.entries.map(e =>
-        e.backupId === backupId ? { ...e, source: 'cloud' } : e
-      ),
-      payloads: updatedLocal.payloads,
-    });
-
-    return {
-      ok: true,
-      savedToCloud: true,
-      savedLocally,
-      meta: baseMeta,
-    };
-  } catch (err: any) {
-    console.error('Failed to archive deleted competition to Firebase:', err);
-    return {
-      ok: false,
-      savedToCloud: false,
-      savedLocally,
-      meta: localMeta,
-      error: err?.message ? String(err.message) : 'تعذر الاتصال بقاعدة بيانات فايربيس',
-    };
-  }
+  const ok = savedLocally || downloadedToDevice;
+  return {
+    ok,
+    savedToCloud: false,
+    savedLocally,
+    downloadedToDevice,
+    meta: localMeta,
+    ...(ok ? {} : { error: 'تعذر حفظ النسخة الاحتياطية محلياً على الجهاز قبل الحذف.' }),
+  };
 };
 
 export const listDeletedCompetitionBackupsFromCloud = async (): Promise<
   DeletedCompetitionBackupMeta[]
 > => {
-  const byId = new Map<string, DeletedCompetitionBackupMeta>();
-
-  // قراءة النسخ المحلية أولاً كقاعدة احتياطية
+  // قراءة النسخ المحلية على الجهاز فقط (دون أي استهلاك لحصة Firebase)
   const localStore = readLocalDeletedArchive();
-  localStore.entries.forEach(entry => {
-    if (entry?.backupId) {
-      byId.set(entry.backupId, { ...entry, source: entry.source || 'local' });
-    }
-  });
-
-  // قراءة سجل فايربيس السحابي وتفضيله على المحلي
-  try {
-    const indexDocRef = doc(rawFirestore, 'appData', DELETED_COMPETITIONS_INDEX_DOC);
-    let snap;
-    try {
-      snap = await getDocFromServer(indexDocRef);
-    } catch {
-      snap = await getDoc(indexDocRef);
-    }
-    if (snap.exists()) {
-      const cloudEntries = normalizeToArray(snap.data()?.entries) as DeletedCompetitionBackupMeta[];
-      cloudEntries.forEach(entry => {
-        if (entry?.backupId) {
-          byId.set(entry.backupId, { ...entry, source: 'cloud' });
-        }
-      });
-    }
-  } catch (err) {
-    console.warn('Could not read deleted competitions index from Firebase:', err);
-  }
-
-  return Array.from(byId.values()).sort(
-    (a, b) => Number(b.deletedAt || 0) - Number(a.deletedAt || 0)
-  );
+  return localStore.entries
+    .filter(entry => Boolean(entry?.backupId))
+    .map(entry => ({ ...entry, source: 'local' as const }))
+    .sort((a, b) => Number(b.deletedAt || 0) - Number(a.deletedAt || 0));
 };
 
 export const loadDeletedCompetitionBackupFromCloud = async (
   backupId: string
 ): Promise<Competition | null> => {
   if (!backupId) return null;
-
-  try {
-    const payloadDocRef = doc(rawFirestore, 'appData', `${DELETED_COMPETITION_DOC_PREFIX}${backupId}`);
-    let snap;
-    try {
-      snap = await getDocFromServer(payloadDocRef);
-    } catch {
-      snap = await getDoc(payloadDocRef);
-    }
-    if (snap.exists()) {
-      const data = snap.data();
-      if (data?.competition && typeof data.competition === 'object') {
-        return data.competition as Competition;
-      }
-    }
-  } catch (err) {
-    console.warn('Could not load deleted competition payload from Firebase:', err);
-  }
-
-  // Fallback إلى النسخة المحلية إن وجدت
   const localStore = readLocalDeletedArchive();
   return localStore.payloads[backupId] || null;
 };
@@ -1662,44 +1696,12 @@ export const purgeDeletedCompetitionBackupFromCloud = async (
   backupId: string
 ): Promise<boolean> => {
   if (!backupId) return false;
-
-  // حذف من الأرشيف المحلي أولاً
   const localStore = readLocalDeletedArchive();
   const nextPayloads = { ...localStore.payloads };
   delete nextPayloads[backupId];
-  writeLocalDeletedArchive({
+  return writeLocalDeletedArchive({
     entries: localStore.entries.filter(e => e.backupId !== backupId),
     payloads: nextPayloads,
   });
-
-  try {
-    const payloadDocRef = doc(rawFirestore, 'appData', `${DELETED_COMPETITION_DOC_PREFIX}${backupId}`);
-    await deleteDoc(payloadDocRef).catch(() => {});
-
-    const indexDocRef = doc(rawFirestore, 'appData', DELETED_COMPETITIONS_INDEX_DOC);
-    let existingEntries: DeletedCompetitionBackupMeta[] = [];
-    try {
-      const snap = await getDocFromServer(indexDocRef);
-      if (snap.exists()) {
-        existingEntries = normalizeToArray(snap.data()?.entries);
-      }
-    } catch {
-      const snap = await getDoc(indexDocRef).catch(() => null);
-      if (snap && snap.exists()) {
-        existingEntries = normalizeToArray(snap.data()?.entries);
-      }
-    }
-
-    const remaining = existingEntries.filter(e => e?.backupId !== backupId);
-    await setDocWithTransientRetry(indexDocRef, {
-      entries: sanitizeForFirebase(remaining),
-      updatedAt: Date.now(),
-      updatedAtIso: new Date().toISOString(),
-    });
-    return true;
-  } catch (err) {
-    console.error('Failed to purge deleted competition backup from Firebase:', err);
-    return false;
-  }
 };
 

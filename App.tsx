@@ -34,7 +34,10 @@ import {
 } from './utils/firebase';
 import { initSwipeNavigation } from './utils/navigationHistory';
 import {
+  applyOfficialDhahirahCommitteesWithReport,
+  buildOfficialDhahirahCompetitionSeed,
   ensureOfficialDhahirahCommitteesApplied,
+  isOfficialDhahirahCompetition,
   needsOfficialDhahirahCloudRepair,
 } from './utils/dhahirahCommitteeDistribution';
 import LiveExecutiveDashboard from './components/competition/LiveExecutiveDashboard';
@@ -595,6 +598,7 @@ const App: React.FC = () => {
 
   const isProcessingQueue = useRef(false);
   const autoRepairedDhahirahIdsRef = useRef<Set<string>>(new Set());
+  const migratedEmptyCloudDbRef = useRef(false);
 
   const writeData = useCallback(
     async (path: string, value: any) => {
@@ -655,7 +659,25 @@ const App: React.FC = () => {
           setFirebaseConnectionStatus('connected');
         } catch (err: any) {
           const msg = String(err?.message || err || '');
-          if (msg.includes('exceeds the maximum allowed size') || msg.includes('1048576')) {
+          const isQuotaErr =
+            msg.toLowerCase().includes('resource-exhausted') ||
+            msg.toLowerCase().includes('quota limit exceeded') ||
+            msg.toLowerCase().includes('quota exceeded');
+          if (isQuotaErr) {
+            const id = Date.now() + Math.random();
+            setToasts(prev => [
+              ...prev,
+              {
+                id,
+                type: 'error',
+                message:
+                  'تم استنفاد الحصة اليومية المجانية للكتابة في قاعدة بيانات فايربيس (تُجدَّد تلقائياً غداً أو عبر ترقية قاعدة البيانات في لوحة Firebase). تم حفظ التعديل محلياً مؤقتاً.',
+              },
+            ]);
+            setTimeout(() => {
+              setToasts(prev => prev.filter(t => t.id !== id));
+            }, 7000);
+          } else if (msg.includes('exceeds the maximum allowed size') || msg.includes('1048576')) {
             const id = Date.now() + Math.random();
             setToasts(prev => [
               ...prev,
@@ -971,18 +993,105 @@ const App: React.FC = () => {
     };
     evalRef.on('value', onEvaluatorsValue);
 
-    dataRef.once('value', snap => {
-      if (snap.exists()) {
-        const fullVal = snap.val();
-        if (fullVal && typeof fullVal === 'object') {
-          if (fullVal.users !== undefined) handleSnapshotValue('users', fullVal.users);
-          if (fullVal.competitions !== undefined) handleSnapshotValue('competitions', fullVal.competitions);
-          if (fullVal.globalEvaluators) {
-            onEvaluatorsValue({ exists: () => true, val: () => fullVal.globalEvaluators });
-          }
+    dataRef.once('value', async snap => {
+      const fullVal = snap.exists() ? snap.val() : null;
+      const cloudComps =
+        fullVal && typeof fullVal === 'object' ? toArray<any>(fullVal.competitions) : [];
+      const cloudHasCompetitions = cloudComps.length > 0;
+
+      if (snap.exists() && fullVal && typeof fullVal === 'object') {
+        if (fullVal.users !== undefined) handleSnapshotValue('users', fullVal.users);
+        if (cloudHasCompetitions) handleSnapshotValue('competitions', cloudComps);
+        if (fullVal.globalEvaluators) {
+          onEvaluatorsValue({ exists: () => true, val: () => fullVal.globalEvaluators });
         }
         setFirebaseConnectionStatus('connected');
       }
+
+      // ترحيل تلقائي آمن لمرة واحدة عند ربط قاعدة بيانات Firebase جديدة فارغة دون حذف أي بيانات سابقة (والحفاظ على الـ 526 متسابقاً)
+      const cloudDocExists =
+        typeof activeDb.getCloudCompetitionsDocExists === 'function'
+          ? activeDb.getCloudCompetitionsDocExists()
+          : null;
+      const confirmedCloudEmpty =
+        cloudDocExists === false || (cloudDocExists === true && !cloudHasCompetitions);
+
+      if (confirmedCloudEmpty && !cloudHasCompetitions && !migratedEmptyCloudDbRef.current) {
+        migratedEmptyCloudDbRef.current = true;
+        try {
+          const localCompsRaw = toArray<Competition>(initialState.data.competitions);
+          let compsToMigrate: Competition[] = [];
+
+          if (localCompsRaw.length > 0) {
+            compsToMigrate = localCompsRaw.map(c => {
+              const normalized = normalizeCompetition(c);
+              if (
+                isOfficialDhahirahCompetition(normalized) &&
+                (normalized.participants || []).length < 526
+              ) {
+                return applyOfficialDhahirahCommitteesWithReport(normalized, {
+                  includeMissingRosterParticipants: true,
+                }).updatedComp;
+              }
+              return normalized;
+            });
+
+            const totalParticipantsAfterRestore = compsToMigrate.reduce(
+              (sum, c) => sum + (Array.isArray(c.participants) ? c.participants.length : 0),
+              0
+            );
+            if (totalParticipantsAfterRestore === 0) {
+              compsToMigrate = [buildOfficialDhahirahCompetitionSeed(), ...compsToMigrate];
+            }
+          } else {
+            compsToMigrate = [buildOfficialDhahirahCompetitionSeed()];
+          }
+
+          const persistRes = await persistCompetitionsDirectlyToCloud(compsToMigrate);
+          if (persistRes.ok) {
+            handleSnapshotValue('competitions', compsToMigrate);
+
+            const localUsers =
+              toArray<User>(initialState.data.users).length > 0
+                ? toArray<User>(initialState.data.users)
+                : INITIAL_USERS;
+            if (!fullVal?.users || toArray<User>(fullVal.users).length === 0) {
+              await activeDb.ref('data/users').set(sanitizeForFirebase(localUsers));
+            }
+            if (
+              (!fullVal?.globalEvaluators || toArray<any>(fullVal.globalEvaluators).length === 0) &&
+              globalEvaluators.length > 0
+            ) {
+              await activeDb.ref('data/globalEvaluators').set(sanitizeForFirebase(globalEvaluators));
+            }
+
+            const existingCfgSnap = await configRef.once('value');
+            if (!existingCfgSnap.exists()) {
+              await activeDb.ref('config').set(
+                sanitizeForFirebase({
+                  appName: initialState.appName || DEFAULT_APP_NAME,
+                  customLogo: initialState.logo || null,
+                  supervisorPassword: initialState.supPass || '123',
+                })
+              );
+            }
+
+            setFirebaseConnectionStatus('connected');
+            const totalMigratedParticipants = compsToMigrate.reduce(
+              (sum, c) => sum + (Array.isArray(c.participants) ? c.participants.length : 0),
+              0
+            );
+            showToast(
+              `تم ربط قاعدة بيانات Firebase الفورية بنجاح مع الحفاظ على البيانات (${totalMigratedParticipants} متسابقاً).`,
+              'success'
+            );
+          }
+        } catch (migrationErr) {
+          console.warn('Initial cloud migration note:', migrationErr);
+          migratedEmptyCloudDbRef.current = false;
+        }
+      }
+
       setIsLoadingFirebase(false);
       clearTimeout(loadingTimeout);
     });
@@ -1182,10 +1291,12 @@ const App: React.FC = () => {
   const deleteAllData = useCallback(async () => {
     const existingComps = data.competitions || [];
     for (const comp of existingComps) {
-      const res = await archiveDeletedCompetitionToCloud(comp, 'مسح جميع بيانات المسابقات');
-      if (!res.savedToCloud) {
+      const res = await archiveDeletedCompetitionToCloud(comp, 'مسح جميع بيانات المسابقات', {
+        downloadToDevice: true,
+      });
+      if (!res.ok) {
         const errText =
-          'تعذر حفظ النسخة الاحتياطية للمسابقات في فايربيس قبل المسح. يرجى التحقق من الاتصال بالإنترنت وإعادة المحاولة.';
+          'تعذر حفظ النسخة الاحتياطية الإلزامية على الجهاز قبل المسح. يرجى التحقق من مساحة التخزين في المتصفح وإعادة المحاولة.';
         showToast(errText, 'error');
         throw new Error(errText);
       }
@@ -1205,7 +1316,7 @@ const App: React.FC = () => {
     });
     showToast(
       existingComps.length > 0
-        ? `تم حفظ نسخة احتياطية لـ (${existingComps.length}) مسابقة في سجل الاستعادة بفايربيس ومسح البيانات بنجاح`
+        ? `تم حفظ وتنزيل نسخة احتياطية إلزامية على جهازك لـ (${existingComps.length}) مسابقة ومسح البيانات بنجاح`
         : 'تم مسح جميع بيانات المسابقات وإعادة ضبط المصنع بنجاح',
       'success'
     );

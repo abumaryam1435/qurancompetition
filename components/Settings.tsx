@@ -437,7 +437,7 @@ export const Settings: React.FC = () => {
             className="w-full sm:w-auto min-h-[46px] px-4 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-900/60 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-800 font-bold text-xs sm:text-sm transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <History size={16} />
-            <span>سجل استعادة المسابقات (فايربيس)</span>
+            <span>سجل استعادة المسابقات (على الجهاز)</span>
           </button>
 
           <button
@@ -457,15 +457,15 @@ export const Settings: React.FC = () => {
         message="هل أنت متأكد من مسح كافة المسابقات الحالية وإعادة ضبط التطبيق؟ لحمايتك من فقدان البيانات، يجب كتابة كلمة التأكيد أدناه."
         itemTitle={`سيتم مسح (${competitions.length}) مسابقة من القائمة الحالية`}
         requireConfirmWord="حذف"
-        backupNote="قبل المسح، سيقوم النظام تلقائياً بحفظ نسخة احتياطية كاملة لكل مسابقة موجودة في سجل الاستعادة بفايربيس لتتمكن من استعادتها لاحقاً."
-        confirmLabel="حفظ النسخ ومسح الكل"
-        busyLabel="جاري حفظ النسخ في فايربيس..."
+        backupNote="قبل المسح، سيقوم النظام تلقائياً وبشكل إلزامي بحفظ وتنزيل نسخة احتياطية كاملة لكل مسابقة على جهازك (وفي سجل الاستعادة المحلي) دون استهلاك حصة فايربيس."
+        confirmLabel="حفظ النسخ على الجهاز ومسح الكل"
+        busyLabel="جاري حفظ النسخ على الجهاز..."
         cancelLabel="إلغاء وتراجع"
         onConfirm={async () => {
           await deleteAllData();
           showFeedback(
             'success',
-            'تم حفظ نسخة احتياطية للمسابقات في فايربيس ومسح جميع البيانات وإعادة الضبط'
+            'تم حفظ وتنزيل نسخة احتياطية للمسابقات على جهازك ومسح جميع البيانات وإعادة الضبط'
           );
         }}
         onClose={() => setShowResetConfirm(false)}

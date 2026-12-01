@@ -3,28 +3,76 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // Default-deny global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCompetitionDoc(data) {
+      return data is map
+        && data.keys().size() <= 20
+        && (!('updatedAt' in data) || data.updatedAt is number)
+        && (!('competition' in data) || data.competition is map);
+    }
+
+    function isValidAppDataDoc(data) {
+      return data is map
+        && data.keys().size() <= 30
+        && (!('updatedAt' in data) || data.updatedAt is number)
+        && (!('list' in data) || data.list is list)
+        && (!('entries' in data) || data.entries is list);
+    }
+
+    function isValidAppConfigDoc(data) {
+      return data is map
+        && data.keys().size() <= 20
+        && (!('appName' in data) || (data.appName is string && data.appName.size() <= 200))
+        && (!('supervisorPassword' in data) || (data.supervisorPassword is string && data.supervisorPassword.size() <= 128))
+        && (!('updatedAt' in data) || data.updatedAt is number);
+    }
+
+    function isValidUserDoc(data) {
+      return data is map
+        && data.keys().size() <= 20
+        && (!('name' in data) || (data.name is string && data.name.size() <= 200));
+    }
+
+    function isValidTestDoc(data) {
+      return data is map && data.keys().size() <= 10;
+    }
+
     match /competitions/{competitionId} {
-      allow read, write: if true;
+      allow get: if isValidId(competitionId);
+      allow create, update: if isValidId(competitionId) && isValidCompetitionDoc(request.resource.data);
+      allow delete: if isValidId(competitionId);
     }
 
     match /appData/{docId} {
-      allow read, write: if true;
+      allow get: if isValidId(docId);
+      allow create, update: if isValidId(docId) && isValidAppDataDoc(request.resource.data);
+      allow delete: if isValidId(docId);
     }
 
     match /appConfig/{configId} {
-      allow read, write: if true;
+      allow get: if isValidId(configId);
+      allow create, update: if isValidId(configId) && isValidAppConfigDoc(request.resource.data);
+      allow delete: if isValidId(configId);
     }
 
     match /users/{userId} {
-      allow read, write: if true;
+      allow get: if isValidId(userId);
+      allow create, update: if isValidId(userId) && isValidUserDoc(request.resource.data);
+      allow delete: if isValidId(userId);
     }
 
     match /test/{testId} {
-      allow read, write: if true;
-    }
-
-    match /{document=**} {
-      allow read, write: if false;
+      allow get: if isValidId(testId);
+      allow create, update: if isValidId(testId) && isValidTestDoc(request.resource.data);
+      allow delete: if isValidId(testId);
     }
   }
 }
