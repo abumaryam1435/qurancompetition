@@ -1,4 +1,5 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useContext, useMemo, useRef, useState } from 'react';
+import { AppContext } from '../../App';
 import {
   Competition,
   CompetitionCommittee,
@@ -52,6 +53,7 @@ export const DhahirahCommitteeRestoreCard: React.FC<DhahirahCommitteeRestoreCard
   showToast,
   compact = false,
 }) => {
+  const appCtx = useContext(AppContext);
   const matchInfo = useMemo(() => getOfficialDhahirahMatchInfo(comp), [comp]);
   const [isSaving, setIsSaving] = useState(false);
   const [showMatrix, setShowMatrix] = useState(false);
@@ -76,11 +78,17 @@ export const DhahirahCommitteeRestoreCard: React.FC<DhahirahCommitteeRestoreCard
   ) => {
     setIsSaving(true);
     setCloudStatus(null);
-    onUpdate(updatedComp);
 
     const nextList = allCompetitions.some(c => String(c.id) === String(updatedComp.id))
       ? allCompetitions.map(c => (String(c.id) === String(updatedComp.id) ? updatedComp : c))
       : [updatedComp, ...allCompetitions];
+
+    // تحديث الواجهة محلياً فوراً ثم تنفيذ كتابة سحابية واحدة موحدة بدون تعارض
+    if (appCtx?.setCompetitionsLocally) {
+      appCtx.setCompetitionsLocally(nextList);
+    } else {
+      onUpdate(updatedComp);
+    }
 
     const res = await persistCompetitionsDirectlyToCloud(nextList);
     setIsSaving(false);
@@ -258,6 +266,26 @@ export const DhahirahCommitteeRestoreCard: React.FC<DhahirahCommitteeRestoreCard
         </div>
 
         <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2 shrink-0">
+          {matchInfo.missingFromRosterCount > 0 && (
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => handleRestoreOfficialCommittees(true)}
+              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 transition active:scale-95 shadow-sm cursor-pointer whitespace-nowrap"
+            >
+              {isSaving ? (
+                <Loader2 size={16} className="animate-spin shrink-0" />
+              ) : (
+                <FileSpreadsheet size={16} className="shrink-0" />
+              )}
+              <span>
+                {isSaving
+                  ? 'جارٍ الاستعادة والحفظ السحابي...'
+                  : `استعادة الـ ${OFFICIAL_DHAHIRAH_ROSTER.length} متسابقاً وتوزيع اللجان سحابياً`}
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             disabled={isSaving}
@@ -271,18 +299,6 @@ export const DhahirahCommitteeRestoreCard: React.FC<DhahirahCommitteeRestoreCard
             )}
             <span>{isSaving ? 'جارٍ الحفظ السحابي...' : 'توزيع وحفظ اللجان سحابياً'}</span>
           </button>
-
-          {matchInfo.missingFromRosterCount > 0 && (
-            <button
-              type="button"
-              disabled={isSaving}
-              onClick={() => handleRestoreOfficialCommittees(true)}
-              className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 transition active:scale-95 shadow-sm cursor-pointer whitespace-nowrap"
-            >
-              <FileSpreadsheet size={15} className="shrink-0" />
-              <span>استكمال الـ {OFFICIAL_DHAHIRAH_ROSTER.length} وتوزيعهم</span>
-            </button>
-          )}
 
           <button
             type="button"

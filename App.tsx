@@ -567,7 +567,7 @@ const App: React.FC = () => {
 
   const [firebaseConnectionStatus, setFirebaseConnectionStatus] = useState<
     'connected' | 'connecting' | 'disconnected' | 'offline'
-  >('connected');
+  >('connecting');
   const [firebaseConfigState, setFirebaseConfigState] = useState<any>(() => getFirebaseConfig());
   const [isDistributable] = useState<boolean>(initialState.isDist);
   const [isPublishedConnected] = useState<boolean>(initialState.isPubConn);
@@ -576,7 +576,18 @@ const App: React.FC = () => {
   const [syncQueue, setSyncQueue] = useState<SyncTask[]>(() => {
     try {
       const savedQueue = safeLocalStorage.getItem(SYNC_QUEUE_KEY);
-      return savedQueue ? JSON.parse(savedQueue) : [];
+      const parsed: SyncTask[] = savedQueue ? JSON.parse(savedQueue) : [];
+      // منع استرجاع أي مهمة قديمة للكتابة الكاملة على data/competitions من جلسة سابقة
+      // حتى لا تمسح أو تستبدل بيانات المسابقات والمتسابقين الأحدث في السحابة عند فتح التطبيق
+      return Array.isArray(parsed)
+        ? parsed.filter(
+            t =>
+              t &&
+              t.path !== 'data/competitions' &&
+              t.path !== 'data' &&
+              !String(t.path || '').startsWith('data/competitions/')
+          )
+        : [];
     } catch {
       return [];
     }
@@ -726,7 +737,15 @@ const App: React.FC = () => {
 
   useEffect(() => {
     try {
-      safeLocalStorage.setItem(SYNC_QUEUE_KEY, JSON.stringify(syncQueue));
+      // عدم تخزين مهام الكتابة الكاملة للمسابقات في التخزين المحلي لمنع الاستبدال المتأخر للبيانات السحابية
+      const safeToPersist = syncQueue.filter(
+        t =>
+          t &&
+          t.path !== 'data/competitions' &&
+          t.path !== 'data' &&
+          !String(t.path || '').startsWith('data/competitions/')
+      );
+      safeLocalStorage.setItem(SYNC_QUEUE_KEY, JSON.stringify(safeToPersist));
     } catch (e) {}
   }, [syncQueue]);
 
@@ -762,13 +781,22 @@ const App: React.FC = () => {
           return;
         }
 
+        // الانتظار حتى تكتمل القراءة السحابية الأولى قبل تنفيذ أي مهمة في الطابور
+        if (
+          typeof db.hasInitialCloudCompetitions === 'function' &&
+          !db.hasInitialCloudCompetitions()
+        ) {
+          isProcessingQueue.current = false;
+          return;
+        }
+
         const remainingTasks: SyncTask[] = [];
         for (const task of currentQueue) {
           try {
             if (
               (task.path === 'data/competitions' || task.path === 'data') &&
               typeof db.getLastCompUpdatedAt === 'function' &&
-              db.getLastCompUpdatedAt() > Number(task.timestamp || 0)
+              db.getLastCompUpdatedAt() >= Number(task.timestamp || 0)
             ) {
               // تخطي أي مهمة قديمة مخزنة محلياً حتى لا تمسح مسابقات أحدث موجودة في السحابة
               continue;

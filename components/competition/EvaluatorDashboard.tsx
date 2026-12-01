@@ -21,6 +21,7 @@ import { Logo } from '../Logo';
 import {
   formatJuzsOrSurahsDisplay,
   compareArabicNames,
+  normalizeArabicForSort,
   resolveLevelCommittees,
   resolveParticipantCommitteeId,
 } from '../../utils/juzUtils';
@@ -42,21 +43,32 @@ export default function EvaluatorDashboard({
 
   const { competitions, showToast, theme, toggleTheme } = context;
 
-  // البحث عن المسابقة الخاصة بالمقيم (مع دعم التطابق النصي أو الرقمي أو البحث التلقائي)
+  const normalizedUserName = normalizeArabicForSort(evaluatorUser?.name);
+
+  // البحث عن المسابقة المفعّلة الخاصة بالمقيم أولاً (عند تبديل المسابقة المفعّلة ينتقل المقيم تلقائياً للمسابقة النشطة)
+  const directComp = competitions.find(
+    c => String(c.id) === String(evaluatorUser?.competitionId)
+  );
+  const activeCompForEvaluator = competitions.find(
+    c =>
+      c.isActive &&
+      (c.evaluators || []).some(
+        e =>
+          Number(e.id) === Number(evaluatorUser?.id) ||
+          (normalizedUserName &&
+            normalizeArabicForSort(e.name) === normalizedUserName)
+      )
+  );
   const comp =
-    competitions.find(
-      c => String(c.id) === String(evaluatorUser?.competitionId)
-    ) ||
-    competitions.find(
-      c =>
-        c.isActive &&
-        (c.evaluators || []).some(
-          e => Number(e.id) === Number(evaluatorUser?.id)
-        )
-    ) ||
+    (directComp?.isActive ? directComp : null) ||
+    activeCompForEvaluator ||
+    directComp ||
     competitions.find(c =>
       (c.evaluators || []).some(
-        e => Number(e.id) === Number(evaluatorUser?.id)
+        e =>
+          Number(e.id) === Number(evaluatorUser?.id) ||
+          (normalizedUserName &&
+            normalizeArabicForSort(e.name) === normalizedUserName)
       )
     );
 
@@ -133,6 +145,11 @@ export default function EvaluatorDashboard({
     (comp.evaluators || []).find(
       e => Number(e.id) === Number(evaluatorUser?.id)
     ) ||
+    (normalizedUserName
+      ? (comp.evaluators || []).find(
+          e => normalizeArabicForSort(e.name) === normalizedUserName
+        )
+      : undefined) ||
     (evaluatorUser?.name
       ? {
           id: Number(evaluatorUser.id),
@@ -199,14 +216,14 @@ export default function EvaluatorDashboard({
     }
   };
 
-  // معرفات المقيم الفعالة داخل المسابقة (مراعاة التطابق بالمعرف أو الاسم)
+  // معرفات المقيم الفعالة داخل المسابقة (مراعاة التطابق بالمعرف أو الاسم العربي المطبّع)
   const effectiveEvaluatorIds = useMemo(() => {
     const ids = new Set<number>([Number(evaluator.id)]);
-    const normName = evaluator.name.trim().toLowerCase();
+    const normName = normalizeArabicForSort(evaluator.name);
     (comp.evaluators || []).forEach(ev => {
       if (
         Number(ev.id) === Number(evaluator.id) ||
-        ev.name.trim().toLowerCase() === normName
+        (normName && normalizeArabicForSort(ev.name) === normName)
       ) {
         ids.add(Number(ev.id));
       }
@@ -214,7 +231,20 @@ export default function EvaluatorDashboard({
     return ids;
   }, [comp.evaluators, evaluator.id, evaluator.name]);
 
-  // المستويات المسندة لهذا المقيم
+  const isEvaluatorInCommittee = (comm: {
+    evaluatorIds?: number[];
+    headEvaluatorId?: number;
+  }) => {
+    const inMembers = (comm.evaluatorIds || []).some(id =>
+      effectiveEvaluatorIds.has(Number(id))
+    );
+    const isCommHead =
+      comm.headEvaluatorId !== undefined &&
+      effectiveEvaluatorIds.has(Number(comm.headEvaluatorId));
+    return inMembers || isCommHead;
+  };
+
+  // المستويات المسندة لهذا المقيم (سواء عبر لجنته أو كرئيس لجنة/مستوى أو عبر قائمة مستوياته)
   const assignedLevels = useMemo(() => {
     const allLevels = comp.levels || [];
     const allowedSet =
@@ -222,15 +252,36 @@ export default function EvaluatorDashboard({
         ? new Set(evaluator.levelIds.map(id => Number(id)))
         : null;
 
+    const assignedExplicitlyInAnyCommitteeOrHead = allLevels.some(
+      l =>
+        (l.headEvaluatorId !== undefined &&
+          effectiveEvaluatorIds.has(Number(l.headEvaluatorId))) ||
+        (l.committees || []).some(c => isEvaluatorInCommittee(c))
+    );
+
     return allLevels.filter(l => {
+      const isLvlHead =
+        l.headEvaluatorId !== undefined &&
+        effectiveEvaluatorIds.has(Number(l.headEvaluatorId));
       const inCommittee = (l.committees || []).some(c =>
-        (c.evaluatorIds || []).some(id => effectiveEvaluatorIds.has(Number(id)))
+        isEvaluatorInCommittee(c)
       );
-      if (inCommittee) return true;
-      if (!allowedSet) return true;
-      return allowedSet.has(Number(l.id));
+      if (inCommittee || isLvlHead) return true;
+      if (allowedSet) return allowedSet.has(Number(l.id));
+      // إذا لم تكن للمقيم levelIds محددة ولكنه مُسند صراحةً إلى لجان معينة، نكتفي بمستويات لجانه
+      return !assignedExplicitlyInAnyCommitteeOrHead;
     });
   }, [comp.levels, evaluator.levelIds, effectiveEvaluatorIds]);
+
+  // إعادة ضبط فلتر المستوى عند تبديل المسابقة أو تغير المستويات المسندة
+  useEffect(() => {
+    if (
+      selectedLevelId !== 'all' &&
+      !assignedLevels.some(l => Number(l.id) === Number(selectedLevelId))
+    ) {
+      setSelectedLevelId('all');
+    }
+  }, [comp.id, assignedLevels, selectedLevelId]);
 
   // ملخص المستويات واللجان المسندة للمقيم لعرضها في ترويسة الصفحة
   const assignedScopeLabel = useMemo(() => {
@@ -238,16 +289,21 @@ export default function EvaluatorDashboard({
     return assignedLevels
       .map(lvl => {
         const committees = resolveLevelCommittees(lvl, comp.evaluators || []);
+        const myComms = committees.filter(c => isEvaluatorInCommittee(c));
         if (committees.length > 1) {
-          const myComms = committees.filter(c =>
-            (c.evaluatorIds || []).some(id =>
-              effectiveEvaluatorIds.has(Number(id))
-            )
-          );
           if (myComms.length > 0) {
             return `${lvl.name} (${myComms.map(c => c.name).join('، ')})`;
           }
+          if (
+            lvl.headEvaluatorId !== undefined &&
+            effectiveEvaluatorIds.has(Number(lvl.headEvaluatorId))
+          ) {
+            return `${lvl.name} (رئيس المستوى)`;
+          }
           return `${lvl.name} (${committees[0]?.name || 'اللجنة الأولى'})`;
+        }
+        if (committees.length === 1 && committees[0]?.name && committees[0].name !== 'اللجنة الأولى') {
+          return `${lvl.name} (${committees[0].name})`;
         }
         return lvl.name;
       })
@@ -268,12 +324,17 @@ export default function EvaluatorDashboard({
         );
         const committees = resolveLevelCommittees(lvl, comp.evaluators || []);
         if (committees.length > 1) {
-          const myCommittees = committees.filter(c =>
-            (c.evaluatorIds || []).some(id => effectiveEvaluatorIds.has(Number(id)))
-          );
+          const myCommittees = committees.filter(c => isEvaluatorInCommittee(c));
           const pCommId = resolveParticipantCommitteeId(p, committees);
           if (myCommittees.length > 0) {
             return myCommittees.some(c => Number(c.id) === Number(pCommId));
+          }
+          // إذا كان رئيس المستوى ولم يُقيّد بلجنة فرعية محددة، يرى جميع لجان مستواه
+          if (
+            lvl?.headEvaluatorId !== undefined &&
+            effectiveEvaluatorIds.has(Number(lvl.headEvaluatorId))
+          ) {
+            return true;
           }
           // إذا لم يُحدد للمقيم لجنة فرعية بعد في مستوى متعدد اللجان، يظهر له متسابقو اللجنة الأولى فقط
           return Number(pCommId) === Number(committees[0]?.id || 1);
@@ -541,24 +602,43 @@ export default function EvaluatorDashboard({
             </div>
           </div>
 
-          {/* عرض المستويات المسندة مع تفاصيل الأسطر الفعلية المحددة من المشرف */}
+          {/* عرض المستويات واللجان المسندة مع تفاصيل الأسطر الفعلية المحددة من المشرف */}
           {assignedLevels.length > 0 && (
             <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-start gap-1.5 sm:gap-2 text-right">
               <span className="text-[11px] font-black text-slate-600 dark:text-slate-300">
-                إعدادات مستوياتك المعتمدة من المشرف:
+                مستوياتك ولجانك المعتمدة من المشرف:
               </span>
-              {assignedLevels.map(lvl => (
-                <span
-                  key={lvl.id}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 text-[11px] font-bold border border-emerald-200/80 dark:border-emerald-800/70"
-                >
-                  <BookOpen size={12} className="text-amber-600 dark:text-amber-400 shrink-0" />
-                  <span>{lvl.name}:</span>
-                  <strong className="text-emerald-800 dark:text-amber-300 tabular-nums">
-                    {lvl.segmentsCount} مقاطع × {lvl.linesPerSegment} أسطر فعلية
-                  </strong>
-                </span>
-              ))}
+              {assignedLevels.map(lvl => {
+                const lvlComms = resolveLevelCommittees(lvl, comp.evaluators || []);
+                const myComms = lvlComms.filter(c => isEvaluatorInCommittee(c));
+                const commLabel =
+                  myComms.length > 0
+                    ? myComms.map(c => c.name).join('، ')
+                    : lvlComms.length === 1
+                    ? lvlComms[0]?.name
+                    : '';
+                const lvlStudentsCount = myLevelParticipants.filter(
+                  p => Number(p.levelId) === Number(lvl.id)
+                ).length;
+
+                return (
+                  <span
+                    key={lvl.id}
+                    className="inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 text-[11px] font-bold border border-emerald-200/80 dark:border-emerald-800/70"
+                  >
+                    <BookOpen size={12} className="text-amber-600 dark:text-amber-400 shrink-0" />
+                    <span className="font-black">{lvl.name}</span>
+                    {commLabel && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-950/80 text-indigo-800 dark:text-indigo-200 text-[10px] font-black">
+                        {commLabel}
+                      </span>
+                    )}
+                    <strong className="text-emerald-800 dark:text-amber-300 tabular-nums">
+                      ({lvlStudentsCount} متسابق • {lvl.segmentsCount} مقاطع × {lvl.linesPerSegment} أسطر)
+                    </strong>
+                  </span>
+                );
+              })}
             </div>
           )}
         </div>
@@ -722,7 +802,7 @@ export default function EvaluatorDashboard({
               const hasLocalDraft =
                 !hasEvaluated && Boolean(draftStatus?.hasDraft);
               const isQueuedOffline = pendingCloudEvals.some(
-                item => Number(item.evaluation?.participantId) === Number(p.id)
+                item => Number(item.newEval?.participantId) === Number(p.id)
               );
 
               const isStudentUnmemorized =
@@ -785,11 +865,13 @@ export default function EvaluatorDashboard({
                       <span className="text-xs sm:text-sm font-bold text-emerald-800 dark:text-emerald-300 leading-snug break-words whitespace-normal">
                         {level?.name || 'مستوى عام'}
                       </span>
-                      {levelCommittees.length > 1 && pCommittee && (
-                        <span className="px-2 py-0.5 rounded-lg bg-indigo-100 dark:bg-indigo-950/70 text-indigo-800 dark:text-indigo-200 text-[10px] font-black border border-indigo-200 dark:border-indigo-800">
-                          {pCommittee.name}
-                        </span>
-                      )}
+                      {pCommittee &&
+                        (levelCommittees.length > 1 ||
+                          (pCommittee.name && pCommittee.name !== 'اللجنة الأولى')) && (
+                          <span className="px-2 py-0.5 rounded-lg bg-indigo-100 dark:bg-indigo-950/70 text-indigo-800 dark:text-indigo-200 text-[10px] font-black border border-indigo-200 dark:border-indigo-800">
+                            {pCommittee.name}
+                          </span>
+                        )}
                     </div>
                   </div>
 
@@ -835,7 +917,7 @@ export default function EvaluatorDashboard({
                       <span className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-black text-amber-900 dark:text-amber-200">
                         <Clock size={14} className="text-amber-600 dark:text-amber-400 shrink-0" />
                         <span>
-                          {draftStatus?.isAllSegmentsCompleted
+                          {draftStatus?.isAllSegmentsDoneLocally
                             ? `اكتملت المقاطع (${draftStatus.completedSegmentsCount}/${draftStatus.totalSegmentsCount}) — بانتظار الاعتماد النهائي`
                             : `تم تقييم (${draftStatus?.completedSegmentsCount || 0} من ${draftStatus?.totalSegmentsCount || level?.segmentsCount || 3}) مقاطع — غير معتمد`}
                         </span>
@@ -893,8 +975,28 @@ export default function EvaluatorDashboard({
             })}
 
             {filteredParticipants.length === 0 && (
-              <div className="col-span-full p-8 text-center text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-700 rounded-2xl font-bold text-sm">
-                لا يوجد متسابقون مطابقون للبحث أو الفلتر المحدد حالياً.
+              <div className="col-span-full p-6 sm:p-8 text-center text-slate-600 dark:text-slate-300 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-2xl font-bold text-sm space-y-2">
+                {allParticipants.length === 0 ? (
+                  <>
+                    <p className="text-amber-700 dark:text-amber-400 font-black text-base">
+                      لا يوجد متسابقون مسجلون حالياً في مسابقة «{comp.name}»
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed max-w-md mx-auto">
+                      يرجى إبلاغ المشرف بفتح إعدادات المسابقة والضغط على زر «استعادة الـ 526 متسابقاً وتوزيع اللجان سحابياً» أو استيراد قائمة المتسابقين، وستظهر الأسماء هنا تلقائياً فور الحفظ.
+                    </p>
+                  </>
+                ) : assignedLevels.length === 0 ? (
+                  <>
+                    <p className="text-amber-700 dark:text-amber-400 font-black text-base">
+                      لم يتم إسناد مستويات أو لجان لك في هذه المسابقة بعد
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      يرجى مراجعة المشرف لإسناد المستوى واللجنة المخصصة لك.
+                    </p>
+                  </>
+                ) : (
+                  <p>لا يوجد متسابقون مطابقون للبحث أو الفلتر المحدد حالياً ضمن لجنتك.</p>
+                )}
               </div>
             )}
           </div>

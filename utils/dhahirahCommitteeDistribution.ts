@@ -706,11 +706,20 @@ export function applyOfficialDhahirahCommitteesWithReport(
       }
     }
 
-    return specs.map((spec, idx) => ({
-      id: spec.id,
-      name: spec.name,
-      evaluatorIds: Array.from(perCommSets[idx]),
-    }));
+    return specs.map((spec, idx) => {
+      const existingComm = (level.committees || []).find(c => Number(c.id) === spec.id);
+      const validHead =
+        existingComm?.headEvaluatorId !== undefined &&
+        validEvaluatorIds.has(Number(existingComm.headEvaluatorId))
+          ? Number(existingComm.headEvaluatorId)
+          : undefined;
+      return {
+        id: spec.id,
+        name: spec.name,
+        evaluatorIds: Array.from(perCommSets[idx]),
+        ...(validHead !== undefined ? { headEvaluatorId: validHead } : {}),
+      };
+    });
   };
 
   const assignedEvalIdsGlobal = new Set<number>();

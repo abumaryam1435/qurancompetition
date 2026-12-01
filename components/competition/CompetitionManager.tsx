@@ -2029,6 +2029,7 @@ export default function CompetitionManager({
   const {
     competitions,
     updateCompetitions,
+    globalEvaluators,
     activeCompetitionId,
     setActiveCompetitionId,
     showToast,
@@ -2303,10 +2304,17 @@ export default function CompetitionManager({
           isActive: c.id === compId,
         }))
       );
-      showToast(
-        `تم تفعيل المسابقة "${targetComp.name}"! يمكن للمقيمين الآن تسجيل الدخول والاطلاع على أسماء المشاركين.`,
-        'success'
-      );
+      if ((targetComp.participants || []).length === 0) {
+        showToast(
+          `تم تفعيل «${targetComp.name}»، تنبيه: لا يوجد بها متسابقون حالياً! افتح المسابقة واضغط على زر استعادة الـ 526 متسابقاً وتوزيع اللجان.`,
+          'info'
+        );
+      } else {
+        showToast(
+          `تم تفعيل المسابقة "${targetComp.name}"! يمكن للمقيمين الآن تسجيل الدخول والاطلاع على أسماء المشاركين.`,
+          'success'
+        );
+      }
       return;
     }
 
@@ -2332,10 +2340,17 @@ export default function CompetitionManager({
     );
     const prevNames = currentlyActiveComps.map(c => `«${c.name}»`).join(' و ');
     setPendingActivationSwitch(null);
-    showToast(
-      `تم إلغاء تفعيل ${prevNames} وتفعيل مسابقة «${targetComp.name}» بنجاح!`,
-      'success'
-    );
+    if ((targetComp.participants || []).length === 0) {
+      showToast(
+        `تم تفعيل «${targetComp.name}» وإيقاف ${prevNames} — تنبيه: لا يوجد متسابقون في المسابقة المفعّلة حالياً، افتحها لاستعادة كشف الـ 526 وتوزيع اللجان.`,
+        'info'
+      );
+    } else {
+      showToast(
+        `تم إلغاء تفعيل ${prevNames} وتفعيل مسابقة «${targetComp.name}» بنجاح!`,
+        'success'
+      );
+    }
   };
 
   const liveShareModalComp = liveShareModalCompId
@@ -2755,6 +2770,20 @@ export default function CompetitionManager({
           />
         </div>
       </div>
+
+      {/* تنبيه فوري عند فتح مسابقة بدون متسابقين لإتاحة استعادة كشف الـ 526 وتوزيع اللجان بضغطة زر */}
+      {(activeCompetition.participants || []).length === 0 && (
+        <div className="mb-4">
+          <DhahirahCommitteeRestoreCard
+            comp={activeCompetition}
+            allCompetitions={competitions}
+            globalEvaluators={globalEvaluators}
+            onUpdate={handleUpdateActiveComp}
+            showToast={showToast}
+            compact={true}
+          />
+        </div>
+      )}
 
       {/* Content */}
       <div className="mt-2 sm:mt-4">
