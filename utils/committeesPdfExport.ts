@@ -158,17 +158,17 @@ function renderEvaluatorChipWithRolesHtml(
     : '#cbd5e1';
 
   const subtitleHtml = hasRoles
-    ? `<div style="font-size:8.5px;line-height:1.35;color:#b45309;font-weight:800;margin-top:2px;border-top:1px dashed rgba(217,119,6,0.35);padding-top:1.5px;">${roles
+    ? `<div style="display:block;font-size:8.5px;line-height:1.35;color:#b45309;font-weight:800;margin-top:2px;border-top:1px dashed rgba(217,119,6,0.35);padding-top:1.5px;text-align:right;">${roles
         .map(r => escapeHtml(r))
         .join(' • ')}</div>`
     : '';
 
-  return `<span style="display:inline-block;vertical-align:top;background:${bg};color:${color};border:1px solid ${border};border-radius:6px;padding:4px 8px;margin:2px;text-align:right;">
-    <div style="font-size:${variant === 'committee' ? '11px' : '10.5px'};font-weight:900;line-height:1.3;">${
+  return `<div style="display:block;background:${bg};color:${color};border:1px solid ${border};border-radius:6px;padding:4px 8px;margin:2px;text-align:right;box-sizing:border-box;max-width:100%;">
+    <div style="display:block;font-size:${variant === 'committee' ? '11px' : '10.5px'};font-weight:900;line-height:1.35;color:${color};text-align:right;">${
       hasRoles ? '★ ' : ''
     }${escapeHtml(name)}</div>
     ${subtitleHtml}
-  </span>`;
+  </div>`;
 }
 
 /**
@@ -470,8 +470,8 @@ export async function exportCommitteesDistributionPDF(
                           'committee'
                         );
                       })
-                      .join(' ')
-                  : `<span style="color:#dc2626;font-weight:700;font-size:11px;">لم يُسند مقيمون لهذه اللجنة بعد</span>`;
+                      .join('')
+                  : `<div style="color:#dc2626;font-weight:700;font-size:11px;">لم يُسند مقيمون لهذه اللجنة بعد</div>`;
 
               const commHeadBadgeHtml =
                 comm.headEvaluators.length > 0
@@ -504,7 +504,9 @@ export async function exportCommitteesDistributionPDF(
                     <div style="font-size:10px;color:#4338ca;font-weight:700;margin-top:2px;">${comm.evaluators.length} مقيم • ${comm.levels.length} ${comm.levels.length === 1 ? 'مستوى' : comm.levels.length === 2 ? 'مستويان' : 'مستويات'}</div>
                     ${commHeadBadgeHtml}
                   </td>
-                  <td style="padding:8px 10px;border:1px solid #cbd5e1;vertical-align:top;">${evaluatorsHtml}</td>
+                  <td style="padding:8px 10px;border:1px solid #cbd5e1;vertical-align:top;">
+                    <div style="display:flex;flex-wrap:wrap;align-items:flex-start;direction:rtl;">${evaluatorsHtml}</div>
+                  </td>
                   <td style="padding:8px 10px;border:1px solid #cbd5e1;vertical-align:top;width:245px;">${levelsHtml}</td>
                   <td style="padding:8px;border:1px solid #cbd5e1;text-align:center;font-weight:900;color:#047857;width:70px;">${comm.totalParticipants}</td>
                 </tr>
@@ -519,8 +521,8 @@ export async function exportCommitteesDistributionPDF(
         ? report.levelsSummary
             .map((ls, idx) => {
               const headHtml = ls.headEvaluator
-                ? `<span style="display:inline-block;background:#fef3c7;color:#92400e;border:1px solid #f59e0b;border-radius:7px;padding:3px 9px;font-size:11px;font-weight:900;">★ ${escapeHtml(ls.headEvaluator.name)}</span>`
-                : `<span style="color:#94a3b8;font-size:10.5px;font-weight:700;">لم يُحدد بعد</span>`;
+                ? `<div style="display:inline-block;background:#fef3c7;color:#92400e;border:1px solid #f59e0b;border-radius:7px;padding:3px 9px;font-size:11px;font-weight:900;">★ ${escapeHtml(ls.headEvaluator.name)}</div>`
+                : `<div style="color:#94a3b8;font-size:10.5px;font-weight:700;">لم يُحدد بعد</div>`;
 
               const committeesHtml = ls.committees
                 .map(comm => {
@@ -555,8 +557,8 @@ export async function exportCommitteesDistributionPDF(
                               'level'
                             );
                           })
-                          .join(' ')
-                      : `<span style="color:#dc2626;font-size:10px;font-weight:700;">لم يُسند مقيم</span>`;
+                          .join('')
+                      : `<div style="color:#dc2626;font-size:10px;font-weight:700;">لم يُسند مقيم</div>`;
 
                   return `<div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:7px;padding:6px 8px;margin-bottom:5px;">
                     <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:4px;border-bottom:1px dashed #e2e8f0;padding-bottom:3px;">
@@ -570,7 +572,7 @@ export async function exportCommitteesDistributionPDF(
                       </div>
                       <span style="font-size:10px;font-weight:800;color:#047857;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:5px;padding:1px 6px;">${comm.evaluators.length} مقيم • ${comm.participantsCount} متسابق</span>
                     </div>
-                    <div>${membersHtml}</div>
+                    <div style="display:flex;flex-wrap:wrap;align-items:flex-start;direction:rtl;">${membersHtml}</div>
                   </div>`;
                 })
                 .join('');
