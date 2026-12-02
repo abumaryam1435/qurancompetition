@@ -39,8 +39,11 @@ export const DEFAULT_ATTENDANCE_ADDRESSEE = '';
 const LEGACY_DEFAULT_CLOSING_LINE =
   'وقد أُعطيت له/لها هذه الإفادة بناءً على طلبه/طلبها لتقديمها إلى جهة عمله/عملها أو مدرسته/مدرستها، دون أدنى مسؤولية على الإدارة تجاه الغير.';
 
-export const DEFAULT_ATTENDANCE_CLOSING_LINE =
+const PREVIOUS_MASCULINE_CLOSING_LINE =
   'وقد أعطيت له بناء على طلبه دون تحمل اللجنة المنظمة أدنى مسؤولية';
+
+export const DEFAULT_ATTENDANCE_CLOSING_LINE =
+  'وقد أعطيت له/لها بناء على طلبه/طلبها دون تحمل اللجنة المنظمة أدنى مسؤولية';
 
 export const DEFAULT_ATTENDANCE_BODY_TEXT = [
   'السلام عليكم ورحمة الله وبركاته،، وبعد:',
@@ -227,10 +230,15 @@ export function normalizeAttendanceCertificateConfig(
         : DEFAULT_ATTENDANCE_ADDRESSEE,
     bodyText:
       typeof raw.bodyText === 'string' && raw.bodyText.trim()
-        ? raw.bodyText.replace(
-            LEGACY_DEFAULT_CLOSING_LINE,
-            DEFAULT_ATTENDANCE_CLOSING_LINE
-          )
+        ? raw.bodyText
+            .replace(
+              LEGACY_DEFAULT_CLOSING_LINE,
+              DEFAULT_ATTENDANCE_CLOSING_LINE
+            )
+            .replace(
+              PREVIOUS_MASCULINE_CLOSING_LINE,
+              DEFAULT_ATTENDANCE_CLOSING_LINE
+            )
         : DEFAULT_ATTENDANCE_BODY_TEXT,
     signatoryText:
       typeof raw.signatoryText === 'string'
@@ -484,31 +492,40 @@ export function formatCertificateDates(
   };
 }
 
-function detectParticipantGender(gender?: string): 'male' | 'female' | 'unknown' {
+function detectParticipantGender(
+  gender?: string,
+  participantName?: string
+): 'male' | 'female' | 'unknown' {
   const norm = String(gender || '')
     .trim()
     .replace(/[أإآ]/g, 'ا')
     .replace(/ة/g, 'ه');
-  if (!norm) return 'unknown';
-  if (
-    norm.includes('انث') ||
-    norm.includes('اناث') ||
-    norm.includes('طالبه') ||
-    norm.includes('بنات') ||
-    norm === 'ف' ||
-    norm.toLowerCase() === 'female'
-  ) {
-    return 'female';
+  if (norm) {
+    if (
+      norm.includes('انث') ||
+      norm.includes('اناث') ||
+      norm.includes('طالبه') ||
+      norm.includes('بنات') ||
+      norm === 'ف' ||
+      norm.toLowerCase() === 'female'
+    ) {
+      return 'female';
+    }
+    if (
+      norm.includes('ذكر') ||
+      norm.includes('ذكور') ||
+      norm.includes('طالب') ||
+      norm.includes('بنين') ||
+      norm === 'ذ' ||
+      norm.toLowerCase() === 'male'
+    ) {
+      return 'male';
+    }
   }
-  if (
-    norm.includes('ذكر') ||
-    norm.includes('ذكور') ||
-    norm.includes('طالب') ||
-    norm.includes('بنين') ||
-    norm === 'ذ' ||
-    norm.toLowerCase() === 'male'
-  ) {
-    return 'male';
+  const cleanName = String(participantName || '').trim();
+  if (cleanName) {
+    if (/(?:^|\s)بنت(?:\s|$)/.test(cleanName)) return 'female';
+    if (/(?:^|\s)بن(?:\s|$)/.test(cleanName)) return 'male';
   }
   return 'unknown';
 }
@@ -553,7 +570,7 @@ export function resolveAttendanceTextForParticipant(params: {
 }): string {
   const { rawText, comp, entry, config, dates, customAddresseeOverride } = params;
   const gender = config.autoGenderWording
-    ? detectParticipantGender(entry.gender)
+    ? detectParticipantGender(entry.gender, entry.participant?.name)
     : 'unknown';
 
   let text = applyGenderWording(rawText || '', gender);
