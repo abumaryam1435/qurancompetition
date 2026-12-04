@@ -53,6 +53,7 @@ import {
   Video,
   Crown,
   History,
+  ClipboardList,
 } from 'lucide-react';
 import LiveShareControlPanel from './LiveShareControlPanel';
 import LiveExecutiveDashboard from './LiveExecutiveDashboard';
@@ -62,6 +63,7 @@ import AttendanceCertificateTab from './AttendanceCertificateTab';
 import { ensureLiveShareConfig, generateLiveShareToken } from '../../utils/liveShareUrl';
 import DhahirahCommitteeRestoreCard from './DhahirahCommitteeRestoreCard';
 import { exportCommitteesDistributionPDF } from '../../utils/committeesPdfExport';
+import { exportCommitteeBlankGradingSheetsPDF } from '../../utils/committeeGradingSheetsPdfExport';
 import {
   archiveDeletedCompetitionToCloud,
   listDeletedCompetitionBackupsFromCloud,
@@ -2656,6 +2658,16 @@ export default function CompetitionManager({
 
           <button
             type="button"
+            onClick={() => exportCommitteeBlankGradingSheetsPDF(activeCompetition, showToast)}
+            className="min-h-[44px] text-xs font-black py-2 px-3 rounded-xl flex items-center justify-center gap-1.5 bg-teal-50 hover:bg-teal-100 text-teal-900 border border-teal-300 dark:bg-teal-950/60 dark:text-teal-200 dark:border-teal-800 transition active:scale-95 cursor-pointer whitespace-nowrap"
+            title="تصدير كشوفات رصد درجات المتسابقين الفارغة لكل لجنة في كل مستوى (بأسماء المقيمين والمتوسط) بصيغة PDF"
+          >
+            <ClipboardList size={15} className="shrink-0" />
+            <span>كشوفات الرصد PDF</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowSetupPdfColumnsModal(true)}
             className="min-h-[44px] text-xs font-black py-2 px-3 rounded-xl flex items-center justify-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 dark:border-slate-700 transition active:scale-95 cursor-pointer whitespace-nowrap"
             title="إظهار أو إخفاء الأعمدة في ملف PDF لإعدادات المسابقة"
@@ -3539,6 +3551,15 @@ function CompetitionSettings({
             >
               <Users size={17} className="shrink-0" />
               <span>تصدير توزيع اللجان (PDF)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => exportCommitteeBlankGradingSheetsPDF(comp, context?.showToast)}
+              className="col-span-2 sm:col-span-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition active:scale-95 shadow-sm cursor-pointer whitespace-nowrap"
+              title="تصدير كشوفات رصد درجات المتسابقين الفارغة لكل لجنة في كل مستوى (بأسماء المقيمين والمتوسط) للتوثيق الورقي الاحتياطي"
+            >
+              <ClipboardList size={17} className="shrink-0" />
+              <span>تصدير كشوفات الرصد (PDF)</span>
             </button>
           </div>
         </div>
@@ -8152,6 +8173,15 @@ function CompetitionEvaluators({
               <Users size={15} />
               <span>توزيع اللجان PDF</span>
             </button>
+            <button
+              type="button"
+              onClick={() => exportCommitteeBlankGradingSheetsPDF(comp, context?.showToast)}
+              className="min-h-[40px] px-3 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-black text-xs flex items-center justify-center gap-1.5 transition active:scale-95 shadow-2xs cursor-pointer"
+              title="تصدير كشوفات رصد درجات المتسابقين الفارغة لكل لجنة في كل مستوى (بأسماء المقيمين والمتوسط) بصيغة PDF"
+            >
+              <ClipboardList size={15} />
+              <span>كشوفات الرصد PDF</span>
+            </button>
           </div>
         </div>
 
@@ -8591,14 +8621,25 @@ function CompetitionEvaluators({
                 <Award size={16} className="text-amber-600 shrink-0" />
                 <span>مراجعة تقسيم لجان المقيمين ورؤساء المستويات ({(comp.levels || []).length} مستويات)</span>
               </h5>
-              <button
-                type="button"
-                onClick={() => exportCommitteesDistributionPDF(comp, context?.showToast)}
-                className="min-h-[40px] px-3.5 py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white font-black text-xs flex items-center justify-center gap-1.5 transition active:scale-95 shadow-xs cursor-pointer shrink-0"
-              >
-                <Printer size={15} />
-                <span>تصدير توزيع اللجان والمستويات (PDF)</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => exportCommitteesDistributionPDF(comp, context?.showToast)}
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white font-black text-xs flex items-center justify-center gap-1.5 transition active:scale-95 shadow-xs cursor-pointer shrink-0"
+                >
+                  <Printer size={15} />
+                  <span>تصدير توزيع اللجان والمستويات (PDF)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => exportCommitteeBlankGradingSheetsPDF(comp, context?.showToast)}
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-black text-xs flex items-center justify-center gap-1.5 transition active:scale-95 shadow-xs cursor-pointer shrink-0"
+                  title="تصدير كشوفات رصد درجات المتسابقين الفارغة لكل لجنة في كل مستوى (بأسماء المقيمين والمتوسط) بصيغة PDF"
+                >
+                  <ClipboardList size={15} />
+                  <span>تصدير كشوفات الرصد الاحتياطية (PDF)</span>
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
