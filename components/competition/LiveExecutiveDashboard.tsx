@@ -31,12 +31,11 @@ import {
   resolveLevelCommittees,
   resolveParticipantCommitteeId,
 } from '../../utils/juzUtils';
+import { normalizeDashboardMaxViewers } from '../../utils/liveShareUrl';
 import {
-  LiveBroadcastRoomDoc,
-  isBroadcastRoomCurrentlyLive,
-  subscribeToBroadcastRoom,
-} from '../../utils/liveBroadcastWebRTC';
-import LiveBroadcastViewerStage from './LiveBroadcastViewerStage';
+  acquireDashboardViewerSlot,
+  releaseDashboardViewerSlot,
+} from '../../utils/firebase';
 
 interface LiveExecutiveDashboardProps {
   competitionId: string;
@@ -49,6 +48,9 @@ interface LiveExecutiveDashboardProps {
   /** عند فتح المعاينة من داخل لوحة المشرف */
   isPreviewMode?: boolean;
   onExitPreview?: () => void;
+  onViewerSlotBlocked?: (blocked: boolean) => void;
+  onSyncData?: () => Promise<void> | void;
+  isSyncingData?: boolean;
 }
 
 interface ComputedParticipantResult {
@@ -226,7 +228,21 @@ export const LiveExecutiveDashboard: React.FC<LiveExecutiveDashboardProps> = ({
   onToggleDarkMode,
   isPreviewMode = false,
   onExitPreview,
+  onViewerSlotBlocked,
+  onSyncData,
+  isSyncingData = false,
 }) => {
+  const [isLocalSyncing, setIsLocalSyncing] = useState<boolean>(false);
+  const effectiveSyncing = Boolean(isSyncingData || isLocalSyncing);
+  const handleManualSync = async () => {
+    if (!onSyncData || effectiveSyncing) return;
+    setIsLocalSyncing(true);
+    try {
+      await onSyncData();
+    } finally {
+      setIsLocalSyncing(false);
+    }
+  };
   const [selectedLevelId, setSelectedLevelId] = useState<number | 'all'>('all');
   const [selectedWilayat, setSelectedWilayat] = useState<string>('all');
   const [selectedGender, setSelectedGender] = useState<string>('all');
@@ -235,22 +251,18 @@ export const LiveExecutiveDashboard: React.FC<LiveExecutiveDashboardProps> = ({
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [nowClock, setNowClock] = useState<Date>(() => new Date());
   const [justUpdatedFlash, setJustUpdatedFlash] = useState<boolean>(false);
-  const [broadcastRoom, setBroadcastRoom] = useState<LiveBroadcastRoomDoc | null>(null);
+  const [slotStatus, setSlotStatus] = useState<'idle' | 'checking' | 'allowed' | 'blocked'>('idle');
+  const [slotInfo, setSlotInfo] = useState<{
+    enforced: boolean;
+    activeCount: number;
+    maxViewers: number;
+  }>({ enforced: false, activeCount: 1, maxViewers: 5 });
+  const [slotRetryNonce, setSlotRetryNonce] = useState<number>(0);
+  const fallbackSessionIdRef = useRef<string>(
+    `dash-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  );
   const prevEvalCountRef = useRef<number | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
-
-  // الاستماع اللحظي لحالة البث المباشر (صوت وصورة) لهذه المسابقة
-  useEffect(() => {
-    if (!competitionId) return;
-    const unsub = subscribeToBroadcastRoom(competitionId, room => {
-      setBroadcastRoom(room);
-    });
-    return () => {
-      try {
-        unsub();
-      } catch {}
-    };
-  }, [competitionId]);
 
   // تحديث الساعة الحقيقية كل ثانية لشاشات العرض الرسمية
   useEffect(() => {
@@ -729,6 +741,83 @@ export const LiveExecutiveDashboard: React.FC<LiveExecutiveDashboardProps> = ({
         (comp.liveShare?.enabled && comp.liveShare?.token === token))
   );
 
+  const configuredMaxViewers = normalizeDashboardMaxViewers(comp?.liveShare?.maxViewers);
+
+  // التحقق من الحد الأقصى للمشاهدين المتزامنين وتأجير مقعد المشاهدة عند فتح الرابط العام
+  useEffect(() => {
+    if (isPreviewMode || !isAuthorized || !comp?.id) {
+      setSlotStatus('allowed');
+      onViewerSlotBlocked?.(false);
+      return;
+    }
+
+    const compId = String(comp.id);
+    let sessionId = fallbackSessionIdRef.current;
+    try {
+      const storageKey = `live_dash_viewer_sid_${compId}`;
+      const existing = window.sessionStorage.getItem(storageKey);
+      if (existing) {
+        sessionId = existing;
+      } else {
+        window.sessionStorage.setItem(storageKey, sessionId);
+      }
+    } catch {}
+
+    let disposed = false;
+    let currentAllowed = true;
+
+    const acquireNow = async () => {
+      const res = await acquireDashboardViewerSlot(compId, sessionId, configuredMaxViewers);
+      if (disposed) return;
+      currentAllowed = res.allowed;
+      setSlotInfo({
+        enforced: res.enforced,
+        activeCount: res.activeCount,
+        maxViewers: res.maxViewers,
+      });
+      if (res.allowed) {
+        setSlotStatus('allowed');
+        onViewerSlotBlocked?.(false);
+      } else {
+        setSlotStatus('blocked');
+        onViewerSlotBlocked?.(true);
+      }
+    };
+
+    setSlotStatus(prev => (prev === 'idle' ? 'checking' : prev));
+    void acquireNow();
+
+    const heartbeatTimer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (!currentAllowed) return;
+      void acquireNow();
+    }, 25_000);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void acquireNow();
+      }
+    };
+
+    const handlePageHide = () => {
+      releaseDashboardViewerSlot(compId, sessionId);
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('beforeunload', handlePageHide);
+
+    return () => {
+      disposed = true;
+      window.clearInterval(heartbeatTimer);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('beforeunload', handlePageHide);
+      releaseDashboardViewerSlot(compId, sessionId);
+      onViewerSlotBlocked?.(false);
+    };
+  }, [isPreviewMode, isAuthorized, comp?.id, configuredMaxViewers, slotRetryNonce, onViewerSlotBlocked]);
+
   const showTopPerformers = Boolean(comp?.liveShare?.showTopPerformers);
 
   // حالة التحميل الأولى من السحابة
@@ -801,6 +890,18 @@ export const LiveExecutiveDashboard: React.FC<LiveExecutiveDashboardProps> = ({
               </p>
             </div>
 
+            {!comp && onSyncData && (
+              <button
+                type="button"
+                onClick={() => void handleManualSync()}
+                disabled={effectiveSyncing}
+                className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-[#09152C] hover:bg-[#132A52] text-[#F3E5AB] font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition active:scale-[0.98] disabled:opacity-60 cursor-pointer"
+              >
+                <RefreshCw size={15} className={effectiveSyncing ? 'animate-spin' : ''} />
+                <span>{effectiveSyncing ? 'جارٍ جلب البيانات...' : 'تحديث وجلب بيانات السحابة'}</span>
+              </button>
+            )}
+
             <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800 flex items-center justify-center gap-3 text-xs font-bold text-slate-500 dark:text-slate-400">
               <span>إدارة الأوقاف والشؤون الدينية بمحافظة الظاهرة</span>
               <span>·</span>
@@ -870,10 +971,50 @@ export const LiveExecutiveDashboard: React.FC<LiveExecutiveDashboardProps> = ({
   const hasActiveFilters =
     selectedLevelId !== 'all' || selectedWilayat !== 'all' || selectedGender !== 'all';
 
-  // هل المشرف فاتح كاميرا البث المباشر حالياً؟ (يعاد تقييمها مع نبض الساعة كل ثانية)
-  const isLiveBroadcastActive = Boolean(
-    nowClock && broadcastRoom && isBroadcastRoomCurrentlyLive(broadcastRoom)
-  );
+  if (!isPreviewMode && slotStatus === 'blocked') {
+    return (
+      <div
+        ref={rootRef}
+        dir="rtl"
+        className={`min-h-screen flex flex-col ${
+          darkMode ? 'bg-[#070E1C] text-slate-100' : 'bg-[#FAF8F5] text-slate-900'
+        }`}
+      >
+        <div className="h-2.5 w-full bg-gradient-to-r from-[#09152C] via-[#1C3B70] to-[#09152C] border-b border-[#D4AF37]/70" />
+        <OfficialBannerCrestsBand compactMobile={true} />
+
+        <div className="flex-1 flex items-center justify-center p-4 sm:p-8">
+          <div
+            className={`max-w-lg w-full rounded-3xl border p-6 sm:p-8 text-center space-y-5 shadow-xl ${
+              darkMode
+                ? 'bg-slate-900/90 border-slate-800'
+                : 'bg-white border-amber-200/80'
+            }`}
+          >
+            <div className="w-16 h-16 mx-auto rounded-2xl bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 flex items-center justify-center">
+              <Users size={30} />
+            </div>
+            <div className="space-y-2">
+              <h1 className="text-xl font-black text-[#09152C] dark:text-[#F3E5AB]">
+                تم الوصول للحد الأقصى للمشاهدين حالياً
+              </h1>
+              <p className="text-sm font-bold text-slate-600 dark:text-slate-300 leading-relaxed">
+                يشاهد اللوحة الآن ({slotInfo.activeCount} / {slotInfo.maxViewers}) أجهزة متزامنة. تم تحديد هذا العدد لحماية الحصة المجانية اليومية وضمان استقرار عمل لجان التقييم.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSlotRetryNonce(n => n + 1)}
+              className="w-full min-h-[48px] px-5 py-3 rounded-2xl bg-[#09152C] hover:bg-[#132A52] text-[#F3E5AB] font-black text-sm flex items-center justify-center gap-2 transition active:scale-[0.98] cursor-pointer"
+            >
+              <RefreshCw size={16} />
+              <span>إعادة المحاولة الآن</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -990,7 +1131,37 @@ export const LiveExecutiveDashboard: React.FC<LiveExecutiveDashboardProps> = ({
                 <span className="font-mono tabular-nums text-white/95">
                   {formatArabicClock(nowClock)}
                 </span>
+                {!isPreviewMode && slotInfo.enforced && (
+                  <>
+                    <span aria-hidden="true" className="text-white/25">
+                      |
+                    </span>
+                    <span
+                      className="inline-flex items-center gap-1 text-[#F3E5AB] font-black tabular-nums"
+                      title="عدد المشاهدين المتزامنين المسموح به حالياً"
+                    >
+                      <Users size={13} />
+                      <span>
+                        {slotInfo.activeCount}/{slotInfo.maxViewers}
+                      </span>
+                    </span>
+                  </>
+                )}
               </div>
+
+              {onSyncData && (
+                <button
+                  type="button"
+                  onClick={() => void handleManualSync()}
+                  disabled={effectiveSyncing}
+                  className="min-h-[40px] px-3 py-2 rounded-xl border border-[#D4AF37]/50 bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 text-[#F3E5AB] text-xs font-black flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60"
+                  title="جلب أحدث التقييمات والأرقام من جميع مستندات السحابة فوراً"
+                  aria-label="تحديث ومزامنة البيانات"
+                >
+                  <RefreshCw size={14} className={effectiveSyncing ? 'animate-spin' : ''} />
+                  <span>{effectiveSyncing ? 'جارٍ التحديث...' : 'تحديث البيانات'}</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -1048,26 +1219,10 @@ export const LiveExecutiveDashboard: React.FC<LiveExecutiveDashboardProps> = ({
         </div>
       </header>
 
-      {/* المحتوى الرئيسي: إما البث المباشر (صوت وصورة) عند تشغيل المشرف للكاميرا، أو لوحة المؤشرات والرسوم البيانية */}
+      {/* المحتوى الرئيسي: لوحة المؤشرات والرسوم البيانية */}
       <main
         className={`flex-1 w-full ${containerWidth} mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6 space-y-5 sm:space-y-6`}
       >
-        {isLiveBroadcastActive && broadcastRoom ? (
-          <LiveBroadcastViewerStage
-            competitionId={comp.id}
-            competitionName={comp.name}
-            broadcastRoom={broadcastRoom}
-            darkMode={darkMode}
-            isTvMode={isTvMode}
-            summaryStats={{
-              completionRate: analytics.overallCompletionRate,
-              evaluated: analytics.evaluatedParticipants,
-              total: analytics.totalParticipants,
-              pending: analytics.pendingParticipants,
-            }}
-          />
-        ) : (
-          <>
         {/* شريط التصفية التفاعلي: المستويات + الولاية + الجنس + التاريخ وآخر تحديث */}
         <section className="space-y-2.5">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -1200,7 +1355,7 @@ export const LiveExecutiveDashboard: React.FC<LiveExecutiveDashboardProps> = ({
         {/* الصف الأول: مؤشر الإنجاز الدائري + بطاقات المؤشرات الرئيسية KPI */}
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           <div
-            className={`lg:col-span-4 rounded-2xl border p-5 flex items-center justify-between gap-4 transition-all ${
+            className={`lg:col-span-4 rounded-2xl border p-4 sm:p-5 flex flex-col min-[380px]:flex-row items-center justify-between gap-3 sm:gap-4 transition-all ${
               justUpdatedFlash
                 ? 'border-[#D4AF37] ring-2 ring-[#D4AF37]/30'
                 : darkMode
@@ -1282,7 +1437,7 @@ export const LiveExecutiveDashboard: React.FC<LiveExecutiveDashboardProps> = ({
             </div>
           </div>
 
-          <div className="lg:col-span-8 grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
+          <div className="lg:col-span-8 grid grid-cols-1 min-[360px]:grid-cols-2 md:grid-cols-4 gap-2.5 sm:gap-4">
             <ExecutiveKpiCard
               label="بانتظار التقييم"
               value={analytics.pendingParticipants.toLocaleString('ar-OM')}
@@ -1308,7 +1463,7 @@ export const LiveExecutiveDashboard: React.FC<LiveExecutiveDashboardProps> = ({
             <ExecutiveKpiCard
               label="استمارات التقييم"
               value={analytics.totalEvaluationsSubmissions.toLocaleString('ar-OM')}
-              subtext="إجمالي الرصدات المسجلة"
+              subtext={`لـ ${analytics.evaluatedParticipants.toLocaleString('ar-OM')} متسابق (تقييم مفرد ومشترك)`}
               icon={<BarChart3 size={20} />}
               accent="blue"
               darkMode={darkMode}
@@ -2137,8 +2292,6 @@ export const LiveExecutiveDashboard: React.FC<LiveExecutiveDashboardProps> = ({
               ))}
             </div>
           </section>
-        )}
-          </>
         )}
       </main>
 

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'quran-competitions-pwa-v5';
+const CACHE_NAME = 'quran-competitions-pwa-v7';
 const STATIC_ASSETS = [
   '/manifest.json',
   '/favicon.ico',
@@ -43,6 +43,7 @@ self.addEventListener('fetch', (event) => {
 
   if (
     url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/.netlify/') ||
     url.pathname.includes('/@vite/') ||
     url.pathname.includes('/@id/') ||
     url.pathname.includes('/@fs/') ||
@@ -65,7 +66,7 @@ self.addEventListener('fetch', (event) => {
 
   if (event.request.mode === 'navigate' || event.request.headers.get('accept')?.includes('text/html')) {
     event.respondWith(
-      fetch(event.request).catch(() => caches.match('/index.html') || new Response("Offline", { status: 503 }))
+      fetch(event.request, { cache: 'no-store' }).catch(() => caches.match('/index.html') || new Response("Offline", { status: 503 }))
     );
     return;
   }

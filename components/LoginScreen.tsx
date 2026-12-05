@@ -67,6 +67,7 @@ const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin }) => {
   const appName = context?.appName || DEFAULT_APP_NAME;
   const isLoadingFirebase = context?.isLoadingFirebase ?? false;
   const firebaseConnectionStatus = context?.firebaseConnectionStatus ?? 'disconnected';
+  const cloudConnectionIssue = context?.cloudConnectionIssue ?? null;
 
   // استرجاع كلمة مرور المشرف المحفوظة عند فتح تبويب المشرف
   useEffect(() => {
@@ -303,18 +304,18 @@ const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin }) => {
                   <span
                     className={`w-2 h-2 rounded-full ${
                       firebaseConnectionStatus === 'connected'
-                        ? 'bg-sky-400 animate-pulse'
-                        : firebaseConnectionStatus === 'connecting'
-                        ? 'bg-amber-400 animate-bounce'
-                        : 'bg-amber-500/80'
+                        ? 'bg-emerald-400 animate-pulse'
+                        : firebaseConnectionStatus === 'offline' || cloudConnectionIssue === 'offline'
+                        ? 'bg-slate-400'
+                        : 'bg-amber-400 animate-bounce'
                     }`}
                   />
                 <span className="text-[10px] font-extrabold text-amber-100/90">
                   {firebaseConnectionStatus === 'connected'
                     ? 'متصل'
-                    : firebaseConnectionStatus === 'connecting'
-                    ? 'جاري الاتصال...'
-                    : 'غير متصل'}
+                    : firebaseConnectionStatus === 'offline' || cloudConnectionIssue === 'offline'
+                    ? 'وضع محلي'
+                    : 'جاري المزامنة...'}
                 </span>
               </div>
             </div>

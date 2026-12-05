@@ -130,9 +130,8 @@ export interface CompetitionLiveShareConfig {
   token: string;
   showTopPerformers: boolean;
   topPerformersCount?: number;
+  maxViewers?: number;
   customSubtitle?: string;
-  cameraLinkEnabled?: boolean;
-  cameraToken?: string;
   updatedAt?: number;
 }
 

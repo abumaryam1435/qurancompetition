@@ -50,14 +50,12 @@ import {
   EyeOff,
   X,
   Monitor,
-  Video,
   Crown,
   History,
   ClipboardList,
 } from 'lucide-react';
 import LiveShareControlPanel from './LiveShareControlPanel';
 import LiveExecutiveDashboard from './LiveExecutiveDashboard';
-import LiveBroadcastStudio from './LiveBroadcastStudio';
 import DeletedCompetitionsRestoreModal from './DeletedCompetitionsRestoreModal';
 import AttendanceCertificateTab from './AttendanceCertificateTab';
 import { ensureLiveShareConfig, generateLiveShareToken } from '../../utils/liveShareUrl';
@@ -68,6 +66,7 @@ import {
   archiveDeletedCompetitionToCloud,
   deleteCompetitionEvaluationsInCloud,
   listDeletedCompetitionBackupsFromCloud,
+  recoverCloudEvaluationsFromFirestore,
 } from '../../utils/firebase';
 import * as XLSX from 'xlsx';
 import { surahNames } from '../../utils/quranData';
@@ -2032,6 +2031,7 @@ export default function CompetitionManager({
   const {
     competitions,
     updateCompetitions,
+    setCompetitionsLocally,
     globalEvaluators,
     activeCompetitionId,
     setActiveCompetitionId,
@@ -2057,13 +2057,13 @@ export default function CompetitionManager({
     compId: string;
     token: string;
   } | null>(null);
-  const [broadcastCompId, setBroadcastCompId] = useState<string | null>(null);
   const [showRestoreArchiveModal, setShowRestoreArchiveModal] = useState<boolean>(false);
   const [deletedArchiveCount, setDeletedArchiveCount] = useState<number>(0);
   const [pendingActivationSwitch, setPendingActivationSwitch] = useState<{
     targetComp: Competition;
     currentlyActiveComps: Competition[];
   } | null>(null);
+  const [isRecoveringCloudSync, setIsRecoveringCloudSync] = useState<boolean>(false);
 
   const handleChangeSetupPdfColumns = (next: SetupPdfColumnConfig) => {
     setSetupPdfColumns(next);
@@ -2360,31 +2360,35 @@ export default function CompetitionManager({
   const liveShareModalComp = liveShareModalCompId
     ? competitions.find(c => c.id === liveShareModalCompId) || null
     : null;
-  const broadcastComp = broadcastCompId
-    ? competitions.find(c => c.id === broadcastCompId) || null
-    : null;
 
-  const handleEnsureLiveLinkEnabledForComp = (compId: string) => {
-    const target = competitions.find(c => c.id === compId);
-    if (!target) return;
-    if (!target.liveShare?.enabled || !target.liveShare?.token) {
-      const cfg = ensureLiveShareConfig(target);
-      handleUpdateActiveComp({
-        ...target,
-        liveShare: {
-          ...cfg,
-          enabled: true,
-          updatedAt: Date.now(),
-        },
+  const handleSyncAndRecoverEvaluations = async (compId: string) => {
+    if (isRecoveringCloudSync) return;
+    setIsRecoveringCloudSync(true);
+    try {
+      const res = await recoverCloudEvaluationsFromFirestore(compId, {
+        healCloudIfRecovered: true,
       });
+      if (res.ok) {
+        if (res.competitions && res.competitions.length > 0) {
+          setCompetitionsLocally(res.competitions);
+        }
+        if (res.recoveredCount > 0 || res.flushedPendingCount > 0) {
+          showToast(
+            `تمت المزامنة الكاملة! تم جلب (${res.recoveredCount}) تقييم ورفع (${res.flushedPendingCount}) تقييم — الإجمالي في الداشبورد والتقارير الآن: (${res.totalEvaluations}) تقييم.`,
+            'success'
+          );
+        } else {
+          showToast(
+            `تم تحديث البيانات من جميع مصادر السحابة وتحديث الداشبورد والتقارير (إجمالي التقييمات: ${res.totalEvaluations}).`,
+            'success'
+          );
+        }
+      } else {
+        showToast(res.error || 'تعذر الاتصال بالسحابة حالياً، حاول مرة أخرى.', 'error');
+      }
+    } finally {
+      setIsRecoveringCloudSync(false);
     }
-  };
-
-  const handleStartLiveBroadcast = (compId: string) => {
-    setLiveShareModalCompId(null);
-    setLivePreviewTarget(null);
-    handleEnsureLiveLinkEnabledForComp(compId);
-    setBroadcastCompId(compId);
   };
 
   const liveShareOverlays = (
@@ -2402,7 +2406,7 @@ export default function CompetitionManager({
             <div className="px-3.5 py-3 sm:px-6 sm:py-3.5 bg-[#09152C] text-white flex items-start sm:items-center justify-between gap-2.5 border-b border-[#D4AF37]/50">
               <div className="min-w-0">
                 <div className="text-[11px] font-bold text-[#F3E5AB]">
-                  إعدادات روابط البث والمتابعة المباشرة
+                  إعدادات رابط المتابعة المباشرة (الداشبورد)
                 </div>
                 <h3 className="font-black text-sm sm:text-base leading-snug break-words">
                   {liveShareModalComp.name}
@@ -2425,7 +2429,6 @@ export default function CompetitionManager({
                   setLiveShareModalCompId(null);
                   setLivePreviewTarget({ compId, token });
                 }}
-                onStartBroadcast={() => handleStartLiveBroadcast(liveShareModalComp.id)}
                 showToast={showToast}
                 compact
               />
@@ -2446,17 +2449,10 @@ export default function CompetitionManager({
             onToggleDarkMode={toggleDarkMode}
             isPreviewMode={true}
             onExitPreview={() => setLivePreviewTarget(null)}
+            onSyncData={() => handleSyncAndRecoverEvaluations(livePreviewTarget.compId)}
+            isSyncingData={isRecoveringCloudSync}
           />
         </div>
-      )}
-
-      {broadcastComp && (
-        <LiveBroadcastStudio
-          comp={broadcastComp}
-          onEnsureLinkEnabled={() => handleEnsureLiveLinkEnabledForComp(broadcastComp.id)}
-          onClose={() => setBroadcastCompId(null)}
-          showToast={showToast}
-        />
       )}
 
       <DeletedCompetitionsRestoreModal
@@ -2570,7 +2566,6 @@ export default function CompetitionManager({
           }}
           onToggleActive={id => handleToggleCompetitionActive(id)}
           onOpenLiveShare={id => setLiveShareModalCompId(id)}
-          onStartBroadcast={id => handleStartLiveBroadcast(id)}
           onDelete={handleDeleteCompetitionWithBackup}
           deletedArchiveCount={deletedArchiveCount}
           onOpenRestoreArchive={() => setShowRestoreArchiveModal(true)}
@@ -2685,25 +2680,14 @@ export default function CompetitionManager({
                 ? 'bg-[#09152C] hover:bg-[#132A52] text-[#F3E5AB] border-[#D4AF37]/80 shadow-xs'
                 : 'bg-sky-50 hover:bg-sky-100 text-sky-900 border-sky-300 dark:bg-sky-950/60 dark:text-sky-200 dark:border-sky-800'
             }`}
-            title="رابط الداشبورد ورابط التحكم في الكاميرا عن بُعد"
+            title="إدارة رابط الداشبورد والحد الأقصى للمشاهدين المتزامنين"
           >
             <Monitor size={15} className="shrink-0" />
             <span>
               {activeCompetition.liveShare?.enabled
-                ? 'روابط البث ✓'
-                : 'روابط البث'}
+                ? 'لوحة المتابعة ✓'
+                : 'لوحة المتابعة'}
             </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleStartLiveBroadcast(activeCompetition.id)}
-            className="min-h-[44px] text-xs font-black py-2 px-2.5 sm:px-3.5 rounded-xl flex items-center justify-center gap-1.5 bg-rose-600 hover:bg-rose-700 text-white border border-rose-500 transition active:scale-95 cursor-pointer shadow-xs whitespace-nowrap"
-            title="تشغيل الكاميرا والميكروفون للنقل المباشر عبر رابط المتابعة بدلاً من المؤشرات"
-          >
-            <Video size={15} className="shrink-0" />
-            <span className="sm:hidden">بث مباشر</span>
-            <span className="hidden sm:inline">بث مباشر (صوت وصورة)</span>
           </button>
 
           <button
@@ -2720,6 +2704,24 @@ export default function CompetitionManager({
               {activeCompetition.isActive
                 ? 'إيقاف المسابقة'
                 : 'تفعيل المسابقة'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSyncAndRecoverEvaluations(activeCompetition.id)}
+            disabled={isRecoveringCloudSync}
+            className="min-h-[44px] text-xs font-black py-2 px-3 rounded-xl flex items-center justify-center gap-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-300 dark:bg-indigo-950/60 dark:text-indigo-200 dark:border-indigo-800 disabled:opacity-60 transition active:scale-95 cursor-pointer whitespace-nowrap"
+            title="فحص ومزامنة جميع التقييمات من كافة مستندات السحابة وتحديث العداد فوراً"
+          >
+            <RefreshCw
+              size={15}
+              className={`shrink-0 ${isRecoveringCloudSync ? 'animate-spin' : ''}`}
+            />
+            <span>
+              {isRecoveringCloudSync
+                ? 'جارٍ المزامنة...'
+                : `مزامنة التقييمات (${(activeCompetition.evaluations || []).length})`}
             </span>
           </button>
 
@@ -2814,7 +2816,6 @@ export default function CompetitionManager({
             onPreviewLiveShare={(compId, token) =>
               setLivePreviewTarget({ compId, token })
             }
-            onStartBroadcast={() => handleStartLiveBroadcast(activeCompetition.id)}
             onCloneCompetition={(newName, opts) =>
               handleCreateCompetition(
                 newName,
@@ -2853,6 +2854,8 @@ export default function CompetitionManager({
           <CompetitionReports
             comp={activeCompetition}
             onUpdate={handleUpdateActiveComp}
+            onSyncEvaluations={() => handleSyncAndRecoverEvaluations(activeCompetition.id)}
+            isSyncingEvaluations={isRecoveringCloudSync}
           />
         )}
         {activeTab === 'attendance' && (
@@ -2918,7 +2921,6 @@ function CompetitionGeneralSettings({
   onSelect,
   onToggleActive,
   onOpenLiveShare,
-  onStartBroadcast,
   onDelete,
   deletedArchiveCount,
   onOpenRestoreArchive,
@@ -2932,7 +2934,6 @@ function CompetitionGeneralSettings({
   onSelect: (id: string) => void;
   onToggleActive: (id: string) => void;
   onOpenLiveShare: (id: string) => void;
-  onStartBroadcast: (id: string) => void;
   onDelete: (id: string) => Promise<void>;
   deletedArchiveCount: number;
   onOpenRestoreArchive: () => void;
@@ -3213,7 +3214,7 @@ function CompetitionGeneralSettings({
                       <span>{comp.isActive ? 'إيقاف' : 'تفعيل'}</span>
                     </button>
 
-                    {/* زر روابط المتابعة والكاميرا عن بُعد */}
+                    {/* زر رابط المتابعة المباشرة (الداشبورد) */}
                     <button
                       type="button"
                       onClick={() => onOpenLiveShare(comp.id)}
@@ -3222,25 +3223,14 @@ function CompetitionGeneralSettings({
                           ? 'bg-[#09152C] text-[#F3E5AB] border-[#D4AF37]/80 hover:bg-[#132A52]'
                           : 'bg-sky-50 text-sky-900 border-sky-200 hover:bg-sky-100 dark:bg-sky-950/60 dark:text-sky-200 dark:border-sky-800/70'
                       }`}
-                      title="إدارة رابط الداشبورد ورابط الكاميرا عن بُعد"
+                      title="إدارة رابط الداشبورد والحد الأقصى للمشاهدين المتزامنين"
                     >
                       <Monitor size={15} className="shrink-0" />
                       <span>
                         {comp.liveShare?.enabled
-                          ? 'روابط البث ✓'
-                          : 'روابط البث'}
+                          ? 'لوحة المتابعة ✓'
+                          : 'لوحة المتابعة'}
                       </span>
-                    </button>
-
-                    {/* زر بدء البث المباشر بالصوت والصورة من جهاز المشرف */}
-                    <button
-                      type="button"
-                      onClick={() => onStartBroadcast(comp.id)}
-                      className="min-h-[44px] px-3 py-2.5 rounded-xl font-extrabold text-xs transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer bg-rose-600 hover:bg-rose-700 text-white border border-rose-500 shadow-2xs whitespace-nowrap"
-                      title="تشغيل الكاميرا للنقل المباشر بالصوت والصورة عبر رابط المتابعة"
-                    >
-                      <Video size={15} className="shrink-0" />
-                      <span>بث مباشر</span>
                     </button>
 
                     {/* زر نسخ لمسابقة جديدة */}
@@ -3390,7 +3380,6 @@ function CompetitionSettings({
   setupPdfColumns,
   onOpenSetupPdfColumns,
   onPreviewLiveShare,
-  onStartBroadcast,
   onCloneCompetition,
 }: {
   comp: Competition;
@@ -3400,7 +3389,6 @@ function CompetitionSettings({
   setupPdfColumns: SetupPdfColumnConfig;
   onOpenSetupPdfColumns: () => void;
   onPreviewLiveShare: (compId: string, token: string) => void;
-  onStartBroadcast: () => void;
   onCloneCompetition: (
     newName: string,
     options: { copyEvaluators?: boolean; copyParticipants?: boolean }
@@ -3491,7 +3479,6 @@ function CompetitionSettings({
         comp={comp}
         onUpdate={onUpdate}
         onPreview={onPreviewLiveShare}
-        onStartBroadcast={onStartBroadcast}
         showToast={context?.showToast}
       />
 
@@ -6342,7 +6329,7 @@ function LevelEditor({
                             <span className="text-xs font-black text-amber-950 dark:text-amber-200 block">
                               رئيس المستوى من المقيمين
                             </span>
-                            <span className="text-[11px] font-bold text-amber-800/90 dark:text-amber-300/80 block truncate">
+                            <span className="text-[11px] font-bold text-amber-800/90 dark:text-amber-300/80 block leading-snug break-words">
                               {levelHeadEvaluator
                                 ? `الرئيس الحالي: ${levelHeadEvaluator.name}`
                                 : 'اختر أحد المقيمين لتعيينه رئيساً لهذا المستوى'}
@@ -6509,7 +6496,7 @@ function LevelEditor({
                                   <span className="text-xs font-black text-indigo-950 dark:text-indigo-200 block">
                                     رئيس {activeCommittee.name}
                                   </span>
-                                  <span className="text-[10.5px] font-bold text-indigo-800/90 dark:text-indigo-300/80 block truncate">
+                                  <span className="text-[10.5px] font-bold text-indigo-800/90 dark:text-indigo-300/80 block leading-snug break-words">
                                     {activeCommHeadEvaluator
                                       ? `رئيس اللجنة: ${activeCommHeadEvaluator.name}`
                                       : 'يمكن اختيار أي مقيم (ولو كان رئيساً لمستوى أو لجنة أخرى)'}
@@ -9802,7 +9789,7 @@ function CompetitionParticipants({
                     {levelObj?.name}
                   </span>
                   {displayScope && (
-                    <span className="text-slate-500 dark:text-slate-400 font-semibold truncate">
+                    <span className="text-slate-500 dark:text-slate-400 font-semibold leading-snug break-words">
                       ({displayScope})
                     </span>
                   )}
@@ -10425,9 +10412,13 @@ function getOfficialGradeInfo(
 function CompetitionReports({
   comp,
   onUpdate,
+  onSyncEvaluations,
+  isSyncingEvaluations = false,
 }: {
   comp: Competition;
   onUpdate?: (updated: Competition) => void;
+  onSyncEvaluations?: () => Promise<void> | void;
+  isSyncingEvaluations?: boolean;
 }) {
   const [reportSubTab, setReportSubTab] = useState<
     'rankings' | 'evaluator_averages' | 'table' | 'analytics' | 'certificate'
@@ -10448,6 +10439,7 @@ function CompetitionReports({
   const [filterRegDates, setFilterRegDates] = useState<string[]>([]);
   const [filterEvaluators, setFilterEvaluators] = useState<string[]>([]);
   const [filterGrades, setFilterGrades] = useState<string[]>([]);
+  const [showMobileReportFilters, setShowMobileReportFilters] = useState<boolean>(true);
 
   // خيار إظهار النتائج المتوفرة فقط أو إظهار جميع المسجلين شاملاً بانتظار التقييم
   const [showOnlyAvailableInRankings, setShowOnlyAvailableInRankings] =
@@ -10767,6 +10759,19 @@ function CompetitionReports({
     selectedEvaluatorId !== 'all' ||
     searchQuery.trim() !== '';
 
+  const activeMultiFiltersCount = [
+    filterLevels,
+    filterWilayats,
+    filterGenders,
+    filterNames,
+    filterRequestNumbers,
+    filterCivilIds,
+    filterPhones,
+    filterRegDates,
+    filterEvaluators,
+    filterGrades,
+  ].filter(arr => arr.length > 0).length;
+
   const resetAllFilters = () => {
     setFilterLevels([]);
     setFilterWilayats([]);
@@ -10892,6 +10897,10 @@ function CompetitionReports({
     r => r.evaluationsCount > 0
   );
   const evaluatedStudentsCount = availableResultsList.length;
+  const totalSubmissionsCount = baseFilteredResults.reduce(
+    (sum, r) => sum + r.evaluationsCount,
+    0
+  );
   const unmemorizedStudentsCount = baseFilteredResults.filter(
     r => r.isUnmemorized
   ).length;
@@ -11968,70 +11977,99 @@ function CompetitionReports({
       }}
     >
       {/* شريط إحصائيات النتائج المتوفرة السريع أعلى صفحة التقارير */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 no-print">
-        <div className="p-3.5 rounded-2xl bg-gradient-to-br from-[#09152C] to-[#163363] text-white border border-amber-400/40 shadow-sm flex items-center justify-between">
-          <div>
-            <span className="text-[11px] font-bold text-amber-200 block">
-              النتائج المتوفرة (المرصودة)
+      <div className="grid grid-cols-1 min-[360px]:grid-cols-2 md:grid-cols-4 gap-2.5 sm:gap-3 no-print">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-gradient-to-br from-[#09152C] to-[#163363] text-white border border-amber-400/40 shadow-sm flex flex-col justify-between gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] sm:text-xs font-bold text-amber-200 leading-snug">
+              المتسابقون المُقيّمون
             </span>
-            <span className="text-xl sm:text-2xl font-black text-amber-300 mt-0.5 block">
+            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-amber-400/20 border border-amber-300/30 flex items-center justify-center text-amber-300 shrink-0">
+              <FileCheck size={17} />
+            </div>
+          </div>
+          <div className="min-w-0">
+            <span className="text-xl sm:text-2xl font-black text-amber-300 block tabular-nums leading-tight">
               {evaluatedStudentsCount}{' '}
               <span className="text-xs font-bold text-blue-100">
                 / {totalStudentsCount}
               </span>
             </span>
-          </div>
-          <div className="w-10 h-10 rounded-xl bg-amber-400/20 border border-amber-300/30 flex items-center justify-center text-amber-300 shrink-0">
-            <FileCheck size={20} />
+            <span className="text-[10.5px] sm:text-[11px] font-bold text-blue-100/90 mt-1 block tabular-nums leading-snug">
+              {totalSubmissionsCount} استمارة تقييم
+              {multiEvaluatedCount > 0
+                ? ` (${multiEvaluatedCount} قيّمهم أكثر من مقيّم)`
+                : ''}
+            </span>
           </div>
         </div>
 
-        <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-800 border-2 border-emerald-200 dark:border-slate-700 shadow-2xs flex items-center justify-between">
-          <div>
-            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 block">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-800 border-2 border-emerald-200 dark:border-slate-700 shadow-2xs flex flex-col justify-between gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] sm:text-xs font-bold text-slate-500 dark:text-slate-400 leading-snug">
               الحافظون المتقنون
             </span>
-            <span className="text-xl sm:text-2xl font-black text-emerald-900 dark:text-white mt-0.5 block">
+            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-emerald-100 dark:bg-slate-700 flex items-center justify-center text-emerald-800 dark:text-amber-300 shrink-0">
+              <Trophy size={17} />
+            </div>
+          </div>
+          <div className="min-w-0">
+            <span className="text-xl sm:text-2xl font-black text-emerald-900 dark:text-white block tabular-nums leading-tight">
               {memorizedStudentsCount}
             </span>
-          </div>
-          <div className="w-10 h-10 rounded-xl bg-emerald-100 dark:bg-slate-700 flex items-center justify-center text-emerald-800 dark:text-amber-300 shrink-0">
-            <Trophy size={20} />
+            <span className="text-[10.5px] font-bold text-slate-400 dark:text-slate-500 mt-1 block leading-snug">
+              من إجمالي المتسابقين المُقيّمين
+            </span>
           </div>
         </div>
 
-        <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-800 border-2 border-amber-200 dark:border-slate-700 shadow-2xs flex items-center justify-between">
-          <div className="min-w-0">
-            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 block">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-800 border-2 border-amber-200 dark:border-slate-700 shadow-2xs flex flex-col justify-between gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] sm:text-xs font-bold text-slate-500 dark:text-slate-400 leading-snug">
               أعلى نتيجة متوفرة
             </span>
-            <span className="text-base sm:text-lg font-black text-amber-700 dark:text-amber-300 mt-0.5 block truncate">
-              {topScorerResult
-                ? `${topScorerResult.percentage}% (${topScorerResult.averageScore})`
-                : 'بانتظار الرصد'}
-            </span>
-            {topScorerResult && (
-              <span className="text-[10px] font-extrabold text-slate-600 dark:text-slate-300 block truncate">
-                {topScorerResult.participant.name}
+            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-amber-100 dark:bg-slate-700 flex items-center justify-center text-amber-700 dark:text-amber-300 shrink-0">
+              <Medal size={17} />
+            </div>
+          </div>
+          <div className="min-w-0">
+            {topScorerResult ? (
+              <>
+                <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 tabular-nums leading-tight">
+                  <span className="text-lg sm:text-xl font-black text-amber-700 dark:text-amber-300">
+                    {topScorerResult.percentage}%
+                  </span>
+                  <span className="text-xs sm:text-sm font-black text-amber-800/80 dark:text-amber-200/90">
+                    ({topScorerResult.averageScore})
+                  </span>
+                </div>
+                <span className="text-[11px] sm:text-xs font-extrabold text-slate-700 dark:text-slate-200 mt-1 block leading-snug break-words">
+                  {topScorerResult.participant.name}
+                </span>
+              </>
+            ) : (
+              <span className="text-base sm:text-lg font-black text-amber-700 dark:text-amber-300 block">
+                بانتظار الرصد
               </span>
             )}
           </div>
-          <div className="w-10 h-10 rounded-xl bg-amber-100 dark:bg-slate-700 flex items-center justify-center text-amber-700 dark:text-amber-300 shrink-0">
-            <Medal size={20} />
-          </div>
         </div>
 
-        <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-800 border-2 border-sky-200 dark:border-slate-700 shadow-2xs flex items-center justify-between">
-          <div>
-            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 block">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-800 border-2 border-sky-200 dark:border-slate-700 shadow-2xs flex flex-col justify-between gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] sm:text-xs font-bold text-slate-500 dark:text-slate-400 leading-snug">
               المتوسط العام بين المقيمين
             </span>
-            <span className="text-xl sm:text-2xl font-black text-sky-900 dark:text-sky-300 mt-0.5 block">
+            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-sky-100 dark:bg-slate-700 flex items-center justify-center text-sky-700 dark:text-sky-300 shrink-0">
+              <BarChart3 size={17} />
+            </div>
+          </div>
+          <div className="min-w-0">
+            <span className="text-xl sm:text-2xl font-black text-sky-900 dark:text-sky-300 block tabular-nums leading-tight">
               {overallAverage !== null ? overallAverage : '-'}
             </span>
-          </div>
-          <div className="w-10 h-10 rounded-xl bg-sky-100 dark:bg-slate-700 flex items-center justify-center text-sky-700 dark:text-sky-300 shrink-0">
-            <BarChart3 size={20} />
+            <span className="text-[10.5px] font-bold text-slate-400 dark:text-slate-500 mt-1 block leading-snug">
+              معدل الدرجات المعتمد
+            </span>
           </div>
         </div>
       </div>
@@ -12118,8 +12156,29 @@ function CompetitionReports({
           </button>
         </div>
 
-        {/* أزرار التصدير والطباعة السريعة وإدارة التقييمات */}
+        {/* أزرار التصدير والطباعة السريعة ومزامنة التقييمات */}
         <div className="flex flex-wrap items-center gap-2 w-full xl:w-auto justify-end">
+          {onSyncEvaluations && (
+            <button
+              type="button"
+              onClick={() => void onSyncEvaluations()}
+              disabled={isSyncingEvaluations}
+              className="min-h-[42px] px-3.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-300 dark:bg-indigo-950/60 dark:text-indigo-200 dark:border-indigo-800 disabled:opacity-60 font-black text-xs sm:text-sm flex items-center gap-1.5 transition cursor-pointer shadow-2xs"
+              title="جلب ومزامنة جميع التقييمات من السحابة وتحديث أرقام التقارير والداشبورد"
+            >
+              <RefreshCw
+                size={15}
+                className={`shrink-0 ${isSyncingEvaluations ? 'animate-spin' : ''}`}
+              />
+              <span>
+                {isSyncingEvaluations ? 'جارٍ المزامنة...' : 'مزامنة التقييمات'}
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-indigo-700 text-white text-[11px] font-black tabular-nums">
+                {(comp.evaluations || []).length}
+              </span>
+            </button>
+          )}
+
           {/* زر إدارة وحذف التقييمات */}
           <button
             type="button"
@@ -12261,109 +12320,131 @@ function CompetitionReports({
       )}
 
       {/* شريط أدوات التصفية المتقدمة متعددة الاختيارات (حسب حقول ملف الإكسل الـ 8 + المقيم + التقدير) */}
-      <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border-2 border-[#09152C]/15 dark:border-slate-800 shadow-sm space-y-3 no-print">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <span className="w-7 h-7 rounded-lg bg-[#09152C] text-amber-300 flex items-center justify-center font-black text-xs">
-              🔍
+      <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-[#09152C]/15 dark:border-slate-800 shadow-sm space-y-3 no-print">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+            <span className="w-8 h-8 rounded-xl bg-[#09152C] text-amber-300 flex items-center justify-center shrink-0">
+              <Filter size={16} />
             </span>
-            <div>
-              <h4 className="text-xs sm:text-sm font-black text-slate-900 dark:text-white">
-                أدوات التصفية الشاملة حسب الحقول (اختيار متعدد مع بحث وتحديد/إلغاء الكل)
+            <div className="min-w-0">
+              <h4 className="text-xs sm:text-sm font-black text-slate-900 dark:text-white leading-snug">
+                أدوات التصفية الشاملة حسب الحقول
               </h4>
-              <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                إذا لم يتم تحديد أي خيار في القائمة يعني ذلك «الكل» تلقائياً • تنعكس التصفية فوراً على جميع التقارير والرسوم البيانية والتصدير
+              <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 leading-snug">
+                اختيار متعدد مع بحث فوري • عدم التحديد يعرض «الكل» تلقائياً وتنعكس التصفية على جميع التقارير
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <span className="px-3 py-1 rounded-xl bg-amber-50 dark:bg-slate-800 border border-amber-200 dark:border-slate-700 text-xs font-black text-[#09152C] dark:text-amber-300">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <span className="min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-slate-800 border border-amber-200 dark:border-slate-700 text-xs font-black text-[#09152C] dark:text-amber-300 tabular-nums inline-flex items-center">
               المطابق للتصفية: {baseFilteredResults.length} من {allResults.length}
             </span>
+
+            <button
+              type="button"
+              onClick={() => setShowMobileReportFilters(prev => !prev)}
+              aria-expanded={showMobileReportFilters}
+              className="sm:hidden min-h-[42px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-xs font-black inline-flex items-center gap-1.5 cursor-pointer tabular-nums transition"
+            >
+              <Sliders size={14} />
+              <span>
+                {showMobileReportFilters
+                  ? 'إخفاء أزرار التصفية'
+                  : activeMultiFiltersCount > 0
+                  ? `عرض الفلاتر (${activeMultiFiltersCount} نشط)`
+                  : 'عرض أزرار التصفية'}
+              </span>
+            </button>
+
             {hasActiveMultiFilters && (
               <button
                 type="button"
                 onClick={resetAllFilters}
-                className="px-3 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-black transition cursor-pointer"
+                className="min-h-[42px] sm:min-h-[38px] px-3.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/50 dark:hover:bg-rose-950 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/70 text-xs font-black inline-flex items-center gap-1.5 transition cursor-pointer"
               >
-                إعادة تعيين كافة الفلاتر ✕
+                <X size={14} />
+                <span>إعادة تعيين الكل</span>
               </button>
             )}
           </div>
         </div>
 
         {/* صف القوائم المنسدلة متعددة الاختيارات مع خانة البحث داخل كل زر تصفية */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
+        <div
+          className={`${
+            showMobileReportFilters ? 'grid' : 'hidden sm:grid'
+          } grid-cols-1 min-[380px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5`}
+        >
           <MultiSelectFilterDropdown
             label="مستوى المشاركة"
             options={filterOptionsMap.levels}
             selectedValues={filterLevels}
             onChange={setFilterLevels}
-            placeholder="الكل (جميع المستويات)"
+            placeholder="ابحث عن مستوى..."
           />
           <MultiSelectFilterDropdown
             label="الولاية"
             options={filterOptionsMap.wilayats}
             selectedValues={filterWilayats}
             onChange={setFilterWilayats}
-            placeholder="الكل (جميع الولايات)"
+            placeholder="ابحث عن ولاية..."
           />
           <MultiSelectFilterDropdown
             label="الجنس"
             options={filterOptionsMap.genders}
             selectedValues={filterGenders}
             onChange={setFilterGenders}
-            placeholder="الكل (الذكور والإناث)"
+            placeholder="ابحث عن الجنس..."
           />
           <MultiSelectFilterDropdown
             label="التقدير العام"
             options={filterOptionsMap.grades}
             selectedValues={filterGrades}
             onChange={setFilterGrades}
-            placeholder="الكل (جميع التقديرات)"
+            placeholder="ابحث عن تقدير..."
           />
           <MultiSelectFilterDropdown
             label="المقيم المعتمد"
             options={filterOptionsMap.evaluators}
             selectedValues={filterEvaluators}
             onChange={setFilterEvaluators}
-            placeholder="الكل (جميع المقيمين)"
+            placeholder="ابحث باسم المقيم..."
           />
           <MultiSelectFilterDropdown
             label="رقم الطلب"
             options={filterOptionsMap.requestNumbers}
             selectedValues={filterRequestNumbers}
             onChange={setFilterRequestNumbers}
-            placeholder="الكل (جميع أرقام الطلبات)"
+            placeholder="ابحث برقم الطلب..."
           />
           <MultiSelectFilterDropdown
             label="الاسم الكامل"
             options={filterOptionsMap.names}
             selectedValues={filterNames}
             onChange={setFilterNames}
-            placeholder="الكل (جميع الأسماء)"
+            placeholder="ابحث باسم المتسابق..."
           />
           <MultiSelectFilterDropdown
             label="الرقم المدني"
             options={filterOptionsMap.civilIds}
             selectedValues={filterCivilIds}
             onChange={setFilterCivilIds}
-            placeholder="الكل (جميع الأرقام المدنية)"
+            placeholder="ابحث بالرقم المدني..."
           />
           <MultiSelectFilterDropdown
             label="رقم الهاتف"
             options={filterOptionsMap.phones}
             selectedValues={filterPhones}
             onChange={setFilterPhones}
-            placeholder="الكل (جميع الهواتف)"
+            placeholder="ابحث برقم الهاتف..."
           />
           <MultiSelectFilterDropdown
             label="تاريخ التسجيل"
             options={filterOptionsMap.regDates}
             selectedValues={filterRegDates}
             onChange={setFilterRegDates}
-            placeholder="الكل (جميع التواريخ)"
+            placeholder="ابحث بتاريخ التسجيل..."
           />
         </div>
       </div>
@@ -12397,7 +12478,7 @@ function CompetitionReports({
               <button
                 type="button"
                 onClick={() => setShowOnlyAvailableInRankings(true)}
-                className={`min-h-[38px] px-3.5 py-1.5 rounded-xl font-black text-xs transition cursor-pointer flex items-center gap-1.5 ${
+                className={`min-h-[44px] sm:min-h-[38px] px-3.5 py-1.5 rounded-xl font-black text-xs tabular-nums transition cursor-pointer flex items-center gap-1.5 ${
                   showOnlyAvailableInRankings
                     ? 'bg-[#09152C] text-amber-300 shadow-xs'
                     : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-300 dark:border-slate-700'
@@ -12409,7 +12490,7 @@ function CompetitionReports({
               <button
                 type="button"
                 onClick={() => setShowOnlyAvailableInRankings(false)}
-                className={`min-h-[38px] px-3.5 py-1.5 rounded-xl font-black text-xs transition cursor-pointer flex items-center gap-1.5 ${
+                className={`min-h-[44px] sm:min-h-[38px] px-3.5 py-1.5 rounded-xl font-black text-xs tabular-nums transition cursor-pointer flex items-center gap-1.5 ${
                   !showOnlyAvailableInRankings
                     ? 'bg-[#09152C] text-amber-300 shadow-xs'
                     : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-300 dark:border-slate-700'
@@ -13077,7 +13158,7 @@ function CompetitionReports({
                   key={btn.id}
                   type="button"
                   onClick={() => setEvalStatusFilter(btn.id as any)}
-                  className={`min-h-[36px] px-3 py-1.5 rounded-xl font-black text-xs transition cursor-pointer ${
+                  className={`min-h-[44px] sm:min-h-[38px] px-3 py-1.5 rounded-xl font-black text-xs tabular-nums transition cursor-pointer ${
                     effectiveStatusFilter === btn.id
                       ? 'bg-[#09152C] text-amber-300 shadow-xs'
                       : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-300 dark:border-slate-700'
@@ -13171,7 +13252,7 @@ function CompetitionReports({
                           ثانياً: بيانات التقييم التفصيلية لكل مقيم (خلايا مقسمة — كل مقيم في صف مستقل)
                         </th>
                         <th
-                          colSpan={7 + maxSegs}
+                          colSpan={6 + maxSegs}
                           className="p-2.5 text-center bg-[#064E3B] text-amber-200"
                         >
                           ثالثاً: خلاصة المتوسطات والدرجة النهائية المعتمدة (خلايا مدمجة لكل متسابق)
@@ -13678,7 +13759,7 @@ function CompetitionReports({
                       <tbody>
                         <tr>
                           <td
-                            colSpan={24 + maxSegs * 2}
+                            colSpan={23 + maxSegs * 2}
                             className="p-8 text-center text-slate-500 font-black text-sm"
                           >
                             لا توجد بيانات مطابقة للبحث أو الفلترة الحالية
@@ -13737,39 +13818,39 @@ function CompetitionReports({
           />
 
           {/* ملخص سريع لمتوسطات المقيمين */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="p-3.5 rounded-2xl bg-amber-50/80 dark:bg-slate-800 border-2 border-amber-200 dark:border-slate-700">
-              <span className="text-[11px] font-bold text-amber-900 dark:text-amber-300 block">
+          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 md:grid-cols-4 gap-2.5 sm:gap-3">
+            <div className="p-3 sm:p-3.5 rounded-2xl bg-amber-50/80 dark:bg-slate-800 border-2 border-amber-200 dark:border-slate-700 flex flex-col justify-between gap-1">
+              <span className="text-[11px] font-bold text-amber-900 dark:text-amber-300 block leading-snug">
                 عدد المقيمين في الجدول
               </span>
-              <span className="text-xl font-black text-[#09152C] dark:text-white mt-0.5 block">
+              <span className="text-lg sm:text-xl font-black text-[#09152C] dark:text-white block tabular-nums">
                 {activeEvaluatorsList.length} مقيم
               </span>
             </div>
 
-            <div className="p-3.5 rounded-2xl bg-emerald-50/80 dark:bg-slate-800 border-2 border-emerald-200 dark:border-slate-700">
-              <span className="text-[11px] font-bold text-emerald-900 dark:text-emerald-300 block">
+            <div className="p-3 sm:p-3.5 rounded-2xl bg-emerald-50/80 dark:bg-slate-800 border-2 border-emerald-200 dark:border-slate-700 flex flex-col justify-between gap-1">
+              <span className="text-[11px] font-bold text-emerald-900 dark:text-emerald-300 block leading-snug">
                 متسابقون تم تقييمهم
               </span>
-              <span className="text-xl font-black text-emerald-950 dark:text-white mt-0.5 block">
+              <span className="text-lg sm:text-xl font-black text-emerald-950 dark:text-white block tabular-nums">
                 {evaluatedStudentsCount} من {totalStudentsCount}
               </span>
             </div>
 
-            <div className="p-3.5 rounded-2xl bg-sky-50/80 dark:bg-slate-800 border-2 border-sky-200 dark:border-slate-700">
-              <span className="text-[11px] font-bold text-sky-900 dark:text-sky-300 block">
+            <div className="p-3 sm:p-3.5 rounded-2xl bg-sky-50/80 dark:bg-slate-800 border-2 border-sky-200 dark:border-slate-700 flex flex-col justify-between gap-1">
+              <span className="text-[11px] font-bold text-sky-900 dark:text-sky-300 block leading-snug">
                 تقييم مشترك (أكثر من مقيم)
               </span>
-              <span className="text-xl font-black text-sky-950 dark:text-sky-300 mt-0.5 block">
+              <span className="text-lg sm:text-xl font-black text-sky-950 dark:text-sky-300 block tabular-nums">
                 {multiEvaluatedCount} متسابق
               </span>
             </div>
 
-            <div className="p-3.5 rounded-2xl bg-indigo-50/80 dark:bg-slate-800 border-2 border-indigo-200 dark:border-slate-700">
-              <span className="text-[11px] font-bold text-indigo-900 dark:text-indigo-300 block">
+            <div className="p-3 sm:p-3.5 rounded-2xl bg-indigo-50/80 dark:bg-slate-800 border-2 border-indigo-200 dark:border-slate-700 flex flex-col justify-between gap-1">
+              <span className="text-[11px] font-bold text-indigo-900 dark:text-indigo-300 block leading-snug">
                 متوسط الدرجات العام بين المقيمين
               </span>
-              <span className="text-xl font-black text-indigo-950 dark:text-indigo-300 mt-0.5 block">
+              <span className="text-lg sm:text-xl font-black text-indigo-950 dark:text-indigo-300 block tabular-nums">
                 {overallAverage !== null ? overallAverage : '-'}
               </span>
             </div>
@@ -13799,7 +13880,7 @@ function CompetitionReports({
                   key={btn.id}
                   type="button"
                   onClick={() => setEvalAvgFilterMode(btn.id as any)}
-                  className={`min-h-[36px] px-3 py-1.5 rounded-xl font-black text-xs transition cursor-pointer ${
+                  className={`min-h-[44px] sm:min-h-[38px] px-3 py-1.5 rounded-xl font-black text-xs tabular-nums transition cursor-pointer ${
                     evalAvgFilterMode === btn.id
                       ? 'bg-[#09152C] text-amber-300 shadow-xs'
                       : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-300 dark:border-slate-700'
@@ -13811,16 +13892,16 @@ function CompetitionReports({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <div className="relative flex-1 sm:w-52">
+              <div className="relative flex-1 min-w-[200px] sm:w-56">
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={e => setSearchQuery(e.target.value)}
                   placeholder="بحث باسم المتسابق أو الولاية..."
-                  className="w-full min-h-[38px] pr-8 pl-3 border border-slate-300 dark:border-slate-600 rounded-xl bg-white dark:bg-slate-900 text-xs font-bold"
+                  className="w-full min-h-[44px] sm:min-h-[38px] pr-8 pl-3 border border-slate-300 dark:border-slate-600 rounded-xl bg-white dark:bg-slate-900 text-base sm:text-xs font-bold"
                 />
                 <Search
-                  className="absolute right-2.5 top-2.5 text-slate-400"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
                   size={15}
                 />
               </div>
@@ -14345,10 +14426,10 @@ function CompetitionReports({
                     value={searchQuery}
                     onChange={e => setSearchQuery(e.target.value)}
                     placeholder="اكتب للبحث السريع..."
-                    className="w-full min-h-[40px] pr-8 pl-3 border border-slate-300 dark:border-slate-600 rounded-xl bg-white dark:bg-slate-900 text-xs font-bold"
+                    className="w-full min-h-[44px] sm:min-h-[40px] pr-8 pl-3 border border-slate-300 dark:border-slate-600 rounded-xl bg-white dark:bg-slate-900 text-base sm:text-xs font-bold"
                   />
                   <Search
-                    className="absolute right-2.5 top-2.5 text-slate-400"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
                     size={16}
                   />
                 </div>
@@ -14361,7 +14442,7 @@ function CompetitionReports({
                 <select
                   value={sortOrder}
                   onChange={e => setSortOrder(e.target.value as any)}
-                  className="w-full min-h-[40px] px-3 border border-slate-300 dark:border-slate-600 rounded-xl bg-white dark:bg-slate-900 text-xs font-bold"
+                  className="w-full min-h-[44px] sm:min-h-[40px] px-3 border border-slate-300 dark:border-slate-600 rounded-xl bg-white dark:bg-slate-900 text-base sm:text-xs font-bold"
                 >
                   <option value="score_desc">
                     الدرجة والترتيب (من الأعلى للأقل)
@@ -14433,7 +14514,7 @@ function CompetitionReports({
                   key={tab.id}
                   type="button"
                   onClick={() => setEvalStatusFilter(tab.id as any)}
-                  className={`min-h-[36px] px-3.5 py-1.5 rounded-xl font-black text-xs transition cursor-pointer ${
+                  className={`min-h-[44px] sm:min-h-[38px] px-3.5 py-1.5 rounded-xl font-black text-xs tabular-nums transition cursor-pointer ${
                     effectiveStatusFilter === tab.id
                       ? 'bg-[#09152C] text-amber-300 shadow-xs border border-amber-400/50'
                       : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
@@ -14957,40 +15038,40 @@ function CompetitionReports({
           </div>
 
           {/* البطاقات الإحصائية الرئيسية */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-slate-800 border-2 border-emerald-200 dark:border-slate-700">
-              <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300 block">
+          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 md:grid-cols-4 gap-2.5 sm:gap-3">
+            <div className="p-3.5 sm:p-4 rounded-2xl bg-emerald-50 dark:bg-slate-800 border-2 border-emerald-200 dark:border-slate-700 flex flex-col justify-between gap-1">
+              <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300 block leading-snug">
                 نسبة إنجاز التقييم
               </span>
-              <span className="text-2xl font-black text-emerald-950 dark:text-white mt-1 block">
+              <span className="text-xl sm:text-2xl font-black text-emerald-950 dark:text-white block tabular-nums">
                 {totalStudentsCount > 0
                   ? `${Math.round(
                       (evaluatedStudentsCount / totalStudentsCount) * 100
                     )}%`
                   : '0%'}
               </span>
-              <span className="text-[11px] font-bold text-slate-500 mt-0.5 block">
+              <span className="text-[11px] font-bold text-slate-500 block leading-snug tabular-nums">
                 ({evaluatedStudentsCount} من {totalStudentsCount} متسابق)
               </span>
             </div>
 
-            <div className="p-4 rounded-2xl bg-amber-50 dark:bg-slate-800 border-2 border-amber-200 dark:border-slate-700">
-              <span className="text-xs font-bold text-amber-900 dark:text-amber-300 block">
+            <div className="p-3.5 sm:p-4 rounded-2xl bg-amber-50 dark:bg-slate-800 border-2 border-amber-200 dark:border-slate-700 flex flex-col justify-between gap-1">
+              <span className="text-xs font-bold text-amber-900 dark:text-amber-300 block leading-snug">
                 متوسط درجات الحافظين
               </span>
-              <span className="text-2xl font-black text-amber-950 dark:text-amber-200 mt-1 block">
+              <span className="text-xl sm:text-2xl font-black text-amber-950 dark:text-amber-200 block tabular-nums">
                 {overallAverage !== null ? `${overallAverage}` : '-'}
               </span>
-              <span className="text-[11px] font-bold text-slate-500 mt-0.5 block">
+              <span className="text-[11px] font-bold text-slate-500 block leading-snug">
                 المعدل العام للمسابقة
               </span>
             </div>
 
-            <div className="p-4 rounded-2xl bg-sky-50 dark:bg-slate-800 border-2 border-sky-200 dark:border-slate-700">
-              <span className="text-xs font-bold text-sky-900 dark:text-sky-300 block">
+            <div className="p-3.5 sm:p-4 rounded-2xl bg-sky-50 dark:bg-slate-800 border-2 border-sky-200 dark:border-slate-700 flex flex-col justify-between gap-1">
+              <span className="text-xs font-bold text-sky-900 dark:text-sky-300 block leading-snug">
                 عدد الولايات المشاركة
               </span>
-              <span className="text-2xl font-black text-sky-950 dark:text-sky-300 mt-1 block">
+              <span className="text-xl sm:text-2xl font-black text-sky-950 dark:text-sky-300 block tabular-nums">
                 {
                   new Set(
                     baseFilteredResults
@@ -14999,19 +15080,19 @@ function CompetitionReports({
                   ).size
                 }
               </span>
-              <span className="text-[11px] font-bold text-slate-500 mt-0.5 block">
+              <span className="text-[11px] font-bold text-slate-500 block leading-snug">
                 ولاية مسجلة في البيانات
               </span>
             </div>
 
-            <div className="p-4 rounded-2xl bg-red-50 dark:bg-slate-800 border-2 border-red-200 dark:border-slate-700">
-              <span className="text-xs font-bold text-red-800 dark:text-red-300 block">
+            <div className="p-3.5 sm:p-4 rounded-2xl bg-red-50 dark:bg-slate-800 border-2 border-red-200 dark:border-slate-700 flex flex-col justify-between gap-1">
+              <span className="text-xs font-bold text-red-800 dark:text-red-300 block leading-snug">
                 غير حافظ للمقرر
               </span>
-              <span className="text-2xl font-black text-red-700 dark:text-red-400 mt-1 block">
+              <span className="text-xl sm:text-2xl font-black text-red-700 dark:text-red-400 block tabular-nums">
                 {unmemorizedStudentsCount}
               </span>
-              <span className="text-[11px] font-bold text-slate-500 mt-0.5 block">
+              <span className="text-[11px] font-bold text-slate-500 block leading-snug">
                 متسابق غير متقن للمقرر
               </span>
             </div>
@@ -15538,10 +15619,10 @@ function CompetitionReports({
               />
 
               {/* بيانات المتسابق الأساسية الشاملة (جميع حقول القالب) */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4 rounded-2xl bg-amber-50/60 border-2 border-amber-200 text-xs font-bold">
-                <div className="col-span-2">
+              <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-4 gap-3 p-3.5 sm:p-4 rounded-2xl bg-amber-50/60 border-2 border-amber-200 text-xs font-bold">
+                <div className="min-[360px]:col-span-2">
                   <span className="text-slate-500 block">الاسم الكامل للمتسابق:</span>
-                  <span className="text-base sm:text-lg font-black text-[#09152C] mt-0.5 block">
+                  <span className="text-base sm:text-lg font-black text-[#09152C] mt-0.5 block leading-snug break-words">
                     {certParticipant.participant.name}
                   </span>
                 </div>
@@ -15581,21 +15662,21 @@ function CompetitionReports({
 
                 <div>
                   <span className="text-slate-500 block">مستوى المشاركة:</span>
-                  <span className="text-sm font-black text-emerald-900 mt-0.5 block">
+                  <span className="text-sm font-black text-emerald-900 mt-0.5 block leading-snug break-words">
                     {certParticipant.level?.name}
                   </span>
                 </div>
 
                 <div>
                   <span className="text-slate-500 block">المركز والتقدير:</span>
-                  <span className="text-sm font-black text-amber-800 mt-0.5 block">
+                  <span className="text-sm font-black text-amber-800 mt-0.5 block leading-snug">
                     {certParticipant.rankInLevel !== null
                       ? `المركز (${certParticipant.rankInLevel}) — ${certParticipant.gradeInfo.label}`
                       : certParticipant.gradeInfo.label}
                   </span>
                 </div>
 
-                <div className="col-span-2 sm:col-span-4 pt-2 border-t border-amber-200/70 flex flex-wrap items-center justify-between gap-2">
+                <div className="min-[360px]:col-span-2 sm:col-span-4 pt-2 border-t border-amber-200/70 flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <span className="text-slate-500">المقرر والأجزاء المختارة: </span>
                     <span className="font-black text-slate-900">

@@ -1039,14 +1039,29 @@ export default function ParticipantEvaluation({
         isUnmemorized: allSegmentsUnmemorized,
       };
 
+      const nextJuzsOverride =
+        selectedJuzs.length > 0 &&
+        String(finalScope || '').trim() !== String(participant.juzsOrSurahs || '').trim()
+          ? finalScope
+          : undefined;
+      const unmemorizedChanged =
+        Boolean(allSegmentsUnmemorized) !== Boolean(participant.isUnmemorized);
+      const seedChanged =
+        Number(currentPassageSeed || 0) !== Number(participant.passageSeed || 0);
+
+      const minimalParticipantPatch =
+        nextJuzsOverride !== undefined || unmemorizedChanged || seedChanged
+          ? {
+              participantId: participant.id,
+              ...(nextJuzsOverride !== undefined ? { juzsOrSurahs: nextJuzsOverride } : {}),
+              ...(unmemorizedChanged ? { isUnmemorized: allSegmentsUnmemorized } : {}),
+              ...(seedChanged ? { passageSeed: currentPassageSeed } : {}),
+            }
+          : undefined;
+
       // الحفظ الذرّي النهائي عند ضغط الزر فقط (يدمج تقييم هذا المقيم فقط، وإذا كان الإنترنت مقطوعاً يُحفظ في طابور الرفع التلقائي فور عودة الإنترنت)
       const { competitions: updatedComps, syncedToCloud } =
-        await commitParticipantEvaluationToCloud(comp.id, newEval, {
-          participantId: participant.id,
-          juzsOrSurahs: finalScope || participant.juzsOrSurahs,
-          isUnmemorized: allSegmentsUnmemorized,
-          passageSeed: currentPassageSeed,
-        });
+        await commitParticipantEvaluationToCloud(comp.id, newEval, minimalParticipantPatch);
 
       context.setCompetitionsLocally(updatedComps);
 

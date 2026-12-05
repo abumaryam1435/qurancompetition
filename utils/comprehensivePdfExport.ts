@@ -131,6 +131,38 @@ function chunkResultsBySubRows(results: any[], maxSubRowsPerPage = 18): any[][] 
   return pages;
 }
 
+function computeMergedColumnWidths(maxSegments: number): number[] {
+  const TARGET_INNER_WIDTH = 1632; // 1680px sheet - 44px horizontal padding - 4px table outer borders
+  const evSegW = maxSegments <= 5 ? 27 : 24;
+  const avgSegW = maxSegments <= 5 ? 34 : 29;
+
+  // أعمدة بيانات المتسابق (13): م، المركز، الترتيب العام، رقم الطلب، الاسم(مرن)، المدني، الهاتف، الجنس، الولاية، المستوى(مرن)، المقرر(مرن)، التاريخ، العظمى
+  const fixedG1 = [24, 46, 38, 84, 0, 54, 54, 28, 42, 0, 0, 64, 42];
+  // أعمدة التقييم التفصيلية (4 + maxSegments): المقيم(مرن)، م1..مN، خصم، درجة، ملاحظات(مرن)
+  const fixedG2 = [0, ...Array(maxSegments).fill(evSegW), 38, 44, 0];
+  // أعمدة الخلاصة (8 + maxSegments): متوسط م1..مN، عدد، أعلى، أدنى، الفارق، متوسط الخصم، النهائية، النسبة، التقدير
+  const fixedG3 = [...Array(maxSegments).fill(avgSegW), 42, 36, 36, 32, 38, 52, 42, 58];
+
+  const fixedSum = [...fixedG1, ...fixedG2, ...fixedG3].reduce((a, b) => a + b, 0);
+  const flexRemaining = Math.max(240, TARGET_INNER_WIDTH - fixedSum);
+  const flexWeights = [132, 92, 82, 90, 76]; // الاسم الكامل، مستوى المشاركة، المقرر/الأجزاء، المقيم المعتمد، ملاحظات المقيم
+  const weightSum = flexWeights.reduce((a, b) => a + b, 0);
+  const flexWidths = flexWeights.map(w => Math.floor((flexRemaining * w) / weightSum));
+  let diff = flexRemaining - flexWidths.reduce((a, b) => a + b, 0);
+  for (let i = 0; diff > 0; i = (i + 1) % flexWidths.length) {
+    flexWidths[i]++;
+    diff--;
+  }
+
+  fixedG1[4] = flexWidths[0];
+  fixedG1[9] = flexWidths[1];
+  fixedG1[10] = flexWidths[2];
+  fixedG2[0] = flexWidths[3];
+  fixedG2[fixedG2.length - 1] = flexWidths[4];
+
+  return [...fixedG1, ...fixedG2, ...fixedG3];
+}
+
 /**
  * بناء HTML لصفحة واحدة أفقية (Landscape) من الجدول الشامل المدمج المطابق لتنسيق الإكسل
  */
@@ -169,16 +201,21 @@ function buildMergedTablePageHtml(params: {
     formatJuzsDisplay,
   } = params;
 
+  const colWidths = computeMergedColumnWidths(maxSegments);
+  const colgroupHtml = `<colgroup>${colWidths
+    .map(w => `<col style="width:${w}px;" />`)
+    .join('')}</colgroup>`;
+
   const evalSegHeadersHtml = Array.from(
     { length: maxSegments },
     (_, i) =>
-      `<th style="padding:5px 3px;text-align:center;background:#1E40AF;color:#FFFFFF;border:1px solid #93C5FD;font-size:10px;width:28px;">م${i + 1}</th>`
+      `<th style="padding:5px 2px;text-align:center;background:#1E40AF;color:#FFFFFF;border-left:1px solid #93C5FD;border-bottom:2px solid #0F172A;font-size:9.5px;box-sizing:border-box;">م${i + 1}</th>`
   ).join('');
 
   const avgSegHeadersHtml = Array.from(
     { length: maxSegments },
     (_, i) =>
-      `<th style="padding:5px 3px;text-align:center;background:#047857;color:#FFFFFF;border:1px solid #6EE7B7;font-size:10px;width:32px;">متوسط م${i + 1}</th>`
+      `<th style="padding:4px 1px;text-align:center;background:#047857;color:#FFFFFF;border-left:1px solid #6EE7B7;border-bottom:2px solid #0F172A;font-size:8.5px;line-height:1.15;box-sizing:border-box;">متوسط<br/>م${i + 1}</th>`
   ).join('');
 
   let rowsHtml = '';
@@ -274,13 +311,10 @@ function buildMergedTablePageHtml(params: {
       evals.forEach((ev: any, evIdx: number) => {
         const isFirstSubRow = evIdx === 0;
         const isLastSubRow = evIdx === spanCount - 1;
-        const topBorder = isFirstSubRow
-          ? '2px solid #0F172A'
-          : '1px solid #93C5FD';
         const bottomBorder = isLastSubRow
           ? '2px solid #0F172A'
           : '1px solid #93C5FD';
-        const mergedBorderStyle = `border-top:2px solid #0F172A;border-bottom:2px solid #0F172A;border-left:1px solid #CBD5E1;border-right:1px solid #CBD5E1;`;
+        const mergedCellStyle = `border-left:1px solid #CBD5E1;border-bottom:2px solid #0F172A;box-sizing:border-box;overflow:hidden;word-wrap:break-word;`;
 
         const evRowBg = evIdx % 2 === 0 ? '#EFF6FF' : '#DBEAFE';
         const evScoreBg = evIdx % 2 === 0 ? '#E0F2FE' : '#BAE6FD';
@@ -302,7 +336,7 @@ function buildMergedTablePageHtml(params: {
 
         const evSegCellsHtml = Array.from({ length: maxSegments }, (_, segIdx) => {
           if (segIdx >= (r.segmentsCount || maxSegments)) {
-            return `<td style="padding:4px 2px;text-align:center;vertical-align:middle;background:${evRowBg};color:#94A3B8;border-top:${topBorder};border-bottom:${bottomBorder};border-left:1px solid #93C5FD;font-size:10px;">—</td>`;
+            return `<td style="padding:4px 2px;text-align:center;vertical-align:middle;background:${evRowBg};color:#94A3B8;border-left:1px solid #93C5FD;border-bottom:${bottomBorder};box-sizing:border-box;font-size:10px;">—</td>`;
           }
           const foundSeg = ev
             ? (ev.segments || []).find(
@@ -317,18 +351,18 @@ function buildMergedTablePageHtml(params: {
               ? String(foundSeg.score ?? 0)
               : '-'
             : '-';
-          return `<td style="padding:4px 2px;text-align:center;vertical-align:middle;background:${evRowBg};color:#1E3A8A;font-weight:800;border-top:${topBorder};border-bottom:${bottomBorder};border-left:1px solid #93C5FD;font-size:10px;">${escapeHtml(valStr)}</td>`;
+          return `<td style="padding:4px 2px;text-align:center;vertical-align:middle;background:${evRowBg};color:#1E3A8A;font-weight:800;border-left:1px solid #93C5FD;border-bottom:${bottomBorder};box-sizing:border-box;font-size:10px;">${escapeHtml(valStr)}</td>`;
         }).join('');
 
         const avgSegCellsHtml = isFirstSubRow
           ? Array.from({ length: maxSegments }, (_, segIdx) => {
               if (segIdx >= (r.segmentsCount || maxSegments)) {
-                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:#94A3B8;${mergedBorderStyle}font-size:10px;">—</td>`;
+                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:#94A3B8;${mergedCellStyle}font-size:10px;">—</td>`;
               }
               const avgVal = r.isUnmemorized
                 ? 0
                 : r.segmentAverages?.[segIdx] ?? '-';
-              return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:#065F46;font-weight:800;${mergedBorderStyle}font-size:10px;">${escapeHtml(avgVal)}</td>`;
+              return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:#065F46;font-weight:800;${mergedCellStyle}font-size:10px;">${escapeHtml(avgVal)}</td>`;
             }).join('')
           : '';
 
@@ -341,38 +375,38 @@ function buildMergedTablePageHtml(params: {
             ${
               isFirstSubRow
                 ? `
-              <td rowspan="${spanCount}" style="padding:4px 3px;text-align:center;vertical-align:middle;background:${studentBg};color:#475569;font-weight:800;${mergedBorderStyle}font-size:10px;">${sIdx + 1}</td>
-              <td rowspan="${spanCount}" style="padding:4px 3px;text-align:center;vertical-align:middle;background:${rankBg};color:${rankColor};font-weight:900;${mergedBorderStyle}font-size:10px;">${escapeHtml(rankText)}</td>
-              <td rowspan="${spanCount}" style="padding:4px 3px;text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:800;${mergedBorderStyle}font-size:10px;">${escapeHtml(overallRankText)}</td>
-              <td rowspan="${spanCount}" style="padding:4px 3px;text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:700;${mergedBorderStyle}font-size:10px;">${escapeHtml(r.participant?.requestNumber || '-')}</td>
-              <td rowspan="${spanCount}" style="padding:4px 6px;text-align:right;vertical-align:middle;background:${studentBg};color:#0F172A;font-weight:900;${mergedBorderStyle}font-size:11px;">${escapeHtml(r.participant?.name || '-')}</td>
-              <td rowspan="${spanCount}" style="padding:4px 4px;text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:700;${mergedBorderStyle}font-size:10px;">${escapeHtml(r.participant?.civilId || '-')}</td>
-              <td rowspan="${spanCount}" style="padding:4px 4px;text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:700;${mergedBorderStyle}font-size:10px;">${escapeHtml(r.participant?.phone || '-')}</td>
-              <td rowspan="${spanCount}" style="padding:4px 3px;text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:700;${mergedBorderStyle}font-size:10px;">${escapeHtml(r.participant?.gender || '-')}</td>
-              <td rowspan="${spanCount}" style="padding:4px 4px;text-align:center;vertical-align:middle;background:${studentBg};color:#0F172A;font-weight:800;${mergedBorderStyle}font-size:10px;">${escapeHtml(r.participant?.wilayat || '-')}</td>
-              <td rowspan="${spanCount}" style="padding:4px 5px;text-align:right;vertical-align:middle;background:#EEF2FF;color:#312E81;font-weight:800;${mergedBorderStyle}font-size:10px;">${escapeHtml(r.level?.name || '-')}</td>
-              <td rowspan="${spanCount}" style="padding:4px 5px;text-align:right;vertical-align:middle;background:#F0FDF4;color:#065F46;font-weight:800;${mergedBorderStyle}font-size:9.5px;">${escapeHtml(
+              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#475569;font-weight:800;${mergedCellStyle}font-size:10px;">${sIdx + 1}</td>
+              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${rankBg};color:${rankColor};font-weight:900;${mergedCellStyle}font-size:10px;">${escapeHtml(rankText)}</td>
+              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:800;${mergedCellStyle}font-size:10px;">${escapeHtml(overallRankText)}</td>
+              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:700;${mergedCellStyle}font-size:9px;white-space:nowrap;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;white-space:nowrap;">${escapeHtml(r.participant?.requestNumber || '-')}</span></td>
+              <td rowspan="${spanCount}" style="padding:4px 5px;text-align:right;vertical-align:middle;background:${studentBg};color:#0F172A;font-weight:900;${mergedCellStyle}font-size:10.5px;">${escapeHtml(r.participant?.name || '-')}</td>
+              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:700;${mergedCellStyle}font-size:9.5px;white-space:nowrap;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;">${escapeHtml(r.participant?.civilId || '-')}</span></td>
+              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:700;${mergedCellStyle}font-size:9.5px;white-space:nowrap;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;">${escapeHtml(r.participant?.phone || '-')}</span></td>
+              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:700;${mergedCellStyle}font-size:10px;">${escapeHtml(r.participant?.gender || '-')}</td>
+              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#0F172A;font-weight:800;${mergedCellStyle}font-size:10px;">${escapeHtml(r.participant?.wilayat || '-')}</td>
+              <td rowspan="${spanCount}" style="padding:4px 4px;text-align:right;vertical-align:middle;background:#EEF2FF;color:#312E81;font-weight:800;${mergedCellStyle}font-size:9.5px;">${escapeHtml(r.level?.name || '-')}</td>
+              <td rowspan="${spanCount}" style="padding:4px 4px;text-align:right;vertical-align:middle;background:#F0FDF4;color:#065F46;font-weight:800;${mergedCellStyle}font-size:9.5px;">${escapeHtml(
                     formatJuzsDisplay(
                       r.participant?.juzsOrSurahs || r.level?.juzsOrSurahs || ''
                     )
                   )}</td>
-              <td rowspan="${spanCount}" style="padding:4px 3px;text-align:center;vertical-align:middle;background:${studentBg};color:#475569;font-weight:700;${mergedBorderStyle}font-size:9.5px;">${escapeHtml(regDateShort)}</td>
-              <td rowspan="${spanCount}" style="padding:4px 3px;text-align:center;vertical-align:middle;background:${studentBg};color:#0F172A;font-weight:900;${mergedBorderStyle}border-left:2px solid #0F172A;font-size:10px;">${escapeHtml(r.maxScore ?? 100)}</td>
+              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#475569;font-weight:700;${mergedCellStyle}font-size:9px;white-space:nowrap;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;white-space:nowrap;">${escapeHtml(regDateShort)}</span></td>
+              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#0F172A;font-weight:900;border-left:2px solid #0F172A;border-bottom:2px solid #0F172A;box-sizing:border-box;overflow:hidden;font-size:10px;">${escapeHtml(r.maxScore ?? 100)}</td>
             `
                 : ''
             }
 
-            <td style="padding:4px 5px;text-align:right;vertical-align:middle;background:${evRowBg};color:#1E3A8A;font-weight:800;border-top:${topBorder};border-bottom:${bottomBorder};border-left:1px solid #93C5FD;font-size:10px;">${escapeHtml(evName)}</td>
+            <td style="padding:4px 4px;text-align:right;vertical-align:middle;background:${evRowBg};color:#1E3A8A;font-weight:800;border-left:1px solid #93C5FD;border-bottom:${bottomBorder};box-sizing:border-box;overflow:hidden;word-wrap:break-word;font-size:10px;">${escapeHtml(evName)}</td>
             ${evSegCellsHtml}
-            <td style="padding:4px 3px;text-align:center;vertical-align:middle;background:${evRowBg};color:#BE123C;font-weight:800;border-top:${topBorder};border-bottom:${bottomBorder};border-left:1px solid #93C5FD;font-size:10px;">${escapeHtml(evDeduction)}</td>
-            <td style="padding:4px 4px;text-align:center;vertical-align:middle;background:${evScoreBg};color:#0C4A6E;font-weight:900;border-top:${topBorder};border-bottom:${bottomBorder};border-left:1px solid #93C5FD;font-size:10.5px;">${
+            <td style="padding:4px 2px;text-align:center;vertical-align:middle;background:${evRowBg};color:#BE123C;font-weight:800;border-left:1px solid #93C5FD;border-bottom:${bottomBorder};box-sizing:border-box;font-size:10px;">${escapeHtml(evDeduction)}</td>
+            <td style="padding:4px 2px;text-align:center;vertical-align:middle;background:${evScoreBg};color:#0C4A6E;font-weight:900;border-left:1px solid #93C5FD;border-bottom:${bottomBorder};box-sizing:border-box;font-size:10px;">${
           ev
             ? ev.isUnmemorized
               ? 'غير حافظ (0)'
               : escapeHtml(ev.totalScore)
             : 'لم يقيم'
         }</td>
-            <td style="padding:4px 5px;text-align:right;vertical-align:middle;background:${evRowBg};color:#334155;font-weight:700;border-top:${topBorder};border-bottom:${bottomBorder};border-left:2px solid #0F172A;font-size:9.5px;">${escapeHtml(
+            <td style="padding:4px 4px;text-align:right;vertical-align:middle;background:${evRowBg};color:#334155;font-weight:700;border-left:2px solid #0F172A;border-bottom:${bottomBorder};box-sizing:border-box;overflow:hidden;word-wrap:break-word;font-size:9.5px;">${escapeHtml(
           ev?.notes ? String(ev.notes).trim() : '-'
         )}</td>
 
@@ -380,50 +414,50 @@ function buildMergedTablePageHtml(params: {
               isFirstSubRow
                 ? `
               ${avgSegCellsHtml}
-              <td rowspan="${spanCount}" style="padding:4px 3px;text-align:center;vertical-align:middle;background:${summaryBg};color:#065F46;font-weight:800;${mergedBorderStyle}font-size:10px;">${escapeHtml(r.evaluationsCount ?? 0)}</td>
-              <td rowspan="${spanCount}" style="padding:4px 3px;text-align:center;vertical-align:middle;background:${summaryBg};color:#065F46;font-weight:800;${mergedBorderStyle}font-size:10px;">${escapeHtml(
+              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:#065F46;font-weight:800;${mergedCellStyle}font-size:10px;">${escapeHtml(r.evaluationsCount ?? 0)}</td>
+              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:#065F46;font-weight:800;${mergedCellStyle}font-size:10px;">${escapeHtml(
                     r.highestEvalScore !== null && r.highestEvalScore !== undefined
                       ? r.highestEvalScore
                       : '-'
                   )}</td>
-              <td rowspan="${spanCount}" style="padding:4px 3px;text-align:center;vertical-align:middle;background:${summaryBg};color:#78350F;font-weight:800;${mergedBorderStyle}font-size:10px;">${escapeHtml(
+              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:#78350F;font-weight:800;${mergedCellStyle}font-size:10px;">${escapeHtml(
                     r.lowestEvalScore !== null && r.lowestEvalScore !== undefined
                       ? r.lowestEvalScore
                       : '-'
                   )}</td>
-              <td rowspan="${spanCount}" style="padding:4px 3px;text-align:center;vertical-align:middle;background:${summaryBg};color:${
+              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:${
                     r.evalSpread > 5 ? '#BE123C' : '#065F46'
-                  };font-weight:800;${mergedBorderStyle}font-size:10px;">${escapeHtml(
+                  };font-weight:800;${mergedCellStyle}font-size:10px;">${escapeHtml(
                     r.evaluationsCount > 1 ? r.evalSpread : '-'
                   )}</td>
-              <td rowspan="${spanCount}" style="padding:4px 3px;text-align:center;vertical-align:middle;background:${
+              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${
                     r.totalDeductions > 0 ? '#FFF1F2' : summaryBg
-                  };color:#BE123C;font-weight:800;${mergedBorderStyle}font-size:10px;">${escapeHtml(
+                  };color:#BE123C;font-weight:800;${mergedCellStyle}font-size:10px;">${escapeHtml(
                     r.isUnmemorized
                       ? r.maxScore
                       : r.totalDeductions !== null && r.totalDeductions !== undefined
                       ? r.totalDeductions
                       : '-'
                   )}</td>
-              <td rowspan="${spanCount}" style="padding:4px 5px;text-align:center;vertical-align:middle;background:${
+              <td rowspan="${spanCount}" style="padding:4px 3px;text-align:center;vertical-align:middle;background:${
                     r.isUnmemorized ? '#FFE4E6' : '#FEF3C7'
                   };color:${
                     r.isUnmemorized ? '#9F1239' : '#78350F'
-                  };font-weight:900;${mergedBorderStyle}font-size:11.5px;">${escapeHtml(
+                  };font-weight:900;${mergedCellStyle}font-size:10.5px;">${escapeHtml(
                     r.isUnmemorized
                       ? 'غير حافظ (0)'
                       : r.averageScore !== null && r.averageScore !== undefined
                       ? r.averageScore
                       : 'لم يقيم'
                   )}</td>
-              <td rowspan="${spanCount}" style="padding:4px 4px;text-align:center;vertical-align:middle;background:${summaryBg};color:#065F46;font-weight:900;${mergedBorderStyle}font-size:10.5px;">${escapeHtml(
+              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:#065F46;font-weight:900;${mergedCellStyle}font-size:10px;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;">${escapeHtml(
                     r.percentage !== null &&
                       r.percentage !== undefined &&
                       !r.isUnmemorized
                       ? `${r.percentage}%`
                       : '-'
-                  )}</td>
-              <td rowspan="${spanCount}" style="padding:4px 5px;text-align:center;vertical-align:middle;background:${gradeBg};color:${gradeFg};font-weight:900;${mergedBorderStyle}font-size:10px;">${escapeHtml(
+                  )}</span></td>
+              <td rowspan="${spanCount}" style="padding:4px 3px;text-align:center;vertical-align:middle;background:${gradeBg};color:${gradeFg};font-weight:900;border-left:none;border-bottom:2px solid #0F172A;box-sizing:border-box;overflow:hidden;word-wrap:break-word;font-size:9.5px;">${escapeHtml(
                     gradeLabel
                   )}</td>
             `
@@ -465,49 +499,50 @@ function buildMergedTablePageHtml(params: {
         </div>
 
         <!-- الجدول الشامل المدمج المطابق للإكسل -->
-        <table style="width:100%;border-collapse:collapse;table-layout:auto;direction:rtl;border:2px solid #0F172A;">
+        <table style="width:1636px;border-collapse:separate;border-spacing:0;table-layout:fixed;direction:rtl;border:2px solid #0F172A;box-sizing:border-box;">
+          ${colgroupHtml}
           <thead>
             <tr>
-              <th colspan="13" style="padding:6px 8px;text-align:center;background:${palette.studentHeaderBg};color:#FDE68A;font-size:11px;font-weight:900;border:1px solid #334155;border-left:2px solid #F59E0B;">
+              <th colspan="13" style="padding:6px 8px;text-align:center;background:${palette.studentHeaderBg};color:#FDE68A;font-size:11px;font-weight:900;border-left:2px solid #F59E0B;border-bottom:1px solid #334155;box-sizing:border-box;">
                 أولاً: بيانات المتسابق الأساسية والمستوى (خلايا مدمجة لكل متسابق)
               </th>
-              <th colspan="${4 + maxSegments}" style="padding:6px 8px;text-align:center;background:${palette.evalHeaderBg};color:#FFFFFF;font-size:11px;font-weight:900;border:1px solid #334155;border-left:2px solid #F59E0B;">
+              <th colspan="${4 + maxSegments}" style="padding:6px 8px;text-align:center;background:${palette.evalHeaderBg};color:#FFFFFF;font-size:11px;font-weight:900;border-left:2px solid #F59E0B;border-bottom:1px solid #334155;box-sizing:border-box;">
                 ثانياً: بيانات التقييم التفصيلية لكل مقيم (خلايا مقسمة — كل مقيم في صف مستقل)
               </th>
-              <th colspan="${8 + maxSegments}" style="padding:6px 8px;text-align:center;background:${palette.summaryHeaderBg};color:#FEF3C7;font-size:11px;font-weight:900;border:1px solid #334155;">
+              <th colspan="${8 + maxSegments}" style="padding:6px 8px;text-align:center;background:${palette.summaryHeaderBg};color:#FEF3C7;font-size:11px;font-weight:900;border-left:none;border-bottom:1px solid #334155;box-sizing:border-box;">
                 ثالثاً: خلاصة المتوسطات والدرجة النهائية المعتمدة (خلايا مدمجة لكل متسابق)
               </th>
             </tr>
-            <tr style="background:#1E293B;color:#FFFFFF;font-weight:900;font-size:10px;">
-              <th style="padding:5px 3px;text-align:center;background:#1E293B;border:1px solid #475569;width:24px;">م</th>
-              <th style="padding:5px 3px;text-align:center;background:#1E293B;border:1px solid #475569;width:42px;">المركز بالمستوى</th>
-              <th style="padding:5px 3px;text-align:center;background:#1E293B;border:1px solid #475569;width:36px;">الترتيب العام</th>
-              <th style="padding:5px 3px;text-align:center;background:#1E293B;border:1px solid #475569;width:52px;">رقم الطلب</th>
-              <th style="padding:5px 6px;text-align:right;background:#1E293B;border:1px solid #475569;min-width:130px;">الاسم الكامل</th>
-              <th style="padding:5px 4px;text-align:center;background:#1E293B;border:1px solid #475569;width:68px;">الرقم المدني</th>
-              <th style="padding:5px 4px;text-align:center;background:#1E293B;border:1px solid #475569;width:66px;">رقم الهاتف</th>
-              <th style="padding:5px 3px;text-align:center;background:#1E293B;border:1px solid #475569;width:36px;">الجنس</th>
-              <th style="padding:5px 4px;text-align:center;background:#1E293B;border:1px solid #475569;width:54px;">الولاية</th>
-              <th style="padding:5px 5px;text-align:right;background:#1E293B;border:1px solid #475569;min-width:85px;">مستوى المشاركة</th>
-              <th style="padding:5px 5px;text-align:right;background:#1E293B;border:1px solid #475569;min-width:95px;">المقرر / الأجزاء</th>
-              <th style="padding:5px 3px;text-align:center;background:#1E293B;border:1px solid #475569;width:58px;">تاريخ التسجيل</th>
-              <th style="padding:5px 3px;text-align:center;background:#1E293B;border:1px solid #475569;border-left:2px solid #F59E0B;width:36px;">الدرجة العظمى</th>
+            <tr style="background:#1E293B;color:#FFFFFF;font-weight:900;font-size:9.5px;line-height:1.25;">
+              <th style="padding:5px 2px;text-align:center;background:#1E293B;border-left:1px solid #475569;border-bottom:2px solid #0F172A;box-sizing:border-box;">م</th>
+              <th style="padding:5px 2px;text-align:center;background:#1E293B;border-left:1px solid #475569;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9px;">المركز بالمستوى</th>
+              <th style="padding:5px 2px;text-align:center;background:#1E293B;border-left:1px solid #475569;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9px;">الترتيب العام</th>
+              <th style="padding:5px 2px;text-align:center;background:#1E293B;border-left:1px solid #475569;border-bottom:2px solid #0F172A;box-sizing:border-box;">رقم الطلب</th>
+              <th style="padding:5px 5px;text-align:right;background:#1E293B;border-left:1px solid #475569;border-bottom:2px solid #0F172A;box-sizing:border-box;">الاسم الكامل</th>
+              <th style="padding:5px 2px;text-align:center;background:#1E293B;border-left:1px solid #475569;border-bottom:2px solid #0F172A;box-sizing:border-box;">الرقم المدني</th>
+              <th style="padding:5px 2px;text-align:center;background:#1E293B;border-left:1px solid #475569;border-bottom:2px solid #0F172A;box-sizing:border-box;">رقم الهاتف</th>
+              <th style="padding:5px 2px;text-align:center;background:#1E293B;border-left:1px solid #475569;border-bottom:2px solid #0F172A;box-sizing:border-box;">الجنس</th>
+              <th style="padding:5px 2px;text-align:center;background:#1E293B;border-left:1px solid #475569;border-bottom:2px solid #0F172A;box-sizing:border-box;">الولاية</th>
+              <th style="padding:5px 4px;text-align:right;background:#1E293B;border-left:1px solid #475569;border-bottom:2px solid #0F172A;box-sizing:border-box;">مستوى المشاركة</th>
+              <th style="padding:5px 4px;text-align:right;background:#1E293B;border-left:1px solid #475569;border-bottom:2px solid #0F172A;box-sizing:border-box;">المقرر / الأجزاء</th>
+              <th style="padding:5px 2px;text-align:center;background:#1E293B;border-left:1px solid #475569;border-bottom:2px solid #0F172A;box-sizing:border-box;">تاريخ التسجيل</th>
+              <th style="padding:5px 2px;text-align:center;background:#1E293B;border-left:2px solid #F59E0B;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9px;">الدرجة العظمى</th>
 
-              <th style="padding:5px 5px;text-align:right;background:#1D4ED8;color:#FEF08A;border:1px solid #93C5FD;min-width:95px;">المقيم المعتمد</th>
+              <th style="padding:5px 4px;text-align:right;background:#1D4ED8;color:#FEF08A;border-left:1px solid #93C5FD;border-bottom:2px solid #0F172A;box-sizing:border-box;">المقيم المعتمد</th>
               ${evalSegHeadersHtml}
-              <th style="padding:5px 3px;text-align:center;background:#1D4ED8;border:1px solid #93C5FD;width:40px;">خصم المقيم</th>
-              <th style="padding:5px 4px;text-align:center;background:#1E3A8A;color:#FEF08A;border:1px solid #93C5FD;width:48px;">درجة المقيم</th>
-              <th style="padding:5px 5px;text-align:right;background:#1D4ED8;border:1px solid #93C5FD;border-left:2px solid #F59E0B;min-width:80px;">ملاحظات المقيم</th>
+              <th style="padding:5px 2px;text-align:center;background:#1D4ED8;border-left:1px solid #93C5FD;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9px;">خصم المقيم</th>
+              <th style="padding:5px 2px;text-align:center;background:#1E3A8A;color:#FEF08A;border-left:1px solid #93C5FD;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9px;">درجة المقيم</th>
+              <th style="padding:5px 4px;text-align:right;background:#1D4ED8;border-left:2px solid #F59E0B;border-bottom:2px solid #0F172A;box-sizing:border-box;">ملاحظات المقيم</th>
 
               ${avgSegHeadersHtml}
-              <th style="padding:5px 3px;text-align:center;background:#047857;border:1px solid #6EE7B7;width:36px;">عدد المقيمين</th>
-              <th style="padding:5px 3px;text-align:center;background:#047857;border:1px solid #6EE7B7;width:38px;">أعلى تقييم</th>
-              <th style="padding:5px 3px;text-align:center;background:#047857;border:1px solid #6EE7B7;width:38px;">أدنى تقييم</th>
-              <th style="padding:5px 3px;text-align:center;background:#047857;border:1px solid #6EE7B7;width:36px;">الفارق</th>
-              <th style="padding:5px 3px;text-align:center;background:#047857;border:1px solid #6EE7B7;width:42px;">متوسط الخصم</th>
-              <th style="padding:5px 4px;text-align:center;background:#065F46;color:#FDE68A;border:1px solid #6EE7B7;width:58px;">الدرجة النهائية المعتمدة</th>
-              <th style="padding:5px 3px;text-align:center;background:#047857;border:1px solid #6EE7B7;width:44px;">النسبة المئوية</th>
-              <th style="padding:5px 4px;text-align:center;background:#047857;border:1px solid #6EE7B7;width:76px;">التقدير العام</th>
+              <th style="padding:5px 2px;text-align:center;background:#047857;border-left:1px solid #6EE7B7;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9px;">عدد المقيمين</th>
+              <th style="padding:5px 2px;text-align:center;background:#047857;border-left:1px solid #6EE7B7;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9px;">أعلى تقييم</th>
+              <th style="padding:5px 2px;text-align:center;background:#047857;border-left:1px solid #6EE7B7;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9px;">أدنى تقييم</th>
+              <th style="padding:5px 2px;text-align:center;background:#047857;border-left:1px solid #6EE7B7;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9px;">الفارق</th>
+              <th style="padding:5px 2px;text-align:center;background:#047857;border-left:1px solid #6EE7B7;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9px;">متوسط الخصم</th>
+              <th style="padding:5px 2px;text-align:center;background:#065F46;color:#FDE68A;border-left:1px solid #6EE7B7;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9px;">الدرجة النهائية المعتمدة</th>
+              <th style="padding:5px 2px;text-align:center;background:#047857;border-left:1px solid #6EE7B7;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9px;">النسبة المئوية</th>
+              <th style="padding:5px 2px;text-align:center;background:#047857;border-left:none;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9.5px;">التقدير العام</th>
             </tr>
           </thead>
           <tbody>
@@ -565,13 +600,13 @@ function buildSummarySheetPageHtml(params: {
       const bg = isEven ? '#FFFFFF' : '#F8FAFC';
       return `
         <tr>
-          <td style="padding:7px 10px;text-align:right;background:#EEF2FF;color:#312E81;font-weight:900;border:1px solid #CBD5E1;font-size:11.5px;">${escapeHtml(row['التصنيف الإحصائي'])}</td>
-          <td style="padding:7px 10px;text-align:right;background:${bg};color:#0F172A;font-weight:900;border:1px solid #CBD5E1;font-size:11.5px;">${escapeHtml(row['الفئة'])}</td>
-          <td style="padding:7px 10px;text-align:center;background:${bg};color:#0F172A;font-weight:800;border:1px solid #CBD5E1;font-size:11.5px;">${escapeHtml(row['إجمالي المسجلين'])}</td>
-          <td style="padding:7px 10px;text-align:center;background:#F0FDF4;color:#065F46;font-weight:900;border:1px solid #CBD5E1;font-size:11.5px;">${escapeHtml(row['تم تقييمهم (حافظون)'])}</td>
-          <td style="padding:7px 10px;text-align:center;background:#FFF1F2;color:#9F1239;font-weight:800;border:1px solid #CBD5E1;font-size:11.5px;">${escapeHtml(row['غير حافظين'])}</td>
-          <td style="padding:7px 10px;text-align:center;background:#FFFBEB;color:#92400E;font-weight:800;border:1px solid #CBD5E1;font-size:11.5px;">${escapeHtml(row['بانتظار التقييم'])}</td>
-          <td style="padding:7px 10px;text-align:center;background:#D1FAE5;color:#065F46;font-weight:900;border:1px solid #CBD5E1;font-size:12px;">${escapeHtml(row['متوسط الدرجات'])}</td>
+          <td style="padding:7px 10px;text-align:right;background:#EEF2FF;color:#312E81;font-weight:900;border-left:1px solid #CBD5E1;border-bottom:1px solid #CBD5E1;box-sizing:border-box;font-size:11.5px;">${escapeHtml(row['التصنيف الإحصائي'])}</td>
+          <td style="padding:7px 10px;text-align:right;background:${bg};color:#0F172A;font-weight:900;border-left:1px solid #CBD5E1;border-bottom:1px solid #CBD5E1;box-sizing:border-box;font-size:11.5px;">${escapeHtml(row['الفئة'])}</td>
+          <td style="padding:7px 10px;text-align:center;background:${bg};color:#0F172A;font-weight:800;border-left:1px solid #CBD5E1;border-bottom:1px solid #CBD5E1;box-sizing:border-box;font-size:11.5px;">${escapeHtml(row['إجمالي المسجلين'])}</td>
+          <td style="padding:7px 10px;text-align:center;background:#F0FDF4;color:#065F46;font-weight:900;border-left:1px solid #CBD5E1;border-bottom:1px solid #CBD5E1;box-sizing:border-box;font-size:11.5px;">${escapeHtml(row['تم تقييمهم (حافظون)'])}</td>
+          <td style="padding:7px 10px;text-align:center;background:#FFF1F2;color:#9F1239;font-weight:800;border-left:1px solid #CBD5E1;border-bottom:1px solid #CBD5E1;box-sizing:border-box;font-size:11.5px;">${escapeHtml(row['غير حافظين'])}</td>
+          <td style="padding:7px 10px;text-align:center;background:#FFFBEB;color:#92400E;font-weight:800;border-left:1px solid #CBD5E1;border-bottom:1px solid #CBD5E1;box-sizing:border-box;font-size:11.5px;">${escapeHtml(row['بانتظار التقييم'])}</td>
+          <td style="padding:7px 10px;text-align:center;background:#D1FAE5;color:#065F46;font-weight:900;border-left:none;border-bottom:1px solid #CBD5E1;box-sizing:border-box;font-size:12px;">${escapeHtml(row['متوسط الدرجات'])}</td>
         </tr>
       `;
     })
@@ -587,23 +622,32 @@ function buildSummarySheetPageHtml(params: {
           <span style="font-size:11px;font-weight:800;color:#E2E8F0;">قسم: الإحصائيات التفصيلية للمستويات والولايات والجنس</span>
         </div>
 
-        <div style="background:#4C1D95;color:#FDE68A;padding:10px 14px;text-align:center;font-size:15px;font-weight:900;border:2px solid #0F172A;border-bottom:none;border-radius:10px 10px 0 0;">
+        <div style="background:#4C1D95;color:#FDE68A;padding:10px 14px;text-align:center;font-size:15px;font-weight:900;border:2px solid #0F172A;border-bottom:none;border-radius:10px 10px 0 0;box-sizing:border-box;">
           ${escapeHtml(comp.name)} — الإحصائيات التفصيلية للمستويات والولايات والجنس
         </div>
-        <div style="background:#FEF3C7;color:#78350F;padding:6px 14px;text-align:center;font-size:11.5px;font-weight:800;border:2px solid #0F172A;border-bottom:none;">
+        <div style="background:#FEF3C7;color:#78350F;padding:6px 14px;text-align:center;font-size:11.5px;font-weight:800;border:2px solid #0F172A;border-bottom:none;box-sizing:border-box;">
           ملخص إحصائي شامل مصنف حسب مستوى المشاركة والولاية والجنس ومتوسط الأداء العام
         </div>
 
-        <table style="width:100%;border-collapse:collapse;direction:rtl;border:2px solid #0F172A;">
+        <table style="width:1636px;border-collapse:separate;border-spacing:0;table-layout:fixed;direction:rtl;border:2px solid #0F172A;box-sizing:border-box;">
+          <colgroup>
+            <col style="width:280px;" />
+            <col style="width:392px;" />
+            <col style="width:192px;" />
+            <col style="width:210px;" />
+            <col style="width:176px;" />
+            <col style="width:192px;" />
+            <col style="width:190px;" />
+          </colgroup>
           <thead>
             <tr style="background:#6D28D9;color:#FFFFFF;font-weight:900;font-size:12px;">
-              <th style="padding:8px 10px;text-align:right;border:1px solid #CBD5E1;">التصنيف الإحصائي</th>
-              <th style="padding:8px 10px;text-align:right;border:1px solid #CBD5E1;">الفئة</th>
-              <th style="padding:8px 10px;text-align:center;border:1px solid #CBD5E1;">إجمالي المسجلين</th>
-              <th style="padding:8px 10px;text-align:center;border:1px solid #CBD5E1;">تم تقييمهم (حافظون)</th>
-              <th style="padding:8px 10px;text-align:center;border:1px solid #CBD5E1;">غير حافظين</th>
-              <th style="padding:8px 10px;text-align:center;border:1px solid #CBD5E1;">بانتظار التقييم</th>
-              <th style="padding:8px 10px;text-align:center;border:1px solid #CBD5E1;">متوسط الدرجات</th>
+              <th style="padding:8px 10px;text-align:right;border-left:1px solid #CBD5E1;border-bottom:2px solid #0F172A;box-sizing:border-box;">التصنيف الإحصائي</th>
+              <th style="padding:8px 10px;text-align:right;border-left:1px solid #CBD5E1;border-bottom:2px solid #0F172A;box-sizing:border-box;">الفئة</th>
+              <th style="padding:8px 10px;text-align:center;border-left:1px solid #CBD5E1;border-bottom:2px solid #0F172A;box-sizing:border-box;">إجمالي المسجلين</th>
+              <th style="padding:8px 10px;text-align:center;border-left:1px solid #CBD5E1;border-bottom:2px solid #0F172A;box-sizing:border-box;">تم تقييمهم (حافظون)</th>
+              <th style="padding:8px 10px;text-align:center;border-left:1px solid #CBD5E1;border-bottom:2px solid #0F172A;box-sizing:border-box;">غير حافظين</th>
+              <th style="padding:8px 10px;text-align:center;border-left:1px solid #CBD5E1;border-bottom:2px solid #0F172A;box-sizing:border-box;">بانتظار التقييم</th>
+              <th style="padding:8px 10px;text-align:center;border-left:none;border-bottom:2px solid #0F172A;box-sizing:border-box;">متوسط الدرجات</th>
             </tr>
           </thead>
           <tbody>
@@ -892,7 +936,7 @@ export async function exportComprehensiveWorkbookStylePdf(
       direction: rtl;
     }
     .pdf-landscape-sheet {
-      width: 100% !important;
+      width: 1680px !important;
       min-height: auto !important;
       page-break-after: always !important;
       break-after: page !important;
@@ -920,7 +964,7 @@ export async function exportComprehensiveWorkbookStylePdf(
     if (downloaded) return;
   }
 
-  await waitFontsBriefly(450);
+  await waitFontsBriefly(1200);
 
   const host = document.createElement('div');
   host.id = 'fast-pdf-render-host';
@@ -986,8 +1030,17 @@ export async function exportComprehensiveWorkbookStylePdf(
             clonedDoc.documentElement.setAttribute('dir', 'rtl');
             clonedDoc.documentElement.setAttribute('lang', 'ar');
             clonedDoc.documentElement.classList.remove('dark');
-            // الأوراق مصممة بـ Inline CSS بالكامل؛ حذف أوراق الأنماط الضخمة يضاعف سرعة التصيير عدة مرات
-            clonedDoc.querySelectorAll('style, link[rel="stylesheet"]').forEach(s => s.remove());
+            // نحافظ على روابط خطوط Google Fonts لتجنب تلاصق المسافات بين الكلمات العربية، ونزيل فقط أنماط Tailwind الضخمة
+            clonedDoc.querySelectorAll('style').forEach(s => {
+              const txt = s.textContent || '';
+              if (
+                txt.includes('--tw-') ||
+                txt.includes(':not(#root)') ||
+                txt.includes('netlify')
+              ) {
+                s.remove();
+              }
+            });
             const clonedHost = clonedDoc.getElementById('fast-pdf-render-host');
             if (clonedHost) {
               clonedHost.style.setProperty('display', 'block', 'important');
@@ -998,12 +1051,15 @@ export async function exportComprehensiveWorkbookStylePdf(
             }
             const fixStyle = clonedDoc.createElement('style');
             fixStyle.textContent = `
+              *, *::before, *::after {
+                box-sizing: border-box !important;
+              }
               #fast-pdf-render-host, #fast-pdf-render-host * {
                 letter-spacing: 0px !important;
                 word-spacing: normal !important;
                 font-feature-settings: "kern" 1, "liga" 1, "clig" 1, "calt" 1 !important;
                 font-variant-ligatures: common-ligatures contextual !important;
-                font-family: 'Tajawal', 'Cairo', 'Amiri', system-ui, sans-serif !important;
+                font-family: 'Tajawal', 'Cairo', system-ui, sans-serif !important;
                 transition: none !important;
                 animation: none !important;
               }

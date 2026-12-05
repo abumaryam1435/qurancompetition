@@ -28,9 +28,17 @@ import {
   saveFirebaseConfig,
   sanitizeForFirebase,
   disconnectFirebase,
-  smartParseFirebaseConfig,
   persistCompetitionsDirectlyToCloud,
   archiveDeletedCompetitionToCloud,
+  getCloudConnectionIssue,
+  subscribeCloudConnectionIssue,
+  flushPendingEvaluationsToCloud,
+  CloudConnectionIssue,
+  ActiveFirebaseSlotInfo,
+  getActiveFirebaseSlotInfo,
+  subscribeActiveFirebaseSlotInfo,
+  setDashboardViewerSlotPaused,
+  recoverCloudEvaluationsFromFirestore,
 } from './utils/firebase';
 import { initSwipeNavigation } from './utils/navigationHistory';
 import {
@@ -41,15 +49,13 @@ import {
   needsOfficialDhahirahCloudRepair,
 } from './utils/dhahirahCommitteeDistribution';
 import LiveExecutiveDashboard from './components/competition/LiveExecutiveDashboard';
-import LiveCameraOperatorPage from './components/competition/LiveCameraOperatorPage';
 import AttendanceCertificatePublicPage from './components/competition/AttendanceCertificatePublicPage';
 import {
   parseLiveViewParamsFromLocation,
-  parseLiveCameraParamsFromLocation,
   parseAttendanceCertParamsFromLocation,
   LiveViewUrlParams,
-  LiveCameraUrlParams,
   AttendanceCertUrlParams,
+  normalizeDashboardMaxViewers,
 } from './utils/liveShareUrl';
 import { normalizeAttendanceCertificateConfig } from './utils/attendanceCertificate';
 
@@ -220,13 +226,7 @@ const normalizeCompetition = (c: any): Competition =>
             customSubtitle: c.liveShare.customSubtitle
               ? String(c.liveShare.customSubtitle)
               : '',
-            cameraLinkEnabled:
-              c.liveShare.cameraLinkEnabled !== undefined
-                ? Boolean(c.liveShare.cameraLinkEnabled)
-                : true,
-            cameraToken: c.liveShare.cameraToken
-              ? String(c.liveShare.cameraToken)
-              : '',
+            maxViewers: normalizeDashboardMaxViewers(c.liveShare.maxViewers),
             updatedAt: Number(c.liveShare.updatedAt || Date.now()),
           }
         : undefined,
@@ -265,6 +265,8 @@ export interface AppContextType {
   darkMode: boolean;
   toggleDarkMode: () => void;
   firebaseConnectionStatus: 'connected' | 'connecting' | 'disconnected' | 'offline';
+  cloudConnectionIssue: CloudConnectionIssue | null;
+  activeSlotInfo: ActiveFirebaseSlotInfo;
   firebaseConfig: any;
   setFirebaseConfig: (config: any) => void;
   isDistributable: boolean;
@@ -298,18 +300,19 @@ if (window.embeddedAppData) {
   } catch (e) {}
 }
 
-// التقاط رابط التفعيل السحري (?fbSync=...) لتفعيل Firebase تلقائياً للمقيمين والمشرفين بضغطة واحدة
+// تنظيف معامل ?fbSync=... من شريط العنوان بعد معالجته تلقائياً عند بدء التشغيل مع الحفاظ على باقي المعاملات
 try {
   const urlParams = new URLSearchParams(window.location.search);
   const fbSyncParam = urlParams.get('fbSync');
   if (fbSyncParam) {
-    const decodedJson = base64ToUtf8(fbSyncParam);
-    const parsedFromUrl = smartParseFirebaseConfig(decodedJson || fbSyncParam);
-    if (parsedFromUrl && (parsedFromUrl.apiKey || parsedFromUrl.databaseURL || parsedFromUrl.roomId)) {
-      saveFirebaseConfig(parsedFromUrl);
-      const cleanUrl = window.location.origin + window.location.pathname + window.location.hash;
-      window.history.replaceState({}, document.title, cleanUrl);
-    }
+    urlParams.delete('fbSync');
+    const remainingSearch = urlParams.toString();
+    const cleanUrl =
+      window.location.origin +
+      window.location.pathname +
+      (remainingSearch ? `?${remainingSearch}` : '') +
+      window.location.hash;
+    window.history.replaceState({}, document.title, cleanUrl);
   }
 } catch (e) {}
 
@@ -442,16 +445,12 @@ const App: React.FC = () => {
   const [liveViewParams, setLiveViewParams] = useState<LiveViewUrlParams | null>(() =>
     parseLiveViewParamsFromLocation()
   );
-  const [liveCameraParams, setLiveCameraParams] = useState<LiveCameraUrlParams | null>(() =>
-    parseLiveCameraParamsFromLocation()
-  );
   const [attendanceCertParams, setAttendanceCertParams] =
     useState<AttendanceCertUrlParams | null>(() => parseAttendanceCertParamsFromLocation());
 
   useEffect(() => {
     const syncLiveParams = () => {
       setLiveViewParams(parseLiveViewParamsFromLocation());
-      setLiveCameraParams(parseLiveCameraParamsFromLocation());
       setAttendanceCertParams(parseAttendanceCertParamsFromLocation());
     };
     window.addEventListener('popstate', syncLiveParams);
@@ -591,7 +590,18 @@ const App: React.FC = () => {
 
   const [firebaseConnectionStatus, setFirebaseConnectionStatus] = useState<
     'connected' | 'connecting' | 'disconnected' | 'offline'
-  >('connecting');
+  >(() => {
+    const issue = getCloudConnectionIssue();
+    if (issue === 'offline') return 'offline';
+    if (issue) return 'disconnected';
+    return 'connecting';
+  });
+  const [cloudConnectionIssue, setCloudConnectionIssue] = useState<CloudConnectionIssue | null>(
+    () => getCloudConnectionIssue()
+  );
+  const [activeSlotInfo, setActiveSlotInfo] = useState<ActiveFirebaseSlotInfo>(() =>
+    getActiveFirebaseSlotInfo()
+  );
   const [firebaseConfigState, setFirebaseConfigState] = useState<any>(() => getFirebaseConfig());
   const [isDistributable] = useState<boolean>(initialState.isDist);
   const [isPublishedConnected] = useState<boolean>(initialState.isPubConn);
@@ -680,25 +690,7 @@ const App: React.FC = () => {
           setFirebaseConnectionStatus('connected');
         } catch (err: any) {
           const msg = String(err?.message || err || '');
-          const isQuotaErr =
-            msg.toLowerCase().includes('resource-exhausted') ||
-            msg.toLowerCase().includes('quota limit exceeded') ||
-            msg.toLowerCase().includes('quota exceeded');
-          if (isQuotaErr) {
-            const id = Date.now() + Math.random();
-            setToasts(prev => [
-              ...prev,
-              {
-                id,
-                type: 'error',
-                message:
-                  'تم استنفاد الحصة اليومية المجانية للكتابة في قاعدة بيانات فايربيس (تُجدَّد تلقائياً غداً أو عبر ترقية قاعدة البيانات في لوحة Firebase). تم حفظ التعديل محلياً مؤقتاً.',
-              },
-            ]);
-            setTimeout(() => {
-              setToasts(prev => prev.filter(t => t.id !== id));
-            }, 7000);
-          } else if (msg.includes('exceeds the maximum allowed size') || msg.includes('1048576')) {
+          if (msg.includes('exceeds the maximum allowed size') || msg.includes('1048576')) {
             const id = Date.now() + Math.random();
             setToasts(prev => [
               ...prev,
@@ -750,16 +742,49 @@ const App: React.FC = () => {
   }, [currentUser]);
 
   useEffect(() => {
+    const unsub = subscribeCloudConnectionIssue(issue => {
+      setCloudConnectionIssue(issue);
+      if (issue === 'offline') {
+        setFirebaseConnectionStatus('offline');
+        setIsLoadingFirebase(false);
+      } else if (issue === 'quota' || issue === 'permission' || issue === 'error') {
+        setFirebaseConnectionStatus('disconnected');
+        setIsLoadingFirebase(false);
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    const unsub = subscribeActiveFirebaseSlotInfo(info => {
+      setActiveSlotInfo(info);
+    });
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    if (firebaseConnectionStatus === 'connected') {
+      void flushPendingEvaluationsToCloud().catch(() => {});
+    }
+  }, [firebaseConnectionStatus]);
+
+  useEffect(() => {
     const isValidFb =
       firebaseConfigState &&
       (firebaseConfigState.apiKey || firebaseConfigState.databaseURL || firebaseConfigState.roomId);
 
     if (isValidFb) {
-      saveFirebaseConfig(firebaseConfigState);
       if (firebaseConfigState.isAutoCloud && firebaseConfigState.roomId) {
         setFirebaseConnectionStatus('connecting');
       } else if (initFirebase(firebaseConfigState)) {
-        setFirebaseConnectionStatus('connected');
+        const issue = getCloudConnectionIssue();
+        if (issue === 'offline') {
+          setFirebaseConnectionStatus('offline');
+        } else if (issue) {
+          setFirebaseConnectionStatus('disconnected');
+        } else {
+          setFirebaseConnectionStatus(prev => (prev === 'connected' ? 'connected' : 'connecting'));
+        }
       } else {
         setFirebaseConnectionStatus('disconnected');
         setIsLoadingFirebase(false);
@@ -967,7 +992,16 @@ const App: React.FC = () => {
 
     const onConnectedChange = (snap: any) => {
       const isOnline = snap.val() === true;
-      setFirebaseConnectionStatus(isOnline ? 'connected' : navigator.onLine ? 'connecting' : 'offline');
+      const issue = getCloudConnectionIssue();
+      if (isOnline && !issue) {
+        setFirebaseConnectionStatus('connected');
+      } else if (issue === 'offline' || !navigator.onLine) {
+        setFirebaseConnectionStatus('offline');
+      } else if (issue) {
+        setFirebaseConnectionStatus('disconnected');
+      } else {
+        setFirebaseConnectionStatus('connecting');
+      }
     };
 
     connectedRef.on('value', onConnectedChange);
@@ -979,9 +1013,15 @@ const App: React.FC = () => {
           return { ...prev, users: INITIAL_USERS };
         }
         if (key === 'competitions') {
+          if (incomingList.some(rawComp => Boolean((rawComp as any)?._isIncompleteStub))) {
+            return prev;
+          }
           const repairCandidates = incomingList.filter(
             rawComp =>
               rawComp &&
+              !(rawComp as any)._isIncompleteStub &&
+              (!(rawComp as any)._storedInSeparateDoc ||
+                (Array.isArray(rawComp.participants) && rawComp.participants.length > 0)) &&
               !autoRepairedDhahirahIdsRef.current.has(String(rawComp.id)) &&
               needsOfficialDhahirahCloudRepair(rawComp)
           );
@@ -1025,7 +1065,9 @@ const App: React.FC = () => {
         if (fullVal.globalEvaluators) {
           onEvaluatorsValue({ exists: () => true, val: () => fullVal.globalEvaluators });
         }
-        setFirebaseConnectionStatus('connected');
+        if (!getCloudConnectionIssue()) {
+          setFirebaseConnectionStatus('connected');
+        }
       }
 
       // ترحيل تلقائي آمن لمرة واحدة عند ربط قاعدة بيانات Firebase جديدة فارغة دون حذف أي بيانات سابقة (والحفاظ على الـ 526 متسابقاً)
@@ -1355,6 +1397,32 @@ const App: React.FC = () => {
     setData(prev => ({ ...prev, competitions: normalized }));
   }, []);
 
+  const [isSyncingLiveDash, setIsSyncingLiveDash] = useState(false);
+
+  const handleSyncLiveDashboard = useCallback(async () => {
+    if (!liveViewParams?.competitionId || isSyncingLiveDash) return;
+    setIsSyncingLiveDash(true);
+    try {
+      const res = await recoverCloudEvaluationsFromFirestore(
+        liveViewParams.competitionId,
+        { healCloudIfRecovered: false }
+      );
+      if (res.ok) {
+        if (res.competitions && res.competitions.length > 0) {
+          setCompetitionsLocally(res.competitions);
+        }
+        showToast(
+          `تم تحديث بيانات الداشبورد (${res.totalEvaluations} تقييم).`,
+          'success'
+        );
+      } else {
+        showToast(res.error || 'تعذر جلب التحديثات من السحابة حالياً.', 'error');
+      }
+    } finally {
+      setIsSyncingLiveDash(false);
+    }
+  }, [liveViewParams?.competitionId, isSyncingLiveDash, setCompetitionsLocally, showToast]);
+
   const contextValue = useMemo(
     () => ({
       users: data.users || [],
@@ -1383,6 +1451,8 @@ const App: React.FC = () => {
       darkMode,
       toggleDarkMode,
       firebaseConnectionStatus,
+      cloudConnectionIssue,
+      activeSlotInfo,
       firebaseConfig: firebaseConfigState,
       setFirebaseConfig: setFirebaseConfigState,
       isDistributable,
@@ -1414,6 +1484,8 @@ const App: React.FC = () => {
       darkMode,
       toggleDarkMode,
       firebaseConnectionStatus,
+      cloudConnectionIssue,
+      activeSlotInfo,
       firebaseConfigState,
       isDistributable,
       isPublishedConnected,
@@ -1448,18 +1520,7 @@ const App: React.FC = () => {
           ))}
         </div>
 
-        {liveCameraParams ? (
-          <LiveCameraOperatorPage
-            competitionId={liveCameraParams.competitionId}
-            cameraToken={liveCameraParams.cameraToken}
-            competitions={contextValue.competitions}
-            isLoadingFirebase={isLoadingFirebase}
-            firebaseConnectionStatus={firebaseConnectionStatus}
-            darkMode={darkMode}
-            onToggleDarkMode={toggleDarkMode}
-            showToast={showToast}
-          />
-        ) : liveViewParams ? (
+        {liveViewParams ? (
           <LiveExecutiveDashboard
             competitionId={liveViewParams.competitionId}
             token={liveViewParams.token}
@@ -1468,6 +1529,9 @@ const App: React.FC = () => {
             firebaseConnectionStatus={firebaseConnectionStatus}
             darkMode={darkMode}
             onToggleDarkMode={toggleDarkMode}
+            onViewerSlotBlocked={blocked => setDashboardViewerSlotPaused(blocked)}
+            onSyncData={handleSyncLiveDashboard}
+            isSyncingData={isSyncingLiveDash}
           />
         ) : attendanceCertParams ? (
           <AttendanceCertificatePublicPage

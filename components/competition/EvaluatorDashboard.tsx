@@ -29,6 +29,7 @@ import {
   getParticipantLocalDraftStatus,
   getPendingCloudEvaluationsForEvaluator,
   flushPendingEvaluationsToCloud,
+  recoverCloudEvaluationsFromFirestore,
 } from '../../utils/firebase';
 
 export default function EvaluatorDashboard({
@@ -41,7 +42,7 @@ export default function EvaluatorDashboard({
   const context = useContext(AppContext);
   if (!context) return null;
 
-  const { competitions, showToast, theme, toggleTheme } = context;
+  const { competitions, setCompetitionsLocally, showToast, theme, toggleTheme } = context;
 
   const normalizedUserName = normalizeArabicForSort(evaluatorUser?.name);
 
@@ -198,17 +199,37 @@ export default function EvaluatorDashboard({
     if (isSyncingPending) return;
     setIsSyncingPending(true);
     try {
-      const res = await flushPendingEvaluationsToCloud();
-      if (res.synced > 0) {
-        showToast(
-          `تم رفع (${res.synced}) تقييم معتمد إلى قاعدة البيانات بنجاح!`,
-          'success'
-        );
-      } else if (res.remaining > 0) {
-        showToast(
-          'تعذر الاتصال بالإنترنت حالياً؛ سيتم الرفع تلقائياً فور توفر الشبكة.',
-          'info'
-        );
+      const res = await recoverCloudEvaluationsFromFirestore(comp.id, {
+        healCloudIfRecovered: true,
+      });
+      if (res.ok) {
+        if (res.competitions && res.competitions.length > 0) {
+          setCompetitionsLocally(res.competitions);
+        }
+        if (res.flushedPendingCount > 0 || res.recoveredCount > 0) {
+          showToast(
+            `تمت المزامنة بنجاح: رُفع (${res.flushedPendingCount}) وتزامن (${res.totalEvaluations}) تقييم من السحابة!`,
+            'success'
+          );
+        } else {
+          showToast(
+            `البيانات متزامنة مع السحابة حالياً (${res.totalEvaluations} تقييم).`,
+            'info'
+          );
+        }
+      } else {
+        const flushOnly = await flushPendingEvaluationsToCloud();
+        if (flushOnly.synced > 0) {
+          showToast(
+            `تم رفع (${flushOnly.synced}) تقييم معتمد إلى قاعدة البيانات بنجاح!`,
+            'success'
+          );
+        } else {
+          showToast(
+            res.error || 'تعذر الاتصال بالسحابة حالياً؛ التقييمات محفوظة محلياً بأمان.',
+            'info'
+          );
+        }
       }
       setSyncTick(t => t + 1);
     } finally {
@@ -380,10 +401,10 @@ export default function EvaluatorDashboard({
       (comp.evaluations || []).some(
         ev =>
           Number(ev.participantId) === Number(p.id) &&
-          Number(ev.evaluatorId) === Number(evaluator.id)
+          effectiveEvaluatorIds.has(Number(ev.evaluatorId))
       )
     ).length;
-  }, [myLevelParticipants, comp.evaluations, evaluator.id]);
+  }, [myLevelParticipants, comp.evaluations, effectiveEvaluatorIds]);
 
   // عدد الطلاب الذين تم تقييم بعض مقاطعهم أو كلها محلياً ولم يتم اعتماد التقييم بعد
   const inProgressForMeCount = useMemo(() => {
@@ -391,13 +412,13 @@ export default function EvaluatorDashboard({
       const hasMyEval = (comp.evaluations || []).some(
         ev =>
           Number(ev.participantId) === Number(p.id) &&
-          Number(ev.evaluatorId) === Number(evaluator.id)
+          effectiveEvaluatorIds.has(Number(ev.evaluatorId))
       );
       if (hasMyEval) return false;
       const draft = participantDraftMap[Number(p.id)];
       return Boolean(draft?.hasDraft);
     }).length;
-  }, [myLevelParticipants, comp.evaluations, evaluator.id, participantDraftMap]);
+  }, [myLevelParticipants, comp.evaluations, effectiveEvaluatorIds, participantDraftMap]);
 
   const pendingForMeCount = myLevelParticipants.length - evaluatedByMeCount;
 
@@ -421,7 +442,7 @@ export default function EvaluatorDashboard({
       const hasMyEval = (comp.evaluations || []).some(
         ev =>
           Number(ev.participantId) === Number(p.id) &&
-          Number(ev.evaluatorId) === Number(evaluator.id)
+          effectiveEvaluatorIds.has(Number(ev.evaluatorId))
       );
       const hasLocalDraft =
         !hasMyEval && Boolean(participantDraftMap[Number(p.id)]?.hasDraft);
@@ -438,7 +459,7 @@ export default function EvaluatorDashboard({
     searchQuery,
     statusFilter,
     comp.evaluations,
-    evaluator.id,
+    effectiveEvaluatorIds,
     participantDraftMap,
   ]);
 
@@ -554,45 +575,83 @@ export default function EvaluatorDashboard({
           </div>
         )}
 
+        {/* تنبيه المسودات المحلية غير المعتمدة نهائياً بعد */}
+        {inProgressForMeCount > 0 && (
+          <div className="bg-orange-50 dark:bg-orange-950/60 border-2 border-orange-400 dark:border-orange-700 rounded-2xl p-3 sm:p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-xs">
+            <div className="flex items-start gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-orange-500 text-white flex items-center justify-center shrink-0 mt-0.5">
+                <Clock size={18} />
+              </div>
+              <div className="space-y-0.5">
+                <p className="text-xs sm:text-sm font-black text-orange-950 dark:text-orange-200">
+                  لديك ({inProgressForMeCount}) متسابق «قيد التقييم محلياً» لم يُضغط لهم على الاعتماد النهائي بعد
+                </p>
+                <p className="text-[11px] font-bold text-orange-800 dark:text-orange-300 leading-relaxed">
+                  لن تظهر درجات هؤلاء المتسابقين للمشرف أو في الداشبورد إلا بعد فتح كل متسابق والضغط على زر «تم التقييم» لكل مقطع ثم «حفظ واعتماد التقييم النهائي».
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setStatusFilter('in_progress')}
+              className="min-h-[40px] px-4 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-black text-xs shrink-0 cursor-pointer shadow-xs transition active:scale-95"
+            >
+              عرضهم للاعتماد ({inProgressForMeCount})
+            </button>
+          </div>
+        )}
+
         {/* ملخص إحصائيات التحكيم وإعدادات المستويات المسندة */}
         <div className="bg-white dark:bg-slate-900 p-3.5 sm:p-5 rounded-2xl shadow-xs border border-slate-200 dark:border-slate-800 text-right">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-            <div className="space-y-1 text-right">
-              <h2 className="text-sm sm:text-lg font-black text-slate-900 dark:text-white">
-                إحصائيات التقييم ولجان التحكيم
-              </h2>
+            <div className="space-y-1.5 text-right">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm sm:text-lg font-black text-slate-900 dark:text-white">
+                  إحصائيات التقييم ولجان التحكيم
+                </h2>
+                <button
+                  type="button"
+                  onClick={handleManualFlushPending}
+                  disabled={isSyncingPending}
+                  className="min-h-[32px] px-2.5 py-1 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[11px] font-black inline-flex items-center gap-1 transition active:scale-95 cursor-pointer disabled:opacity-60"
+                  title="تحديث ومزامنة التقييمات مع السحابة"
+                >
+                  <RefreshCw size={12} className={isSyncingPending ? 'animate-spin' : ''} />
+                  <span>{isSyncingPending ? 'مزامنة...' : 'تحديث المزامنة'}</span>
+                </button>
+              </div>
               <p className="text-[11px] sm:text-xs font-bold text-slate-500 dark:text-slate-400">
                 متابعة مباشرة لمتسابقي لجنتك واعتماد الدرجات النهائية
               </p>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 shrink-0 w-full md:w-auto">
-              <div className="bg-slate-50 dark:bg-slate-800/80 rounded-xl px-3 py-2 text-center border border-slate-200 dark:border-slate-700">
-                <span className="block text-[10px] text-slate-500 dark:text-slate-400 font-bold truncate">
+              <div className="bg-slate-50 dark:bg-slate-800/80 rounded-xl px-2.5 sm:px-3 py-2 text-center border border-slate-200 dark:border-slate-700 flex flex-col justify-between gap-0.5">
+                <span className="block text-[10.5px] sm:text-[10px] text-slate-500 dark:text-slate-400 font-bold leading-snug">
                   إجمالي طلابك
                 </span>
                 <span className="text-base sm:text-xl font-black text-slate-900 dark:text-white tabular-nums">
                   {myLevelParticipants.length}
                 </span>
               </div>
-              <div className="bg-amber-50 dark:bg-amber-950/50 rounded-xl px-3 py-2 text-center border border-amber-200 dark:border-amber-800/70">
-                <span className="block text-[10px] text-amber-800 dark:text-amber-300 font-bold truncate">
+              <div className="bg-amber-50 dark:bg-amber-950/50 rounded-xl px-2.5 sm:px-3 py-2 text-center border border-amber-200 dark:border-amber-800/70 flex flex-col justify-between gap-0.5">
+                <span className="block text-[10.5px] sm:text-[10px] text-amber-800 dark:text-amber-300 font-bold leading-snug">
                   قيد التقييم (محلي)
                 </span>
                 <span className="text-base sm:text-xl font-black text-amber-700 dark:text-amber-300 tabular-nums">
                   {inProgressForMeCount}
                 </span>
               </div>
-              <div className="bg-slate-100/80 dark:bg-slate-800/60 rounded-xl px-3 py-2 text-center border border-slate-200 dark:border-slate-700">
-                <span className="block text-[10px] text-slate-600 dark:text-slate-300 font-bold truncate">
+              <div className="bg-slate-100/80 dark:bg-slate-800/60 rounded-xl px-2.5 sm:px-3 py-2 text-center border border-slate-200 dark:border-slate-700 flex flex-col justify-between gap-0.5">
+                <span className="block text-[10.5px] sm:text-[10px] text-slate-600 dark:text-slate-300 font-bold leading-snug">
                   بانتظار الاعتماد
                 </span>
                 <span className="text-base sm:text-xl font-black text-slate-800 dark:text-slate-100 tabular-nums">
                   {pendingForMeCount}
                 </span>
               </div>
-              <div className="bg-emerald-50 dark:bg-emerald-950/50 rounded-xl px-3 py-2 text-center border border-emerald-200 dark:border-emerald-800/70">
-                <span className="block text-[10px] text-emerald-800 dark:text-emerald-300 font-bold truncate">
+              <div className="bg-emerald-50 dark:bg-emerald-950/50 rounded-xl px-2.5 sm:px-3 py-2 text-center border border-emerald-200 dark:border-emerald-800/70 flex flex-col justify-between gap-0.5">
+                <span className="block text-[10.5px] sm:text-[10px] text-emerald-800 dark:text-emerald-300 font-bold leading-snug">
                   مكتمل ومعتمد
                 </span>
                 <span className="text-base sm:text-xl font-black text-emerald-700 dark:text-emerald-300 tabular-nums">
@@ -789,7 +848,7 @@ export default function EvaluatorDashboard({
               const myEval = (comp.evaluations || []).find(
                 ev =>
                   Number(ev.participantId) === Number(p.id) &&
-                  Number(ev.evaluatorId) === Number(evaluator.id)
+                  effectiveEvaluatorIds.has(Number(ev.evaluatorId))
               );
 
               // جميع التقييمات المرصودة لهذا الطالب من كافة المقيمين

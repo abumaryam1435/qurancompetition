@@ -429,9 +429,9 @@
       })();
     </script>
     <style>
-      /* إخفاء شارة أو زر Powered by Netlify وأي عناصر خارجية محقونة خارج #root (مع استثناء حاويات تصدير PDF ومسبار قياس الخطوط في html2canvas) */
+      /* إخفاء شارة أو زر Powered by Netlify وأي عناصر خارجية محقونة خارج #root (مع استثناء حاويات التطبيق والـ Portals وتصدير PDF) */
       html > *:not(head):not(body),
-      body > *:not(#root):not(#fast-pdf-render-host):not([data-pdf-export-host]):not(.html2canvas-container):not([style*="white-space: nowrap"]):not(script):not(style):not(link):not(noscript),
+      body > *:not(#root):not(#fast-pdf-render-host):not([data-pdf-export-host]):not([data-app-portal]):not(.html2canvas-container):not([style*="white-space: nowrap"]):not(script):not(style):not(link):not(noscript),
       a[href*="netlify.com"],
       a[href*="netlify.app"]:not(#root a),
       iframe[src*="netlify"]:not(.html2canvas-container),
@@ -479,7 +479,9 @@
           if (!el || el === root) return;
           if (
             el.id === 'fast-pdf-render-host' ||
-            (el.hasAttribute && el.hasAttribute('data-pdf-export-host')) ||
+            (el.hasAttribute &&
+              (el.hasAttribute('data-pdf-export-host') ||
+                el.hasAttribute('data-app-portal'))) ||
             (el.classList && el.classList.contains('html2canvas-container'))
           ) {
             return;
@@ -548,7 +550,21 @@
     } else if (window.location.protocol === 'https:') {
       window.addEventListener('load', () => {
         try {
-          navigator.serviceWorker.register('/sw.js').catch(error => {
+          var hadController = Boolean(navigator.serviceWorker.controller);
+          var refreshingForUpdate = false;
+          navigator.serviceWorker.addEventListener('controllerchange', function() {
+            if (!hadController || refreshingForUpdate) return;
+            try {
+              var lastSwReload = Number(sessionStorage.getItem('quran_sw_reloaded_at') || 0);
+              if (Date.now() - lastSwReload < 15000) return;
+              sessionStorage.setItem('quran_sw_reloaded_at', String(Date.now()));
+            } catch (e) {}
+            refreshingForUpdate = true;
+            window.location.reload();
+          });
+          navigator.serviceWorker.register('/sw.js').then(function(reg) {
+            try { reg.update(); } catch (e) {}
+          }).catch(error => {
             console.warn('SW Registration note: ', error ? error.message : error);
           });
         } catch (e) {

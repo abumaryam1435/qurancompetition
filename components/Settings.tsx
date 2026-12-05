@@ -8,17 +8,19 @@ import DeletedCompetitionsRestoreModal from './competition/DeletedCompetitionsRe
 import { usePWAInstall } from '../utils/usePWAInstall';
 import type { Competition } from '../types';
 import {
+  flushPendingEvaluationsToCloud,
+  getDb,
+  persistCompetitionsDirectlyToCloud,
+  reconnectFirebaseCloud,
+  sanitizeForFirebase,
+} from '../utils/firebase';
+import { exportFullBackupToStyledExcel } from '../utils/backupExcelExport';
+import {
   Cloud,
-  CheckCircle2,
-  Copy,
-  Share2,
-  Activity,
-  Wifi,
-  Sparkles,
-  ShieldCheck,
-  Smartphone,
+  RefreshCw,
   Upload,
   Download,
+  FileSpreadsheet,
   Trash2,
   History,
 } from 'lucide-react';
@@ -42,6 +44,7 @@ export const Settings: React.FC = () => {
     setSupervisorPassword,
     deleteAllData,
     firebaseConnectionStatus,
+    cloudConnectionIssue,
     activeCompetitionId,
     darkMode,
   } = context;
@@ -51,6 +54,8 @@ export const Settings: React.FC = () => {
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [showInstallModal, setShowInstallModal] = useState(false);
   const [showRestoreArchiveModal, setShowRestoreArchiveModal] = useState(false);
+  const [isUploadingToNewDb, setIsUploadingToNewDb] = useState(false);
+  const [isSyncingNow, setIsSyncingNow] = useState(false);
 
   const logoInputRef = useRef<HTMLInputElement>(null);
   const backupInputRef = useRef<HTMLInputElement>(null);
@@ -58,7 +63,53 @@ export const Settings: React.FC = () => {
 
   const showFeedback = (type: 'success' | 'error', text: string) => {
     setStatusMsg({ type, text });
-    setTimeout(() => setStatusMsg(null), 4500);
+    setTimeout(() => setStatusMsg(null), 6000);
+  };
+
+  const handleSyncNowClick = async () => {
+    setIsSyncingNow(true);
+    try {
+      reconnectFirebaseCloud();
+      await flushPendingEvaluationsToCloud().catch(() => {});
+      showFeedback('success', 'تم تحديث الاتصال ومزامنة البيانات السحابية بنجاح.');
+    } finally {
+      setIsSyncingNow(false);
+    }
+  };
+
+  const handleUploadCurrentDataToCloud = async () => {
+    setIsUploadingToNewDb(true);
+    try {
+      const db = getDb();
+      if (competitions.length > 0) {
+        const res = await persistCompetitionsDirectlyToCloud(competitions);
+        if (!res.ok) {
+          showFeedback('error', res.error || 'تعذر رفع المسابقات إلى السحابة.');
+          return;
+        }
+      }
+      if (db) {
+        await db.ref('data/users').set(sanitizeForFirebase(users));
+        if (globalEvaluators.length > 0) {
+          await db.ref('data/globalEvaluators').set(sanitizeForFirebase(globalEvaluators));
+        }
+        await db.ref('config').set(
+          sanitizeForFirebase({
+            appName: appName || DEFAULT_APP_NAME,
+            customLogo: customLogo || null,
+            supervisorPassword: supervisorPassword || '123',
+          })
+        );
+      }
+      showFeedback(
+        'success',
+        `تم رفع جميع البيانات (${competitions.length} مسابقة) إلى قاعدة البيانات المرتبطة بنجاح!`
+      );
+    } catch (err: any) {
+      showFeedback('error', String(err?.message || err || 'تعذر رفع البيانات إلى السحابة.'));
+    } finally {
+      setIsUploadingToNewDb(false);
+    }
   };
 
   const handleRestoreCompetitionFromArchive = (restoredComp: Competition) => {
@@ -122,7 +173,7 @@ export const Settings: React.FC = () => {
       // ignore storage error
     }
 
-    // ضمان تضمين جميع التفاصيل بالكامل (المستويات، رؤساء المستويات، اللجان، المقيمين، كلمات المرور، المشاركين، التقييمات، البث المباشر، المقاطع اليدوية، والأخطاء)
+    // ضمان تضمين جميع التفاصيل بالكامل (المستويات، رؤساء المستويات، اللجان، المقيمين، كلمات المرور، المشاركين، التقييمات، لوحة المتابعة، المقاطع اليدوية، والأخطاء)
     const fullCompetitions = (competitions || []).map(comp => ({
       ...comp,
       evaluatorPasswordMode:
@@ -249,8 +300,29 @@ export const Settings: React.FC = () => {
     URL.revokeObjectURL(url);
     showFeedback(
       'success',
-      `تم تصدير النسخة الاحتياطية الشاملة بالكامل (${fullCompetitions.length} مسابقة، ${totalLevels} مستوى، ${totalCommittees} لجنة، ${totalLevelHeads} رئيس مستوى، ${totalParticipants} متسابق، ${totalEvaluations} تقييم، مع كلمات المرور وروابط البث والإعدادات).`
+      `تم تصدير النسخة الاحتياطية الشاملة بالكامل (${fullCompetitions.length} مسابقة، ${totalLevels} مستوى، ${totalCommittees} لجنة، ${totalLevelHeads} رئيس مستوى، ${totalParticipants} متسابق، ${totalEvaluations} تقييم، مع كلمات المرور وروابط المتابعة والإعدادات).`
     );
+  };
+
+  const handleExportExcelBackup = () => {
+    try {
+      const summary = exportFullBackupToStyledExcel({
+        appName: appName || DEFAULT_APP_NAME,
+        activeCompetitionId: activeCompetitionId ?? null,
+        competitions: competitions || [],
+        globalEvaluators: globalEvaluators || [],
+        users: users || [],
+      });
+      showFeedback(
+        'success',
+        `تم تصدير النسخة الاحتياطية المنسقة بصيغة Excel (${summary.competitionsCount} مسابقة، ${summary.levelsCount} مستوى، ${summary.committeesCount} لجنة، ${summary.participantsCount} متسابق، ${summary.evaluationsCount} تقييم).`
+      );
+    } catch (err: any) {
+      showFeedback(
+        'error',
+        `تعذر تصدير ملف الإكسل: ${String(err?.message || err || 'خطأ غير متوقع')}`
+      );
+    }
   };
 
   const handleImportBackup = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -308,9 +380,8 @@ export const Settings: React.FC = () => {
         </div>
       )}
 
-      {/* ==================== بطاقة حالة الاتصال ==================== */}
+      {/* ==================== بطاقة حالة الاتصال والمزامنة السحابية ==================== */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-md border-2 border-emerald-200/80 dark:border-emerald-900/50 overflow-hidden">
-        {/* رأس البطاقة */}
         <div className="bg-gradient-to-l from-[#09152C] via-[#132A52] to-[#09152C] text-white p-4 sm:p-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-start sm:items-center gap-3">
@@ -319,43 +390,70 @@ export const Settings: React.FC = () => {
               </div>
               <div>
                 <h2 className="text-base sm:text-xl font-black text-[#F5D77F]">
-                  حالة الاتصال
+                  حالة الاتصال والمزامنة السحابية
                 </h2>
                 <p className="text-xs sm:text-sm text-blue-100/90 mt-1 leading-relaxed">
-                  قاعدة البيانات متصلة وتعمل تلقائياً بين المشرف وجميع المقيمين
+                  {firebaseConnectionStatus === 'offline' || cloudConnectionIssue === 'offline'
+                    ? 'لا يوجد اتصال بالإنترنت حالياً على هذا الجهاز — يتم حفظ التقييمات تلقائياً وستُرفع فور عودة الشبكة.'
+                    : 'تتم مزامنة المسابقات والتقييمات تلقائياً وفورياً بين المشرف وجميع المقيمين مع التبديل والحفظ التلقائي بدون تدخل.'}
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-2 pt-2 sm:pt-0">
+            <div className="flex flex-wrap items-center gap-2 pt-2 sm:pt-0">
               <span
                 className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-black inline-flex items-center gap-2 shadow-sm ${
                   isConnected
-                    ? 'bg-sky-500/25 text-sky-100 border border-sky-400/50'
-                    : firebaseConnectionStatus === 'connecting'
-                    ? 'bg-amber-500/25 text-amber-200 border border-amber-400/50'
-                    : 'bg-slate-900/60 text-slate-200 border border-slate-700'
+                    ? 'bg-emerald-500/25 text-emerald-100 border border-emerald-400/50'
+                    : firebaseConnectionStatus === 'offline' || cloudConnectionIssue === 'offline'
+                    ? 'bg-slate-500/30 text-slate-100 border border-slate-400/40'
+                    : 'bg-amber-500/25 text-amber-200 border border-amber-400/50'
                 }`}
               >
                 <span
                   className={`w-2.5 h-2.5 rounded-full ${
                     isConnected
                       ? 'bg-emerald-400 shadow-sm shadow-emerald-400 animate-pulse'
-                      : firebaseConnectionStatus === 'connecting'
-                      ? 'bg-amber-400 animate-bounce'
-                      : 'bg-red-400'
+                      : firebaseConnectionStatus === 'offline' || cloudConnectionIssue === 'offline'
+                      ? 'bg-slate-300'
+                      : 'bg-amber-400 animate-bounce'
                   }`}
                 />
                 <span>
                   {isConnected
-                    ? 'متصل'
-                    : firebaseConnectionStatus === 'connecting'
-                    ? 'جاري الاتصال...'
-                    : 'غير متصل'}
+                    ? 'متصل (Realtime)'
+                    : firebaseConnectionStatus === 'offline' || cloudConnectionIssue === 'offline'
+                    ? 'محفوظ محلياً مؤقتاً'
+                    : 'جاري المزامنة...'}
                 </span>
               </span>
+
+              <button
+                type="button"
+                disabled={isSyncingNow}
+                onClick={handleSyncNowClick}
+                className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-50 text-white border border-white/20 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition"
+              >
+                <RefreshCw size={14} className={isSyncingNow ? 'animate-spin' : ''} />
+                <span>{isSyncingNow ? 'جاري المزامنة...' : 'إعادة المزامنة الآن'}</span>
+              </button>
             </div>
           </div>
+        </div>
+
+        <div className="p-4 sm:p-5 bg-slate-50/70 dark:bg-slate-900/80 flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs text-slate-600 dark:text-slate-400 font-bold">
+            يتم دمج ورفع تقييمات الهواتف تلقائياً في السحابة، ويمكنك أيضاً دفع نسخة من البيانات الحالية يدوياً عند الحاجة.
+          </p>
+          <button
+            type="button"
+            disabled={isUploadingToNewDb}
+            onClick={handleUploadCurrentDataToCloud}
+            className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition shadow-sm"
+          >
+            <Upload size={14} />
+            <span>{isUploadingToNewDb ? 'جاري الرفع...' : 'مزامنة ورفع البيانات الحالية'}</span>
+          </button>
         </div>
       </div>
 
@@ -400,11 +498,11 @@ export const Settings: React.FC = () => {
           النسخ الاحتياطي وإدارة بيانات المسابقات
         </h3>
         <p className="text-xs text-slate-500 dark:text-slate-400 mb-4 leading-relaxed">
-          حفظ نسخة احتياطية شاملة تتضمن جميع المسابقات، المستويات، رؤساء المستويات، توزيع اللجان، المقيمين وكلمات المرور، المتسابقين، التقييمات والنتائج، المقاطع اليدوية، إعدادات البث المباشر، وإعدادات الأعمدة والشعار أو استعادتها بالكامل.
+          حفظ نسخة احتياطية شاملة تتضمن جميع المسابقات، المستويات، رؤساء المستويات، توزيع اللجان، المقيمين وكلمات المرور، المتسابقين، التقييمات والنتائج، المقاطع اليدوية، إعدادات لوحة المتابعة المباشرة، وإعدادات الأعمدة والشعار أو استعادتها بالكامل.
         </p>
 
         <div className="flex flex-col sm:flex-row flex-wrap gap-2.5">
-          <div className="grid grid-cols-2 sm:flex gap-2.5 w-full sm:w-auto">
+          <div className="grid grid-cols-1 sm:flex sm:flex-wrap gap-2.5 w-full sm:w-auto">
             <button
               type="button"
               onClick={handleExportBackup}
@@ -412,6 +510,15 @@ export const Settings: React.FC = () => {
             >
               <Download size={16} />
               <span>تصدير نسخة (JSON)</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportExcelBackup}
+              className="min-h-[46px] px-3.5 sm:px-4 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-bold text-xs sm:text-sm transition active:scale-95 shadow-sm flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <FileSpreadsheet size={16} />
+              <span>تصدير نسخة (XLSX منسق)</span>
             </button>
 
             <input

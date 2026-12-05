@@ -2,6 +2,14 @@ import { Competition, CompetitionLiveShareConfig } from '../types';
 
 const TOKEN_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
 
+export const DEFAULT_DASHBOARD_MAX_VIEWERS = 5;
+
+export function normalizeDashboardMaxViewers(raw?: unknown): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return DEFAULT_DASHBOARD_MAX_VIEWERS;
+  return Math.max(1, Math.min(20, Math.round(num)));
+}
+
 /**
  * توليد رمز سري عشوائي آمن وقصير ومناسب للروابط
  */
@@ -40,24 +48,9 @@ export function buildCompetitionLiveUrl(compId: string, token: string): string {
   return base ? `${base}${query}` : query;
 }
 
-/**
- * إنشاء رابط التحكم في كاميرا البث المباشر (يُرسل لأي شخص في قاعة التقييم ليفتح الكاميرا من جهازه)
- * يستخدم رمزاً أمنياً مستقلاً عن رابط الداشبورد.
- */
-export function buildCompetitionCameraUrl(compId: string, cameraToken: string): string {
-  const query = `?liveCamera=${encodeURIComponent(compId)}&camToken=${encodeURIComponent(cameraToken)}`;
-  const base = getBaseAppUrl();
-  return base ? `${base}${query}` : query;
-}
-
 export interface LiveViewUrlParams {
   competitionId: string;
   token: string;
-}
-
-export interface LiveCameraUrlParams {
-  competitionId: string;
-  cameraToken: string;
 }
 
 function extractParamsFromLocation(): URLSearchParams[] {
@@ -91,20 +84,6 @@ export function parseLiveViewParamsFromLocation(): LiveViewUrlParams | null {
 }
 
 /**
- * قراءة معاملات رابط تشغيل الكاميرا عن بُعد من عنوان URL
- */
-export function parseLiveCameraParamsFromLocation(): LiveCameraUrlParams | null {
-  for (const params of extractParamsFromLocation()) {
-    const liveCamera = params.get('liveCamera')?.trim();
-    const camToken = params.get('camToken')?.trim();
-    if (liveCamera && camToken) {
-      return { competitionId: liveCamera, cameraToken: camToken };
-    }
-  }
-  return null;
-}
-
-/**
  * بناء رسالة واتساب رسمية جاهزة لإرسال رابط الداشبورد إلى مدير الأوقاف أو المسؤول الإداري
  */
 export function buildWhatsAppShareUrl(
@@ -114,48 +93,24 @@ export function buildWhatsAppShareUrl(
 ): string {
   const lines = [
     'السلام عليكم ورحمة الله وبركاته،',
-    `يسرّنا مشاركتكم رابط المتابعة المباشرة لسير لجان التحكيم والتقييم في:`,
+    `يسرّنا مشاركتكم رابط لوحة المتابعة المباشرة لسير لجان التحكيم والتقييم في:`,
     `*${compName}*`,
     ...(seasonText?.trim() ? [seasonText.trim()] : []),
     '',
-    'يمكن فتح الرابط عبر الهاتف أو الحاسوب أو شاشة العرض الكبيرة للاطلاع المباشر على الإحصائيات والرسوم البيانية والبث المباشر أولاً بأول:',
+    'يمكن فتح الرابط عبر الهاتف أو الحاسوب أو شاشة العرض الكبيرة للاطلاع المباشر على الإحصائيات والرسوم البيانية أولاً بأول:',
     liveUrl,
   ];
   return `https://wa.me/?text=${encodeURIComponent(lines.join('\n'))}`;
 }
 
 /**
- * بناء رسالة واتساب جاهزة لإرسال رابط تشغيل الكاميرا إلى الشخص الموجود في قاعة التقييم
- */
-export function buildCameraWhatsAppShareUrl(
-  compName: string,
-  seasonText: string | undefined,
-  cameraUrl: string
-): string {
-  const lines = [
-    'السلام عليكم ورحمة الله وبركاته،',
-    `هذا رابط تشغيل كاميرا البث المباشر (صوت وصورة) من قاعة التقييم لمسابقة:`,
-    `*${compName}*`,
-    ...(seasonText?.trim() ? [seasonText.trim()] : []),
-    '',
-    'افتح الرابط من هاتفك أو جهازك في القاعة واضغط على «تشغيل الكاميرا وبدء البث المباشر» ليظهر النقل مباشرة في لوحة المتابعة، وعند إغلاق الكاميرا تعود شاشة المؤشرات تلقائياً:',
-    cameraUrl,
-  ];
-  return `https://wa.me/?text=${encodeURIComponent(lines.join('\n'))}`;
-}
-
-/**
- * ضمان وجود إعدادات رابط المتابعة ورابط الكاميرا عن بُعد بشكل متكامل للمسابقة
+ * ضمان وجود إعدادات رابط المتابعة المباشرة (الداشبورد) بشكل متكامل للمسابقة
  */
 export function ensureLiveShareConfig(comp: Competition): CompetitionLiveShareConfig {
   const existing = comp.liveShare;
   const viewerToken =
     existing?.token && existing.token.trim().length >= 6
       ? existing.token.trim()
-      : generateLiveShareToken(12);
-  const cameraToken =
-    existing?.cameraToken && existing.cameraToken.trim().length >= 6
-      ? existing.cameraToken.trim()
       : generateLiveShareToken(12);
 
   return {
@@ -166,12 +121,8 @@ export function ensureLiveShareConfig(comp: Competition): CompetitionLiveShareCo
       Number(existing?.topPerformersCount) > 0
         ? Number(existing?.topPerformersCount)
         : 3,
+    maxViewers: normalizeDashboardMaxViewers(existing?.maxViewers),
     customSubtitle: existing?.customSubtitle || '',
-    cameraLinkEnabled:
-      existing?.cameraLinkEnabled !== undefined
-        ? Boolean(existing.cameraLinkEnabled)
-        : true,
-    cameraToken,
     updatedAt: existing?.updatedAt || Date.now(),
   };
 }
@@ -226,4 +177,3 @@ export function buildAttendanceCertWhatsAppShareUrl(
   ];
   return `https://wa.me/?text=${encodeURIComponent(lines.join('\n'))}`;
 }
-

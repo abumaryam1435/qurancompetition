@@ -13,6 +13,12 @@ export const SupervisorDashboard: React.FC = () => {
   const [activeView, setActiveView] = useState<View>('competition');
   const [competitionListTrigger, setCompetitionListTrigger] = useState<number>(0);
 
+  React.useEffect(() => {
+    const handleOpenSettings = () => setActiveView('settings');
+    window.addEventListener('quran-open-supervisor-settings', handleOpenSettings);
+    return () => window.removeEventListener('quran-open-supervisor-settings', handleOpenSettings);
+  }, []);
+
   if (!context) {
     return <div className="dark:text-gray-200 p-8 text-center font-bold">جاري تحميل البيانات...</div>;
   }

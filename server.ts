@@ -3,6 +3,86 @@ import fs from "fs";
 import path from "path";
 import { createServer as createViteServer } from "vite";
 import type { Browser, Page } from "puppeteer";
+import {
+  applyCloudSyncOperation,
+  createEmptyCloudSyncState,
+  type CloudSyncStatePayload,
+} from "./utils/cloudMergeCore";
+
+const CLOUD_SYNC_V2_FILE = path.join(process.cwd(), ".quran-cloud-sync-v2.json");
+let globalCloudSyncState: CloudSyncStatePayload = createEmptyCloudSyncState();
+const cloudSyncSubscribers = new Set<express.Response>();
+const VIEWER_LEASE_TTL_MS = 50_000;
+const dashboardViewerLeases = new Map<string, Map<string, number>>();
+
+const normalizeMaxViewers = (raw: any): number => {
+  const n = Math.round(Number(raw));
+  if (!Number.isFinite(n) || n < 1) return 5;
+  return Math.min(20, Math.max(1, n));
+};
+
+const pruneCompViewerLeases = (compId: string, now: number): Map<string, number> => {
+  let map = dashboardViewerLeases.get(compId);
+  if (!map) {
+    map = new Map<string, number>();
+    dashboardViewerLeases.set(compId, map);
+  }
+  for (const [sid, exp] of map.entries()) {
+    if (!exp || exp <= now) {
+      map.delete(sid);
+    }
+  }
+  return map;
+};
+
+try {
+  if (fs.existsSync(CLOUD_SYNC_V2_FILE)) {
+    const raw = fs.readFileSync(CLOUD_SYNC_V2_FILE, "utf-8");
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object") {
+      globalCloudSyncState = applyCloudSyncOperation(createEmptyCloudSyncState(), {
+        competitions: parsed.competitions,
+        users: parsed.users,
+        globalEvaluators: parsed.globalEvaluators,
+        config: parsed.config,
+      });
+      if (Number(parsed.updatedAt || 0) > 0) {
+        globalCloudSyncState.updatedAt = Number(parsed.updatedAt);
+      }
+    }
+  }
+} catch (err) {
+  console.warn("Could not load existing cloud sync v2 file:", err);
+}
+
+let saveCloudSyncV2Timer: ReturnType<typeof setTimeout> | null = null;
+function scheduleSaveCloudSyncV2() {
+  if (saveCloudSyncV2Timer) clearTimeout(saveCloudSyncV2Timer);
+  saveCloudSyncV2Timer = setTimeout(() => {
+    try {
+      fs.writeFileSync(CLOUD_SYNC_V2_FILE, JSON.stringify(globalCloudSyncState), "utf-8");
+    } catch (e) {
+      console.warn("Failed to persist cloud sync v2 file:", e);
+    }
+  }, 250);
+}
+
+function broadcastGlobalCloudSync() {
+  if (cloudSyncSubscribers.size === 0) return;
+  const payload = `data: ${JSON.stringify({
+    ok: true,
+    provider: "server-relay",
+    updatedAt: globalCloudSyncState.updatedAt,
+    state: globalCloudSyncState,
+  })}\n\n`;
+  for (const res of cloudSyncSubscribers) {
+    try {
+      res.write(payload);
+    } catch {
+      cloudSyncSubscribers.delete(res);
+    }
+  }
+}
 
 // Persistent multi-supervisor real-time cloud rooms (each supervisor has an isolated roomId)
 const CLOUD_ROOMS_FILE = path.join(process.cwd(), ".quran-cloud-rooms.json");
@@ -110,8 +190,8 @@ async function startServer() {
   const app = express();
   const PORT = 3000;
 
-  // Middleware for parsing large HTML payloads
-  app.use(express.json({ limit: '50mb' }));
+  // Middleware for parsing large HTML payloads and sendBeacon text/plain JSON payloads
+  app.use(express.json({ limit: '50mb', type: ['application/json', 'text/plain'] }));
 
   // Health check routes
   app.get("/api/health", (_req, res) => {
@@ -120,6 +200,128 @@ async function startServer() {
 
   app.get("/healthz", (_req, res) => {
     res.send("ok");
+  });
+
+  // ==================== Unified Zero-Loss Cloud Sync Relay (AI Studio Fallback) ====================
+  app.get("/api/cloud-sync", (req, res) => {
+    const since = Number(req.query.since || 0);
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    if (since > 0 && globalCloudSyncState.updatedAt > 0 && globalCloudSyncState.updatedAt <= since) {
+      res.json({
+        ok: true,
+        provider: "server-relay",
+        unchanged: true,
+        updatedAt: globalCloudSyncState.updatedAt,
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      provider: "server-relay",
+      updatedAt: globalCloudSyncState.updatedAt,
+      state: globalCloudSyncState,
+    });
+  });
+
+  app.get("/api/cloud-sync/stream", (req, res) => {
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders?.();
+
+    cloudSyncSubscribers.add(res);
+    res.write(
+      `data: ${JSON.stringify({
+        ok: true,
+        provider: "server-relay",
+        updatedAt: globalCloudSyncState.updatedAt,
+        state: globalCloudSyncState,
+      })}\n\n`
+    );
+
+    const keepAliveTimer = setInterval(() => {
+      try {
+        res.write(`: keepalive ${Date.now()}\n\n`);
+      } catch {
+        clearInterval(keepAliveTimer);
+      }
+    }, 20000);
+
+    req.on("close", () => {
+      clearInterval(keepAliveTimer);
+      cloudSyncSubscribers.delete(res);
+    });
+  });
+
+  app.post("/api/cloud-sync", (req, res) => {
+    try {
+      const body =
+        typeof req.body === "string"
+          ? JSON.parse(req.body || "{}")
+          : req.body || {};
+
+      if (body?.type === "acquire_dashboard_slot") {
+        const compId = String(body.compId || "").trim();
+        const sessionId = String(body.sessionId || "").trim();
+        const maxViewers = normalizeMaxViewers(body.maxViewers);
+        res.setHeader("Cache-Control", "no-store");
+        if (!compId || !sessionId) {
+          res.json({
+            ok: true,
+            provider: "server-relay",
+            allowed: false,
+            activeCount: 0,
+            maxViewers,
+          });
+          return;
+        }
+        const now = Date.now();
+        const compMap = pruneCompViewerLeases(compId, now);
+        const alreadyActive = compMap.has(sessionId);
+        const allowed = alreadyActive || compMap.size < maxViewers;
+        if (allowed) {
+          compMap.set(sessionId, now + VIEWER_LEASE_TTL_MS);
+        }
+        res.json({
+          ok: true,
+          provider: "server-relay",
+          allowed,
+          activeCount: compMap.size,
+          maxViewers,
+        });
+        return;
+      }
+
+      if (body?.type === "release_dashboard_slot") {
+        const compId = String(body.compId || "").trim();
+        const sessionId = String(body.sessionId || "").trim();
+        res.setHeader("Cache-Control", "no-store");
+        if (compId && sessionId) {
+          const compMap = dashboardViewerLeases.get(compId);
+          if (compMap) {
+            compMap.delete(sessionId);
+            if (compMap.size === 0) {
+              dashboardViewerLeases.delete(compId);
+            }
+          }
+        }
+        res.json({ ok: true, provider: "server-relay", released: true });
+        return;
+      }
+
+      globalCloudSyncState = applyCloudSyncOperation(globalCloudSyncState, body);
+      scheduleSaveCloudSyncV2();
+      broadcastGlobalCloudSync();
+      res.setHeader("Cache-Control", "no-store");
+      res.json({
+        ok: true,
+        provider: "server-relay",
+        updatedAt: globalCloudSyncState.updatedAt,
+        state: globalCloudSyncState,
+      });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: String(err?.message || err) });
+    }
   });
 
   // ==================== Multi-Supervisor Instant Cloud Realtime Sync API ====================
