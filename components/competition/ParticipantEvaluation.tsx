@@ -51,6 +51,9 @@ import { preloadVerseLinesForPages } from '../../utils/mushafVerseHighlightServi
 import { Logo } from '../Logo';
 import { OfficialReportMasthead } from './EvaluatorReportHeader';
 
+const EMPTY_NUMBER_ARRAY: number[] = [];
+const EMPTY_MANUAL_PASSAGES: NonNullable<Competition['manualPassages']> = [];
+
 interface ResolvedScopeDetails {
   scopeType: 'juzs' | 'surahs';
   juzs: number[];
@@ -554,19 +557,37 @@ export default function ParticipantEvaluation({
   const allowedPages = scopeDetails.pages;
 
   const activePassageMode = comp.passageMode || 'random';
-  const activeManualPassages = comp.manualPassages || [];
+  const manualPassagesSignature = useMemo(() => {
+    const list = comp.manualPassages;
+    if (!Array.isArray(list) || list.length === 0) return '';
+    return JSON.stringify(list);
+  }, [comp.manualPassages]);
+
+  const activeManualPassages = useMemo(() => {
+    const list = comp.manualPassages;
+    return Array.isArray(list) && list.length > 0 ? list : EMPTY_MANUAL_PASSAGES;
+  }, [manualPassagesSignature]);
+
+  const allowedPagesKey = useMemo(() => allowedPages.join(','), [allowedPages]);
+  const stableAllowedPages = useMemo(() => allowedPages, [allowedPagesKey]);
+  const explicitJuzsKey = useMemo(() => (scopeDetails.juzs || []).join(','), [scopeDetails.juzs]);
+  const allowedSurahIdsKey = useMemo(
+    () => (scopeDetails.surahIds || []).join(','),
+    [scopeDetails.surahIds]
+  );
 
   const prevSyncedSeedRef = useRef<number>(currentPassageSeed);
 
   // توليد المقاطع المقترحة المظللة الموحدة لجميع المقيمين في اللجنة لنفس المتسابق
+  // (لا يُعاد توليده إلا عند تغيّر النطاق أو البذرة فعلياً، لمنع أي تذبذب أو ارتداد لصفحة المصحف أثناء التقييم)
   useEffect(() => {
     if (isLevelUnspecified && !hasExactJuzsSelected) {
-      setSuggestedPassages([]);
+      setSuggestedPassages(prev => (prev.length === 0 ? prev : []));
       return;
     }
 
     const generated = generateSuggestedTestPassages(
-      allowedPages,
+      stableAllowedPages,
       segmentsCount,
       linesPerSegment,
       {
@@ -579,15 +600,35 @@ export default function ParticipantEvaluation({
         participantSeed: currentPassageSeed,
       }
     );
-    setSuggestedPassages(generated);
+
+    setSuggestedPassages(prev => {
+      if (
+        prev.length === generated.length &&
+        prev.every(
+          (p, i) =>
+            p.id === generated[i].id &&
+            p.passageNumber === generated[i].passageNumber &&
+            p.pages.join(',') === generated[i].pages.join(',')
+        )
+      ) {
+        return prev;
+      }
+      return generated;
+    });
 
     setActivePassageForMushaf(prev => {
       if (!prev) return null;
-      return (
-        generated.find(p => p.passageNumber === prev.passageNumber) ||
-        generated[0] ||
-        null
-      );
+      const matched =
+        generated.find(p => p.passageNumber === prev.passageNumber) || generated[0] || null;
+      if (
+        matched &&
+        matched.id === prev.id &&
+        matched.passageNumber === prev.passageNumber &&
+        matched.pages.join(',') === prev.pages.join(',')
+      ) {
+        return prev;
+      }
+      return matched;
     });
 
     if (prevSyncedSeedRef.current !== currentPassageSeed) {
@@ -603,12 +644,14 @@ export default function ParticipantEvaluation({
     participant.id,
     participantOrderIndex,
     currentPassageSeed,
-    allowedPages,
-    scopeDetails,
+    allowedPagesKey,
+    scopeDetails.scopeType,
+    explicitJuzsKey,
+    allowedSurahIdsKey,
     segmentsCount,
     linesPerSegment,
     activePassageMode,
-    activeManualPassages,
+    manualPassagesSignature,
     isLevelUnspecified,
     hasExactJuzsSelected,
   ]);
@@ -2190,8 +2233,8 @@ export default function ParticipantEvaluation({
         <MushafReaderModal
           isOpen={isMushafOpen}
           onClose={() => handleCloseMushafAndScrollToSave(false)}
-          newPages={allowedPages}
-          previousWeekPages={[]}
+          newPages={stableAllowedPages}
+          previousWeekPages={EMPTY_NUMBER_ARRAY}
           studentName={participant.name}
           isTestMode={true}
           testScore={level.maxScore}

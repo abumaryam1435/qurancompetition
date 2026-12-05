@@ -963,12 +963,11 @@ const App: React.FC = () => {
 
     const loadingTimeout = setTimeout(() => {
       setIsLoadingFirebase(false);
-    }, 3500);
+    }, 8000);
 
     const onConnectedChange = (snap: any) => {
       const isOnline = snap.val() === true;
       setFirebaseConnectionStatus(isOnline ? 'connected' : navigator.onLine ? 'connecting' : 'offline');
-      if (isOnline) setIsLoadingFirebase(false);
     };
 
     connectedRef.on('value', onConnectedChange);

@@ -101,21 +101,41 @@ export const MushafReaderModal: React.FC<MushafReaderModalProps> = ({
   segmentMaxScore,
   onCompleteSegmentInMushaf,
 }) => {
-  // Convert previousWeekPages to Set for fast lookup
-  const prevWeekSet = useMemo(() => {
-    if (previousWeekPages instanceof Set) return previousWeekPages;
-    return new Set<number>(previousWeekPages || []);
+  // Convert previousWeekPages to Set for fast lookup (مبنية على القيم الفعلية لمنع إعادة التهيئة عند كل تحديث)
+  const prevWeekPagesKey = useMemo(() => {
+    const arr =
+      previousWeekPages instanceof Set
+        ? Array.from(previousWeekPages)
+        : Array.isArray(previousWeekPages)
+        ? previousWeekPages
+        : [];
+    return [...arr].sort((a, b) => a - b).join(',');
   }, [previousWeekPages]);
 
-  const newPagesSet = useMemo(() => new Set<number>(newPages || []), [newPages]);
+  const newPagesKey = useMemo(() => {
+    const arr = Array.isArray(newPages) ? newPages : [];
+    return [...arr].sort((a, b) => a - b).join(',');
+  }, [newPages]);
 
-  // Combine and sort relevant pages only
+  const prevWeekSet = useMemo(() => {
+    if (!prevWeekPagesKey) return new Set<number>();
+    return new Set<number>(prevWeekPagesKey.split(',').map(Number).filter(Boolean));
+  }, [prevWeekPagesKey]);
+
+  const newPagesSet = useMemo(() => {
+    if (!newPagesKey) return new Set<number>();
+    return new Set<number>(newPagesKey.split(',').map(Number).filter(Boolean));
+  }, [newPagesKey]);
+
+  // Combine and sort relevant pages only — مرجع ثابت تماماً ما دامت الصفحات نفسها لم تتغير
   const targetPages = useMemo(() => {
     const combined = new Set<number>();
-    newPages.forEach(p => combined.add(p));
+    newPagesSet.forEach(p => combined.add(p));
     prevWeekSet.forEach(p => combined.add(p));
     return Array.from(combined).sort((a, b) => a - b);
-  }, [newPages, prevWeekSet]);
+  }, [newPagesSet, prevWeekSet]);
+
+  const targetPagesKey = useMemo(() => targetPages.join(','), [targetPages]);
 
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isPageDropdownOpen, setIsPageDropdownOpen] = useState(false);
@@ -179,13 +199,14 @@ export const MushafReaderModal: React.FC<MushafReaderModalProps> = ({
   const [fitMode, setFitMode] = useState<'width' | 'height'>('width');
   const lastTouchTapRef = useRef<number>(0);
 
-  // Detect orientation changes and set initial state
+  // Detect orientation changes and set initial state (نطبّق إخفاء الأشرطة تلقائياً على شاشات الهواتف الأفقية المنخفضة فقط دون الحاسوب)
   useEffect(() => {
     const checkOrientation = () => {
       if (typeof window === 'undefined') return;
-      const landscape = window.innerWidth > window.innerHeight;
-      setIsLandscape(landscape);
-      if (landscape) {
+      const compactMobileLandscape =
+        window.innerWidth > window.innerHeight && window.innerHeight < 520;
+      setIsLandscape(compactMobileLandscape);
+      if (compactMobileLandscape) {
         setFitMode('width');
       }
     };
@@ -200,7 +221,7 @@ export const MushafReaderModal: React.FC<MushafReaderModalProps> = ({
     };
   }, []);
 
-  // When switching to landscape, default to hiding overlays for maximum page focus
+  // When switching to compact mobile landscape, default to hiding overlays for maximum page focus
   useEffect(() => {
     if (isLandscape) {
       setShowControls(false);
@@ -239,25 +260,57 @@ export const MushafReaderModal: React.FC<MushafReaderModalProps> = ({
     }
   }, [isOpen, targetPages]);
 
-  // Reset index when modal opens or active passage changes
+  // مفتاح ثابت لهوية المقطع النشط حتى لا يُعاد ضبط الصفحة أو التمرير عند تسجيل الأخطاء أو وصول تحديثات فورية
+  const activePassageKey = useMemo(() => {
+    if (!activePassage) return '';
+    return `${activePassage.id || ''}|${activePassage.passageNumber || 0}|${(activePassage.pages || []).join(',')}`;
+  }, [activePassage]);
+
+  const lastResetContextKeyRef = useRef<string>('');
+  const prevPageForScrollRef = useRef<number>(0);
+
+  // Reset index ONLY when modal opens for the first time or active passage actually changes to a different passage
   useEffect(() => {
-    if (isOpen) {
-      setZoom(1);
-      let targetIdx = 0;
-      if (activePassage && activePassage.pages.length > 0) {
-        const found = targetPages.indexOf(activePassage.pages[0]);
-        if (found !== -1) targetIdx = found;
-      }
-      setCurrentIndex(targetIdx);
-      const firstPage = targetPages[targetIdx] || 0;
-      if (firstPage) {
-        preloadSurroundingPages(firstPage, 3);
-      }
-      if (readerAreaRef.current) {
-        readerAreaRef.current.scrollTop = 0;
+    if (!isOpen) {
+      lastResetContextKeyRef.current = '';
+      prevPageForScrollRef.current = 0;
+      return;
+    }
+
+    const contextKey = `${activePassageKey}__${targetPagesKey}`;
+    if (lastResetContextKeyRef.current === contextKey) {
+      return;
+    }
+
+    const prevKey = lastResetContextKeyRef.current;
+    const prevPassagePart = prevKey.split('__')[0];
+    lastResetContextKeyRef.current = contextKey;
+
+    // إذا كان المقطع نفسه لم يتغير وتغيّرت فقط قائمة الصفحات مع بقاء الصفحة الحالية ضمنها، نحافظ على موقع المقيم الحالي تماماً
+    if (prevKey !== '' && prevPassagePart === activePassageKey) {
+      const currentVisiblePage = prevPageForScrollRef.current;
+      const preservedIdx = currentVisiblePage ? targetPages.indexOf(currentVisiblePage) : -1;
+      if (preservedIdx !== -1) {
+        setCurrentIndex(preservedIdx);
+        return;
       }
     }
-  }, [isOpen, targetPages, activePassage]);
+
+    setZoom(1);
+    let targetIdx = 0;
+    if (activePassage && activePassage.pages.length > 0) {
+      const found = targetPages.indexOf(activePassage.pages[0]);
+      if (found !== -1) targetIdx = found;
+    }
+    setCurrentIndex(targetIdx);
+    const firstPage = targetPages[targetIdx] || 0;
+    if (firstPage) {
+      preloadSurroundingPages(firstPage, 3);
+    }
+    if (readerAreaRef.current) {
+      readerAreaRef.current.scrollTop = 0;
+    }
+  }, [isOpen, activePassageKey, targetPagesKey]);
 
   useEffect(() => {
     if (currentPage) {
@@ -265,10 +318,14 @@ export const MushafReaderModal: React.FC<MushafReaderModalProps> = ({
     }
   }, [currentPage]);
 
-  // Reset scroll to top whenever page changes so the page starts from top
+  // Reset scroll to top ONLY when user actually navigates to a DIFFERENT page number
   useEffect(() => {
-    if (readerAreaRef.current) {
-      readerAreaRef.current.scrollTop = 0;
+    if (!currentPage) return;
+    if (prevPageForScrollRef.current !== currentPage) {
+      prevPageForScrollRef.current = currentPage;
+      if (readerAreaRef.current) {
+        readerAreaRef.current.scrollTop = 0;
+      }
     }
   }, [currentPage]);
 

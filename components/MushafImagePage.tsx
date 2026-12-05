@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { getMushafImageSources, isPagePreloaded, preloadMushafPage, preloadSurroundingPages } from '../utils/mushafPreload';
 import { SuggestedTestPassage } from '../utils/testPassageGenerator';
 import { toArabicDigits } from '../utils/juzUtils';
@@ -29,7 +29,7 @@ export interface MushafImagePageProps {
 const SVG_VIEW_WIDTH = MUSHAF_SVG_BOUNDS.viewWidth;
 const SVG_VIEW_HEIGHT = MUSHAF_SVG_BOUNDS.viewHeight;
 
-export const MushafImagePage: React.FC<MushafImagePageProps> = ({
+export const MushafImagePage: React.FC<MushafImagePageProps> = React.memo(({
   pageNumber,
   activePassage,
   fitMode = 'width',
@@ -40,6 +40,8 @@ export const MushafImagePage: React.FC<MushafImagePageProps> = ({
   const [srcIndex, setSrcIndex] = useState(0);
   const [isLoading, setIsLoading] = useState(() => !isPagePreloaded(pageNumber));
   const [isError, setIsError] = useState(false);
+  const onImageLoadedRef = useRef(onImageLoaded);
+  onImageLoadedRef.current = onImageLoaded;
 
   // تحميل بيانات مواضع الآيات والأسطر للصفحة الحالية
   const [pageVerseData, setPageVerseData] = useState<PageVerseData | null>(() => {
@@ -65,7 +67,7 @@ export const MushafImagePage: React.FC<MushafImagePageProps> = ({
   const imageSources = useMemo(() => getMushafImageSources(pageNumber), [pageNumber]);
   const currentSrc = imageSources[srcIndex] || imageSources[0];
 
-  // عند تغيير رقم الصفحة: إعادة ضبط حالة التحميل
+  // عند تغيير رقم الصفحة فقط: إعادة ضبط حالة التحميل (بدون إعادة تحميل عند تحديث الدرجات أو الخصومات)
   useEffect(() => {
     setSrcIndex(0);
     const preloaded = isPagePreloaded(pageNumber);
@@ -76,19 +78,19 @@ export const MushafImagePage: React.FC<MushafImagePageProps> = ({
       preloadMushafPage(pageNumber)
         .then(() => {
           setIsLoading(false);
-          onImageLoaded?.();
+          onImageLoadedRef.current?.();
         })
         .catch(() => {
           // سيتم التعامل مع الخطأ عبر onError للصورة
         });
       preloadSurroundingPages(pageNumber, 2);
     }
-  }, [pageNumber, onImageLoaded]);
+  }, [pageNumber]);
 
   const handleImageLoad = () => {
     setIsLoading(false);
     setIsError(false);
-    onImageLoaded?.();
+    onImageLoadedRef.current?.();
   };
 
   const handleImageError = () => {
@@ -243,6 +245,6 @@ export const MushafImagePage: React.FC<MushafImagePageProps> = ({
       </div>
     </div>
   );
-};
+});
 
 export default MushafImagePage;
