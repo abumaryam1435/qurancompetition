@@ -168,24 +168,45 @@ const normalizeCompetition = (c: any): Competition =>
       committeeId: p?.committeeId !== undefined && p?.committeeId !== null ? Number(p.committeeId) : undefined,
       isUnmemorized: Boolean(p?.isUnmemorized),
     })),
-    evaluations: toArray<any>(c?.evaluations).map(ev => ({
-      ...ev,
-      id: Number(ev?.id || Date.now()),
-      participantId: Number(ev?.participantId || 0),
-      evaluatorId: Number(ev?.evaluatorId || 0),
-      levelId: Number(ev?.levelId || 0),
-      totalScore: Number(ev?.totalScore || 0),
-      timestamp: Number(ev?.timestamp || Date.now()),
-      notes: ev?.notes ? String(ev.notes) : undefined,
-      isUnmemorized: Boolean(ev?.isUnmemorized),
-      segments: toArray<any>(ev?.segments).map((seg, idx) => ({
-        ...seg,
-        segmentNumber: Number(seg?.segmentNumber || idx + 1),
-        score: Number(seg?.score || 0),
-        isUnmemorized: Boolean(seg?.isUnmemorized),
-        errorsCount: seg?.errorsCount && typeof seg.errorsCount === 'object' ? seg.errorsCount : {},
-      })),
-    })),
+    evaluations: toArray<any>(c?.evaluations).map((ev, evIdx) => {
+      const rawId = ev?.id;
+      const hasValidRawId =
+        rawId !== undefined && rawId !== null && String(rawId).trim() !== '';
+      const numericId = hasValidRawId ? Number(rawId) : NaN;
+      const stableFallbackId = Number(
+        `${Number(ev?.timestamp || 1)}${Number(ev?.participantId || 0)}${Number(ev?.evaluatorId || 0)}${evIdx}`.slice(0, 15)
+      );
+      return {
+        ...ev,
+        id: Number.isFinite(numericId)
+          ? numericId
+          : hasValidRawId
+          ? (String(rawId) as any)
+          : stableFallbackId,
+        participantId: Number(ev?.participantId || 0),
+        evaluatorId: Number(ev?.evaluatorId || 0),
+        levelId: Number(ev?.levelId || 0),
+        totalScore: Number(ev?.totalScore || 0),
+        timestamp: Number(ev?.timestamp || 0),
+        notes: ev?.notes ? String(ev.notes) : undefined,
+        isUnmemorized: Boolean(ev?.isUnmemorized),
+        segments: toArray<any>(ev?.segments).map((seg, idx) => ({
+          ...seg,
+          segmentNumber: Number(seg?.segmentNumber || idx + 1),
+          score: Number(seg?.score || 0),
+          isUnmemorized: Boolean(seg?.isUnmemorized),
+          errorsCount: seg?.errorsCount && typeof seg.errorsCount === 'object' ? seg.errorsCount : {},
+        })),
+      };
+    }),
+    evaluationsResetAt:
+      c?.evaluationsResetAt !== undefined && Number.isFinite(Number(c.evaluationsResetAt))
+        ? Number(c.evaluationsResetAt)
+        : undefined,
+    deletedEvalTombstones:
+      c?.deletedEvalTombstones && typeof c.deletedEvalTombstones === 'object' && !Array.isArray(c.deletedEvalTombstones)
+        ? c.deletedEvalTombstones
+        : undefined,
     liveShare:
       c?.liveShare && typeof c.liveShare === 'object'
         ? {

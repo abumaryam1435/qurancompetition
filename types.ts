@@ -190,6 +190,8 @@ export interface Competition {
   manualPassages?: ManualPassageRange[];
   liveShare?: CompetitionLiveShareConfig;
   attendanceCertificate?: CompetitionAttendanceCertificateConfig;
+  evaluationsResetAt?: number;
+  deletedEvalTombstones?: Record<string, number>;
 }
 
 export interface FullBackupData {

@@ -66,6 +66,7 @@ import { exportCommitteesDistributionPDF } from '../../utils/committeesPdfExport
 import { exportCommitteeBlankGradingSheetsPDF } from '../../utils/committeeGradingSheetsPdfExport';
 import {
   archiveDeletedCompetitionToCloud,
+  deleteCompetitionEvaluationsInCloud,
   listDeletedCompetitionBackupsFromCloud,
 } from '../../utils/firebase';
 import * as XLSX from 'xlsx';
@@ -10482,6 +10483,7 @@ function CompetitionReports({
   const [showManageEvalsModal, setShowManageEvalsModal] = useState(false);
   const [manageEvalsSearchQuery, setManageEvalsSearchQuery] = useState('');
   const [deleteConfirmParticipantId, setDeleteConfirmParticipantId] = useState<number | null>(null);
+  const [isDeletingEvals, setIsDeletingEvals] = useState(false);
   const [excludeParticipantTarget, setExcludeParticipantTarget] = useState<
     CompetitionParticipant | 'all' | null
   >(null);
@@ -11634,119 +11636,251 @@ function CompetitionReports({
     );
   };
 
-  // حذف تقييم فردي
-  const handleDeleteEvaluation = (evaluationId: string) => {
-    if (!onUpdate) return;
+  // حذف تقييم فردي مع تأكيد فعلي في قاعدة البيانات السحابية ومنع عودته مجدداً
+  const handleDeleteEvaluation = async (evaluationId: string) => {
+    if (!onUpdate || isDeletingEvals) return;
     const targetEval = (comp.evaluations || []).find(
       ev => String(ev.id) === String(evaluationId)
     );
-    const updatedEvals = (comp.evaluations || []).filter(
-      ev => String(ev.id) !== String(evaluationId)
-    );
-    const targetPId = targetEval?.participantId;
-    let updatedParticipants = comp.participants || [];
-    if (targetPId) {
-      const remainingForPart = updatedEvals.filter(
-        e => Number(e.participantId) === Number(targetPId)
-      );
-      const stillUnmemorized =
-        remainingForPart.length > 0 && remainingForPart.every(e => e.isUnmemorized);
-      updatedParticipants = updatedParticipants.map(p =>
-        Number(p.id) === Number(targetPId)
-          ? { ...p, isUnmemorized: stillUnmemorized }
-          : p
-      );
-    }
-    onUpdate({
-      ...comp,
-      evaluations: updatedEvals,
-      participants: updatedParticipants,
-    });
+    setIsDeletingEvals(true);
     setDeleteConfirmEvalId(null);
-    setSelectedEvalIds(prev => {
-      const copy = new Set(prev);
-      copy.delete(String(evaluationId));
-      return copy;
-    });
-    context?.showToast('تم حذف التقييم بنجاح', 'success');
-  };
+    try {
+      const isCloudFirebaseMode =
+        Boolean(context?.firebaseConfig) && !context?.firebaseConfig?.isAutoCloud;
 
-  // حذف جميع التقييمات في المسابقة بالكامل
-  const handleDeleteAllEvaluations = () => {
-    if (!onUpdate) return;
-    const totalCount = (comp.evaluations || []).length;
-    const updatedParticipants = (comp.participants || []).map(p => ({
-      ...p,
-      isUnmemorized: false,
-    }));
-    onUpdate({
-      ...comp,
-      evaluations: [],
-      participants: updatedParticipants,
-    });
-    setSelectedEvalIds(new Set());
-    setShowDeleteAllEvalsModal(false);
-    setShowManageEvalsModal(false);
-    context?.showToast(`تم حذف جميع التقييمات (${totalCount} تقييم) بنجاح`, 'success');
-  };
-
-  // حذف التقييمات المحددة فقط
-  const handleDeleteSelectedEvaluations = () => {
-    if (!onUpdate || selectedEvalIds.size === 0) return;
-    const countToDelete = selectedEvalIds.size;
-    const updatedEvals = (comp.evaluations || []).filter(
-      ev => !selectedEvalIds.has(String(ev.id))
-    );
-    const affectedParticipantIds = new Set(
-      (comp.evaluations || [])
-        .filter(ev => selectedEvalIds.has(String(ev.id)))
-        .map(ev => Number(ev.participantId))
-    );
-    const updatedParticipants = (comp.participants || []).map(p => {
-      if (affectedParticipantIds.has(Number(p.id))) {
-        const remaining = updatedEvals.filter(
-          e => Number(e.participantId) === Number(p.id)
+      if (isCloudFirebaseMode) {
+        const res = await deleteCompetitionEvaluationsInCloud({
+          compId: comp.id,
+          mode: 'single',
+          evaluationId,
+          targetPairs: targetEval
+            ? [
+                {
+                  evaluatorId: Number(targetEval.evaluatorId),
+                  participantId: Number(targetEval.participantId),
+                  id: targetEval.id,
+                },
+              ]
+            : undefined,
+        });
+        if (!res.ok) {
+          context?.showToast(
+            res.error || 'تعذر حذف التقييم من قاعدة البيانات السحابية، يرجى المحاولة مرة أخرى.',
+            'error'
+          );
+          return;
+        }
+        context?.setCompetitionsLocally(res.competitions);
+      } else {
+        const updatedEvals = (comp.evaluations || []).filter(
+          ev => String(ev.id) !== String(evaluationId)
         );
-        const stillUnmemorized =
-          remaining.length > 0 && remaining.every(e => e.isUnmemorized);
-        return { ...p, isUnmemorized: stillUnmemorized };
+        const targetPId = targetEval?.participantId;
+        let updatedParticipants = comp.participants || [];
+        if (targetPId) {
+          const remainingForPart = updatedEvals.filter(
+            e => Number(e.participantId) === Number(targetPId)
+          );
+          const stillUnmemorized =
+            remainingForPart.length > 0 && remainingForPart.every(e => e.isUnmemorized);
+          updatedParticipants = updatedParticipants.map(p =>
+            Number(p.id) === Number(targetPId)
+              ? { ...p, isUnmemorized: stillUnmemorized }
+              : p
+          );
+        }
+        onUpdate({
+          ...comp,
+          evaluations: updatedEvals,
+          participants: updatedParticipants,
+        });
       }
-      return p;
-    });
 
-    onUpdate({
-      ...comp,
-      evaluations: updatedEvals,
-      participants: updatedParticipants,
-    });
-    setSelectedEvalIds(new Set());
-    setShowDeleteSelectedEvalsModal(false);
-    context?.showToast(`تم حذف التقييمات المحددة (${countToDelete} تقييم) بنجاح`, 'success');
+      setSelectedEvalIds(prev => {
+        const copy = new Set(prev);
+        copy.delete(String(evaluationId));
+        return copy;
+      });
+      context?.showToast('تم حذف التقييم نهائياً وتأكيد الحفظ في قاعدة البيانات', 'success');
+    } finally {
+      setIsDeletingEvals(false);
+    }
   };
 
-  // حذف كافة تقييمات متسابق محدد وإعادته لحالة بانتظار التقييم
-  const handleDeleteParticipantEvaluations = (pId: number) => {
-    if (!onUpdate) return;
-    const updatedEvals = (comp.evaluations || []).filter(
-      ev => Number(ev.participantId) !== Number(pId)
+  // حذف جميع التقييمات في المسابقة بالكامل مع تسجيل طابع التصفير لمنع عودتها من أي جهاز آخر
+  const handleDeleteAllEvaluations = async () => {
+    if (!onUpdate || isDeletingEvals) return;
+    const totalCount = (comp.evaluations || []).length;
+    setIsDeletingEvals(true);
+    setShowDeleteAllEvalsModal(false);
+    try {
+      const isCloudFirebaseMode =
+        Boolean(context?.firebaseConfig) && !context?.firebaseConfig?.isAutoCloud;
+
+      if (isCloudFirebaseMode) {
+        const res = await deleteCompetitionEvaluationsInCloud({
+          compId: comp.id,
+          mode: 'all',
+        });
+        if (!res.ok) {
+          context?.showToast(
+            res.error || 'تعذر حذف التقييمات من قاعدة البيانات السحابية، يرجى المحاولة مرة أخرى.',
+            'error'
+          );
+          return;
+        }
+        context?.setCompetitionsLocally(res.competitions);
+      } else {
+        const updatedParticipants = (comp.participants || []).map(p => ({
+          ...p,
+          isUnmemorized: false,
+        }));
+        onUpdate({
+          ...comp,
+          evaluations: [],
+          participants: updatedParticipants,
+          evaluationsResetAt: Date.now(),
+          deletedEvalTombstones: {},
+        });
+      }
+
+      setSelectedEvalIds(new Set());
+      setShowManageEvalsModal(false);
+      context?.showToast(
+        `تم حذف جميع التقييمات (${totalCount} تقييم) نهائياً وتأكيد الحفظ في قاعدة البيانات`,
+        'success'
+      );
+    } finally {
+      setIsDeletingEvals(false);
+    }
+  };
+
+  // حذف التقييمات المحددة فقط مع تأكيد فعلي في قاعدة البيانات
+  const handleDeleteSelectedEvaluations = async () => {
+    if (!onUpdate || selectedEvalIds.size === 0 || isDeletingEvals) return;
+    const idsToDelete: string[] = Array.from(selectedEvalIds).map(id => String(id));
+    const countToDelete = idsToDelete.length;
+    const targetEvals = (comp.evaluations || []).filter(ev =>
+      selectedEvalIds.has(String(ev.id))
     );
-    const updatedParticipants = (comp.participants || []).map(p =>
-      Number(p.id) === Number(pId) ? { ...p, isUnmemorized: false } : p
+    setIsDeletingEvals(true);
+    setShowDeleteSelectedEvalsModal(false);
+    try {
+      const isCloudFirebaseMode =
+        Boolean(context?.firebaseConfig) && !context?.firebaseConfig?.isAutoCloud;
+
+      if (isCloudFirebaseMode) {
+        const res = await deleteCompetitionEvaluationsInCloud({
+          compId: comp.id,
+          mode: 'selected',
+          evaluationIds: idsToDelete,
+          targetPairs: targetEvals.map(ev => ({
+            evaluatorId: Number(ev.evaluatorId),
+            participantId: Number(ev.participantId),
+            id: ev.id,
+          })),
+        });
+        if (!res.ok) {
+          context?.showToast(
+            res.error || 'تعذر حذف التقييمات المحددة من قاعدة البيانات السحابية، يرجى المحاولة مرة أخرى.',
+            'error'
+          );
+          return;
+        }
+        context?.setCompetitionsLocally(res.competitions);
+      } else {
+        const updatedEvals = (comp.evaluations || []).filter(
+          ev => !selectedEvalIds.has(String(ev.id))
+        );
+        const affectedParticipantIds = new Set(
+          targetEvals.map(ev => Number(ev.participantId))
+        );
+        const updatedParticipants = (comp.participants || []).map(p => {
+          if (affectedParticipantIds.has(Number(p.id))) {
+            const remaining = updatedEvals.filter(
+              e => Number(e.participantId) === Number(p.id)
+            );
+            const stillUnmemorized =
+              remaining.length > 0 && remaining.every(e => e.isUnmemorized);
+            return { ...p, isUnmemorized: stillUnmemorized };
+          }
+          return p;
+        });
+
+        onUpdate({
+          ...comp,
+          evaluations: updatedEvals,
+          participants: updatedParticipants,
+        });
+      }
+
+      setSelectedEvalIds(new Set());
+      context?.showToast(
+        `تم حذف التقييمات المحددة (${countToDelete} تقييم) نهائياً وتأكيد الحفظ في قاعدة البيانات`,
+        'success'
+      );
+    } finally {
+      setIsDeletingEvals(false);
+    }
+  };
+
+  // حذف كافة تقييمات متسابق محدد وإعادته لحالة بانتظار التقييم مع تأكيد سحابي
+  const handleDeleteParticipantEvaluations = async (pId: number) => {
+    if (!onUpdate || isDeletingEvals) return;
+    const partEvals = (comp.evaluations || []).filter(
+      ev => Number(ev.participantId) === Number(pId)
     );
-    onUpdate({
-      ...comp,
-      evaluations: updatedEvals,
-      participants: updatedParticipants,
-    });
-    setSelectedEvalIds(prev => {
-      const copy = new Set(prev);
-      (comp.evaluations || [])
-        .filter(ev => Number(ev.participantId) === Number(pId))
-        .forEach(ev => copy.delete(String(ev.id)));
-      return copy;
-    });
+    setIsDeletingEvals(true);
     setDeleteConfirmParticipantId(null);
-    context?.showToast('تم حذف تقييمات المتسابق بنجاح وإعادته لحالة «بانتظار التقييم»', 'success');
+    try {
+      const isCloudFirebaseMode =
+        Boolean(context?.firebaseConfig) && !context?.firebaseConfig?.isAutoCloud;
+
+      if (isCloudFirebaseMode) {
+        const res = await deleteCompetitionEvaluationsInCloud({
+          compId: comp.id,
+          mode: 'participant',
+          participantId: Number(pId),
+          targetPairs: partEvals.map(ev => ({
+            evaluatorId: Number(ev.evaluatorId),
+            participantId: Number(ev.participantId),
+            id: ev.id,
+          })),
+        });
+        if (!res.ok) {
+          context?.showToast(
+            res.error || 'تعذر حذف تقييمات المتسابق من قاعدة البيانات السحابية، يرجى المحاولة مرة أخرى.',
+            'error'
+          );
+          return;
+        }
+        context?.setCompetitionsLocally(res.competitions);
+      } else {
+        const updatedEvals = (comp.evaluations || []).filter(
+          ev => Number(ev.participantId) !== Number(pId)
+        );
+        const updatedParticipants = (comp.participants || []).map(p =>
+          Number(p.id) === Number(pId) ? { ...p, isUnmemorized: false } : p
+        );
+        onUpdate({
+          ...comp,
+          evaluations: updatedEvals,
+          participants: updatedParticipants,
+        });
+      }
+
+      setSelectedEvalIds(prev => {
+        const copy = new Set(prev);
+        partEvals.forEach(ev => copy.delete(String(ev.id)));
+        return copy;
+      });
+      context?.showToast(
+        'تم حذف تقييمات المتسابق نهائياً وتأكيد الحفظ في قاعدة البيانات وإعادته لحالة «بانتظار التقييم»',
+        'success'
+      );
+    } finally {
+      setIsDeletingEvals(false);
+    }
   };
 
   // استبعاد غير الحافظين

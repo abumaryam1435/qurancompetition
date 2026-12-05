@@ -185,6 +185,100 @@ const savePendingCloudEvaluations = (items: PendingCloudEvaluationItem[]) => {
   } catch {}
 };
 
+const evalPairTombstoneKey = (evaluatorId: any, participantId: any): string =>
+  `${Number(evaluatorId || 0)}_${Number(participantId || 0)}`;
+
+const isEvaluationSuppressedByTombstone = (comp: any, evalItem: any): boolean => {
+  if (!comp || !evalItem) return false;
+  const evalTs = Number(evalItem?.timestamp || 0);
+  const resetAt = Number(comp?.evaluationsResetAt || 0);
+  if (resetAt > 0 && evalTs <= resetAt) {
+    return true;
+  }
+  const tombstones = comp?.deletedEvalTombstones;
+  if (tombstones && typeof tombstones === 'object') {
+    const pairKey = evalPairTombstoneKey(evalItem?.evaluatorId, evalItem?.participantId);
+    const pairDeletedAt = Number(tombstones[pairKey] || 0);
+    if (pairDeletedAt > 0 && evalTs <= pairDeletedAt) {
+      return true;
+    }
+    if (evalItem?.id !== undefined && evalItem?.id !== null) {
+      const idKey = `id_${String(evalItem.id)}`;
+      const idDeletedAt = Number(tombstones[idKey] || 0);
+      if (idDeletedAt > 0 && evalTs <= idDeletedAt) {
+        return true;
+      }
+    }
+  }
+  return false;
+};
+
+const pruneEvalTombstones = (
+  raw: Record<string, number> | undefined,
+  now: number
+): Record<string, number> => {
+  if (!raw || typeof raw !== 'object') return {};
+  const maxAgeMs = 7 * 24 * 60 * 60 * 1000; // 7 أيام
+  const entries = Object.entries(raw)
+    .filter(([, ts]) => Number.isFinite(Number(ts)) && now - Number(ts) <= maxAgeMs)
+    .sort((a, b) => Number(b[1]) - Number(a[1]))
+    .slice(0, 400);
+  const pruned: Record<string, number> = {};
+  for (const [k, v] of entries) {
+    pruned[k] = Number(v);
+  }
+  return pruned;
+};
+
+export interface DeleteEvaluationsRequest {
+  compId: string;
+  mode: 'single' | 'selected' | 'participant' | 'all';
+  evaluationId?: string | number;
+  evaluationIds?: Array<string | number>;
+  participantId?: number;
+  targetPairs?: Array<{ evaluatorId: number; participantId: number; id?: string | number }>;
+}
+
+const matchesDeleteRequest = (ev: any, req: DeleteEvaluationsRequest): boolean => {
+  if (!ev) return false;
+  if (req.mode === 'all') return true;
+  if (req.mode === 'participant') {
+    return Number(ev.participantId) === Number(req.participantId);
+  }
+  const targetIdSet = new Set<string>();
+  if (req.evaluationId !== undefined && req.evaluationId !== null) {
+    targetIdSet.add(String(req.evaluationId));
+  }
+  if (Array.isArray(req.evaluationIds)) {
+    req.evaluationIds.forEach(id => {
+      if (id !== undefined && id !== null) targetIdSet.add(String(id));
+    });
+  }
+  if (targetIdSet.size > 0 && ev.id !== undefined && ev.id !== null && targetIdSet.has(String(ev.id))) {
+    return true;
+  }
+  if (Array.isArray(req.targetPairs) && req.targetPairs.length > 0) {
+    return req.targetPairs.some(
+      tp =>
+        Number(tp.evaluatorId) === Number(ev.evaluatorId) &&
+        Number(tp.participantId) === Number(ev.participantId)
+    );
+  }
+  return false;
+};
+
+const purgePendingQueueForDelete = (req: DeleteEvaluationsRequest) => {
+  const pending = getPendingCloudEvaluations();
+  if (pending.length === 0) return;
+  const remaining = pending.filter(item => {
+    if (String(item.compId) !== String(req.compId)) return true;
+    return !matchesDeleteRequest(item.newEval, req);
+  });
+  if (remaining.length !== pending.length) {
+    savePendingCloudEvaluations(remaining);
+  }
+};
+
 const mergeSingleEvalIntoCompetitionsList = (
   comps: any[],
   compId: number | string,
@@ -194,10 +288,14 @@ const mergeSingleEvalIntoCompetitionsList = (
     juzsOrSurahs?: string;
     isUnmemorized?: boolean;
     passageSeed?: number;
-  }
+  },
+  respectTombstones: boolean = false
 ): any[] => {
   return comps.map((c: any) => {
     if (String(c?.id) !== String(compId)) return c;
+    if (respectTombstones && isEvaluationSuppressedByTombstone(c, cleanEval)) {
+      return c;
+    }
     const currentEvals = Array.isArray(c.evaluations) ? [...c.evaluations] : [];
     const existingIdx = currentEvals.findIndex(
       (ev: any) =>
@@ -243,13 +341,27 @@ const mergeAllPendingEvaluationsIntoList = (comps: any[]): any[] => {
   const pending = getPendingCloudEvaluations();
   if (pending.length === 0) return comps;
   let merged = [...comps];
+  const validPending: PendingCloudEvaluationItem[] = [];
+  let droppedAny = false;
+
   for (const item of pending) {
+    const targetComp = merged.find((c: any) => String(c?.id) === String(item.compId));
+    if (targetComp && isEvaluationSuppressedByTombstone(targetComp, item.newEval)) {
+      droppedAny = true;
+      continue;
+    }
+    validPending.push(item);
     merged = mergeSingleEvalIntoCompetitionsList(
       merged,
       item.compId,
       item.newEval,
-      item.participantPatch
+      item.participantPatch,
+      true
     );
+  }
+
+  if (droppedAny) {
+    savePendingCloudEvaluations(validPending);
   }
   return merged;
 };
@@ -291,6 +403,7 @@ class FirestoreRealtimeDbAdapter {
   private splitCompUnsubs: Map<string, Unsubscribe> = new Map();
   private splitCompDataById: Map<string, any> = new Map();
   private lastSplitStubs: any[] = [];
+  private activeCloudWriteCount = 0;
 
   private isQuotaExceededError(err: any): boolean {
     const code = String(err?.code || '').toLowerCase();
@@ -375,7 +488,10 @@ class FirestoreRealtimeDbAdapter {
     this.listenToEvaluators();
   }
 
-  private async hydrateCompetitionsList(rawList: any[]): Promise<any[]> {
+  private async hydrateCompetitionsList(
+    rawList: any[],
+    preferServer: boolean = false
+  ): Promise<any[]> {
     const items = normalizeToArray(rawList);
     const needsHydration = items.some((c: any) => Boolean(c?._storedInSeparateDoc));
     if (!needsHydration) return items;
@@ -385,7 +501,16 @@ class FirestoreRealtimeDbAdapter {
         if (!item?._storedInSeparateDoc || !item?.id) return item;
         try {
           const docRef = doc(rawFirestore, 'competitions', String(item.id));
-          const snap = await getDoc(docRef);
+          let snap;
+          if (preferServer) {
+            try {
+              snap = await withTimeout(getDocFromServer(docRef), 5000);
+            } catch {
+              snap = await getDoc(docRef);
+            }
+          } else {
+            snap = await getDoc(docRef);
+          }
           if (snap.exists()) {
             const payload = snap.data();
             const fullComp = payload?.competition;
@@ -406,6 +531,19 @@ class FirestoreRealtimeDbAdapter {
     return hydrated;
   }
 
+  private syncRemoteCompHashes(comps: any[]) {
+    for (const c of comps) {
+      if (c && c.id && !c._storedInSeparateDoc) {
+        try {
+          this.lastWrittenCompHashById.set(
+            String(c.id),
+            JSON.stringify(sanitizeForFirebase(c))
+          );
+        } catch {}
+      }
+    }
+  }
+
   private measureUtf8ByteSize(obj: any): number {
     try {
       const json = JSON.stringify(obj);
@@ -419,7 +557,8 @@ class FirestoreRealtimeDbAdapter {
 
   private async persistCompetitionListToFirestore(
     listToSave: any[],
-    now: number
+    now: number,
+    forceWriteCompIds?: Set<string>
   ): Promise<{ byteSize: number; isSplit: boolean }> {
     const cleanList = normalizeToArray(sanitizeForFirebase(listToSave));
 
@@ -432,44 +571,54 @@ class FirestoreRealtimeDbAdapter {
     };
     const fullByteSize = this.measureUtf8ByteSize(fullPayload);
 
-    // إذا كان الحجم الإجمالي مريحاً تحت 780 كيلوبايت نحفظ في مستند واحد فقط لتقليل استهلاك وحدات الكتابة اليومية
-    if (fullByteSize <= 780000) {
-      await this.safeWriteDoc('appData', 'competitions', fullPayload);
-      return { byteSize: fullByteSize, isSplit: false };
-    }
-
-    // عند تجاوز 780 كيلوبايت نوزّع فقط المسابقات التي تغيّرت في مستنداتها المستقلة competitions/{id}
-    for (const comp of cleanList) {
-      if (!comp?.id) continue;
-      const compId = String(comp.id);
-      const serialized = JSON.stringify(comp);
-      if (this.lastWrittenCompHashById.get(compId) === serialized) {
-        continue;
+    this.activeCloudWriteCount++;
+    try {
+      // إذا كان الحجم الإجمالي مريحاً تحت 780 كيلوبايت نحفظ في مستند واحد فقط لتقليل استهلاك وحدات الكتابة اليومية
+      if (fullByteSize <= 780000) {
+        await this.safeWriteDoc('appData', 'competitions', fullPayload);
+        this.syncRemoteCompHashes(cleanList);
+        return { byteSize: fullByteSize, isSplit: false };
       }
-      await this.safeWriteDoc('competitions', compId, {
-        competition: comp,
+
+      // عند تجاوز 780 كيلوبايت نوزّع المسابقات المتغيّرة (أو المفروض كتابتها قسراً مثل الحذف) في مستنداتها المستقلة competitions/{id}
+      for (const comp of cleanList) {
+        if (!comp?.id) continue;
+        const compId = String(comp.id);
+        const serialized = JSON.stringify(comp);
+        const mustForce = Boolean(forceWriteCompIds && forceWriteCompIds.has(compId));
+        if (!mustForce && this.lastWrittenCompHashById.get(compId) === serialized) {
+          continue;
+        }
+        await this.safeWriteDoc('competitions', compId, {
+          competition: comp,
+          updatedAt: now,
+        });
+        this.lastWrittenCompHashById.set(compId, serialized);
+        this.splitCompDataById.set(compId, comp);
+      }
+
+      const splitStubs = cleanList.map((c: any) => ({
+        id: String(c?.id || ''),
+        name: String(c?.name || ''),
+        seasonText: String(c?.seasonText || ''),
+        isActive: Boolean(c?.isActive),
+        _storedInSeparateDoc: true,
+      }));
+
+      this.lastSplitStubs = splitStubs;
+
+      const splitPayload = {
+        list: splitStubs,
+        compIds: cleanList.map((c: any) => String(c?.id || '')).filter(Boolean),
         updatedAt: now,
-      });
-      this.lastWrittenCompHashById.set(compId, serialized);
+        storageVersion: 2,
+        isSplit: true,
+      };
+      await this.safeWriteDoc('appData', 'competitions', splitPayload);
+      return { byteSize: fullByteSize, isSplit: true };
+    } finally {
+      this.activeCloudWriteCount = Math.max(0, this.activeCloudWriteCount - 1);
     }
-
-    const splitStubs = cleanList.map((c: any) => ({
-      id: String(c?.id || ''),
-      name: String(c?.name || ''),
-      seasonText: String(c?.seasonText || ''),
-      isActive: Boolean(c?.isActive),
-      _storedInSeparateDoc: true,
-    }));
-
-    const splitPayload = {
-      list: splitStubs,
-      compIds: cleanList.map((c: any) => String(c?.id || '')).filter(Boolean),
-      updatedAt: now,
-      storageVersion: 2,
-      isSplit: true,
-    };
-    await this.safeWriteDoc('appData', 'competitions', splitPayload);
-    return { byteSize: fullByteSize, isSplit: true };
   }
 
   private clearSplitCompetitionListeners() {
@@ -539,10 +688,13 @@ class FirestoreRealtimeDbAdapter {
         compDocRef,
         snap => {
           this.markConnected();
+          if (this.activeCloudWriteCount > 0) return;
           if (snap.exists()) {
             const payload = snap.data();
             if (payload?.competition && typeof payload.competition === 'object') {
-              this.splitCompDataById.set(compId, payload.competition);
+              const compObj = payload.competition;
+              this.splitCompDataById.set(compId, compObj);
+              this.syncRemoteCompHashes([compObj]);
               this.emitMergedSplitCompetitions();
             }
           }
@@ -567,6 +719,7 @@ class FirestoreRealtimeDbAdapter {
         this.markConnected();
         this.hasLoadedCompetitionsFromCloud = true;
         this.cloudCompetitionsDocExists = snapshot.exists();
+        if (this.activeCloudWriteCount > 0) return;
         if (!snapshot.exists()) {
           this.clearSplitCompetitionListeners();
           return;
@@ -580,7 +733,8 @@ class FirestoreRealtimeDbAdapter {
         const gen = ++this.hydrateGeneration;
 
         const applyHydratedList = (resolvedList: any[]) => {
-          if (gen !== this.hydrateGeneration) return;
+          if (gen !== this.hydrateGeneration || this.activeCloudWriteCount > 0) return;
+          this.syncRemoteCompHashes(resolvedList);
           const list = mergeAllPendingEvaluationsIntoList(resolvedList);
           this.memoryCache['data/competitions'] = list;
           this.notify('data/competitions', list);
@@ -598,6 +752,7 @@ class FirestoreRealtimeDbAdapter {
           this.syncSplitCompetitionListeners(rawList);
           this.hydrateCompetitionsList(rawList)
             .then(hydrated => {
+              if (this.activeCloudWriteCount > 0) return;
               hydrated.forEach((c: any) => {
                 if (c?.id && !c?._storedInSeparateDoc) {
                   this.splitCompDataById.set(String(c.id), c);
@@ -1014,6 +1169,7 @@ class FirestoreRealtimeDbAdapter {
             const listToSave = normalizeToArray(sanitized);
             await this.saveSafetyBackupIfCompetitionsRemoved(prevCompetitionsSnapshot, listToSave);
             const now = Date.now();
+            const prevUpdatedAt = this.lastCompUpdatedAt;
             this.lastCompUpdatedAt = now;
             this.memoryCache['data/competitions'] = listToSave;
             if (broadcastChannel) {
@@ -1025,7 +1181,12 @@ class FirestoreRealtimeDbAdapter {
                 });
               } catch {}
             }
-            await this.persistCompetitionListToFirestore(listToSave, now);
+            try {
+              await this.persistCompetitionListToFirestore(listToSave, now);
+            } catch (writeErr) {
+              this.lastCompUpdatedAt = prevUpdatedAt;
+              throw writeErr;
+            }
           } else if (cleanPath.startsWith('data/competitions/')) {
             const subId = cleanPath.replace('data/competitions/', '');
             let currentList: any[] = [...prevCompetitionsSnapshot];
@@ -1042,6 +1203,7 @@ class FirestoreRealtimeDbAdapter {
               currentList.push(sanitized);
             }
             const now = Date.now();
+            const prevUpdatedAt = this.lastCompUpdatedAt;
             this.lastCompUpdatedAt = now;
             this.memoryCache['data/competitions'] = currentList;
             if (broadcastChannel) {
@@ -1053,7 +1215,16 @@ class FirestoreRealtimeDbAdapter {
                 });
               } catch {}
             }
-            await this.persistCompetitionListToFirestore(currentList, now);
+            try {
+              await this.persistCompetitionListToFirestore(
+                currentList,
+                now,
+                new Set([String(subId)])
+              );
+            } catch (writeErr) {
+              this.lastCompUpdatedAt = prevUpdatedAt;
+              throw writeErr;
+            }
           } else if (cleanPath === 'config') {
             await this.safeWriteDoc(
               'appConfig',
@@ -1207,11 +1378,17 @@ class FirestoreRealtimeDbAdapter {
     try {
       let freshComps: any[] = localUpdatedComps;
       try {
-        const snap = await withTimeout(getDoc(doc(rawFirestore, 'appData', 'competitions')), 4500);
+        let snap;
+        try {
+          snap = await withTimeout(getDocFromServer(doc(rawFirestore, 'appData', 'competitions')), 4500);
+        } catch {
+          snap = await withTimeout(getDoc(doc(rawFirestore, 'appData', 'competitions')), 4500);
+        }
         if (snap.exists()) {
           const remoteData = snap.data();
           const remoteList = await this.hydrateCompetitionsList(
-            normalizeToArray(remoteData?.list ?? remoteData)
+            normalizeToArray(remoteData?.list ?? remoteData),
+            true
           );
           if (remoteList.length > 0) {
             freshComps = remoteList;
@@ -1222,7 +1399,7 @@ class FirestoreRealtimeDbAdapter {
       }
 
       const mergedForCloud = mergeAllPendingEvaluationsIntoList(
-        mergeSingleEvalIntoCompetitionsList(freshComps, compId, cleanEval, participantPatch)
+        mergeSingleEvalIntoCompetitionsList(freshComps, compId, cleanEval, participantPatch, false)
       );
 
       const syncTime = Date.now();
@@ -1231,7 +1408,7 @@ class FirestoreRealtimeDbAdapter {
       this.notify('data/competitions', mergedForCloud);
 
       await withTimeout(
-        this.persistCompetitionListToFirestore(mergedForCloud, syncTime),
+        this.persistCompetitionListToFirestore(mergedForCloud, syncTime, new Set([String(compId)])),
         7500
       );
 
@@ -1249,6 +1426,7 @@ class FirestoreRealtimeDbAdapter {
 
   /**
    * رفع جميع التقييمات المعتمدة المحفوظة محلياً عند عودة الاتصال بالإنترنت
+   * (مع تجاهل وإزالة أي تقييم حذفه المشرف لاحقاً حتى لا يعود بعد حذفه)
    */
   public async flushPendingEvaluations(): Promise<{ synced: number; remaining: number }> {
     const pending = getPendingCloudEvaluations();
@@ -1263,11 +1441,17 @@ class FirestoreRealtimeDbAdapter {
     this.isFlushingPending = true;
     try {
       let freshComps: any[] = normalizeToArray(this.memoryCache['data/competitions']);
-      const snap = await withTimeout(getDoc(doc(rawFirestore, 'appData', 'competitions')), 5000);
+      let snap;
+      try {
+        snap = await withTimeout(getDocFromServer(doc(rawFirestore, 'appData', 'competitions')), 5000);
+      } catch {
+        snap = await withTimeout(getDoc(doc(rawFirestore, 'appData', 'competitions')), 5000);
+      }
       if (snap.exists()) {
         const remoteData = snap.data();
         const remoteList = await this.hydrateCompetitionsList(
-          normalizeToArray(remoteData?.list ?? remoteData)
+          normalizeToArray(remoteData?.list ?? remoteData),
+          true
         );
         if (remoteList.length > 0) {
           freshComps = remoteList;
@@ -1278,6 +1462,20 @@ class FirestoreRealtimeDbAdapter {
         return { synced: 0, remaining: pending.length };
       }
 
+      // تصفية أي تقييمات في الطابور تم حذفها من قِبل المشرف (حماية ضد عودة التقييمات المحذوفة)
+      const activePending = pending.filter(item => {
+        const targetComp = freshComps.find((c: any) => String(c?.id) === String(item.compId));
+        return !(targetComp && isEvaluationSuppressedByTombstone(targetComp, item.newEval));
+      });
+
+      if (activePending.length !== pending.length) {
+        savePendingCloudEvaluations(activePending);
+      }
+      if (activePending.length === 0) {
+        return { synced: 0, remaining: 0 };
+      }
+
+      const affectedCompIds = new Set(activePending.map(p => String(p.compId)));
       const merged = mergeAllPendingEvaluationsIntoList(freshComps);
       const syncTime = Date.now();
       this.lastCompUpdatedAt = syncTime;
@@ -1285,31 +1483,152 @@ class FirestoreRealtimeDbAdapter {
       this.notify('data/competitions', merged);
 
       await withTimeout(
-        this.persistCompetitionListToFirestore(merged, syncTime),
+        this.persistCompetitionListToFirestore(merged, syncTime, affectedCompIds),
         8000
       );
 
-      const syncedKeys = new Set(pending.map(p => p.key));
+      const syncedKeys = new Set(activePending.map(p => p.key));
       const remaining = getPendingCloudEvaluations().filter(p => !syncedKeys.has(p.key));
       savePendingCloudEvaluations(remaining);
-      return { synced: pending.length, remaining: remaining.length };
+      return { synced: activePending.length, remaining: remaining.length };
     } catch {
       return { synced: 0, remaining: pending.length };
     } finally {
       this.isFlushingPending = false;
     }
   }
-  public async persistCompetitionsDirectly(
-    list: any[]
-  ): Promise<{ ok: boolean; byteSize: number; error?: string }> {
-    const sanitizedList = normalizeToArray(sanitizeForFirebase(list));
-    const prevSnapshot = normalizeToArray(this.memoryCache['data/competitions']);
-    const now = Date.now();
 
-    let byteSize = this.measureUtf8ByteSize({ list: sanitizedList, updatedAt: now });
+  /**
+   * حذف ذرّي وموثّق للتقييمات في قاعدة بيانات Firestore:
+   * 1. يزيل التقييمات المطابقة من الطابور المحلي فوراً.
+   * 2. يقرأ أحدث نسخة من الخادم حتى لا يمسح تقييمات مقيمين آخرين جرت في نفس اللحظة.
+   * 3. يحذف التقييمات المطلوبة ويسجّل طابع الحذف (evaluationsResetAt / deletedEvalTombstones) لمنع أي جهاز آخر من إعادتها.
+   * 4. يفرض الكتابة المباشرة لـ Firestore (دون تخطي الكاش) وينتظر تأكيد الحفظ الفعلي قبل إبلاغ المشرف بالنجاح.
+   */
+  public async deleteEvaluationsInCloud(
+    req: DeleteEvaluationsRequest
+  ): Promise<{ ok: boolean; competitions: any[]; deletedCount: number; error?: string }> {
+    purgePendingQueueForDelete(req);
+
+    // 1. قراءة أحدث نسخة سحابية من الخادم
+    let baseComps: any[] = normalizeToArray(this.memoryCache['data/competitions']);
+    if (baseComps.length === 0 && typeof window !== 'undefined') {
+      try {
+        const rawLocal = localStorage.getItem('competitions');
+        if (rawLocal) baseComps = normalizeToArray(JSON.parse(rawLocal));
+      } catch {}
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine) {
+      try {
+        let snap;
+        try {
+          snap = await withTimeout(getDocFromServer(doc(rawFirestore, 'appData', 'competitions')), 6000);
+        } catch {
+          snap = await withTimeout(getDoc(doc(rawFirestore, 'appData', 'competitions')), 6000);
+        }
+        if (snap.exists()) {
+          const remoteData = snap.data();
+          const remoteList = await this.hydrateCompetitionsList(
+            normalizeToArray(remoteData?.list ?? remoteData),
+            true
+          );
+          if (remoteList.length > 0) {
+            baseComps = remoteList;
+          }
+        }
+      } catch (readErr) {
+        console.warn('Could not read latest server list before evaluation delete, using local cache:', readErr);
+      }
+    }
+
+    const now = Date.now();
+    let deletedCount = 0;
+
+    const updatedComps = baseComps.map((c: any) => {
+      if (String(c?.id) !== String(req.compId)) return c;
+
+      const currentEvals = Array.isArray(c.evaluations) ? c.evaluations : [];
+      const toRemove = currentEvals.filter((ev: any) => matchesDeleteRequest(ev, req));
+      const remainingEvals = currentEvals.filter((ev: any) => !matchesDeleteRequest(ev, req));
+      deletedCount = toRemove.length;
+
+      const affectedParticipantIds = new Set<number>(
+        toRemove.map((ev: any) => Number(ev.participantId)).filter(Boolean)
+      );
+      if (req.mode === 'participant' && req.participantId) {
+        affectedParticipantIds.add(Number(req.participantId));
+      }
+
+      const updatedParticipants = (Array.isArray(c.participants) ? c.participants : []).map(
+        (p: any) => {
+          if (req.mode === 'all') {
+            return { ...p, isUnmemorized: false };
+          }
+          if (affectedParticipantIds.has(Number(p.id))) {
+            const remForPart = remainingEvals.filter(
+              (e: any) => Number(e.participantId) === Number(p.id)
+            );
+            const stillUnmemorized =
+              remForPart.length > 0 && remForPart.every((e: any) => Boolean(e.isUnmemorized));
+            return { ...p, isUnmemorized: stillUnmemorized };
+          }
+          return p;
+        }
+      );
+
+      let nextResetAt = c.evaluationsResetAt ? Number(c.evaluationsResetAt) : undefined;
+      let nextTombstones = pruneEvalTombstones(c.deletedEvalTombstones, now);
+
+      if (req.mode === 'all') {
+        nextResetAt = now;
+        nextTombstones = {};
+      } else {
+        for (const ev of toRemove) {
+          nextTombstones[evalPairTombstoneKey(ev.evaluatorId, ev.participantId)] = now;
+          if (ev.id !== undefined && ev.id !== null) {
+            nextTombstones[`id_${String(ev.id)}`] = now;
+          }
+        }
+        if (Array.isArray(req.targetPairs)) {
+          for (const tp of req.targetPairs) {
+            nextTombstones[evalPairTombstoneKey(tp.evaluatorId, tp.participantId)] = now;
+            if (tp.id !== undefined && tp.id !== null) {
+              nextTombstones[`id_${String(tp.id)}`] = now;
+            }
+          }
+        }
+        nextTombstones = pruneEvalTombstones(nextTombstones, now);
+      }
+
+      return sanitizeForFirebase({
+        ...c,
+        evaluations: remainingEvals,
+        participants: updatedParticipants,
+        ...(nextResetAt !== undefined ? { evaluationsResetAt: nextResetAt } : {}),
+        ...(Object.keys(nextTombstones).length > 0
+          ? { deletedEvalTombstones: nextTombstones }
+          : { deletedEvalTombstones: {} }),
+      });
+    });
+
+    const sanitizedList = normalizeToArray(sanitizeForFirebase(updatedComps));
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return {
+        ok: false,
+        competitions: baseComps,
+        deletedCount: 0,
+        error: 'أنت غير متصل بالإنترنت حالياً. يرجى الاتصال بالإنترنت لتأكيد حذف التقييمات من قاعدة البيانات السحابية.',
+      };
+    }
 
     try {
-      await this.saveSafetyBackupIfCompetitionsRemoved(prevSnapshot, sanitizedList);
+      await withTimeout(
+        this.persistCompetitionListToFirestore(sanitizedList, now, new Set([String(req.compId)])),
+        15000
+      );
+
       this.lastCompUpdatedAt = now;
       this.memoryCache['data/competitions'] = sanitizedList;
       this.notify('data/competitions', sanitizedList);
@@ -1323,10 +1642,60 @@ class FirestoreRealtimeDbAdapter {
         } catch {}
       }
 
-      const persisted = await withTimeout(
-        this.persistCompetitionListToFirestore(sanitizedList, now),
-        15000
+      return { ok: true, competitions: sanitizedList, deletedCount };
+    } catch (err: any) {
+      const msg = String(err?.message || err || 'تعذر تأكيد الحذف في قاعدة البيانات السحابية');
+      if (this.markQuotaExceededIfApplicable(err)) {
+        return {
+          ok: false,
+          competitions: baseComps,
+          deletedCount: 0,
+          error:
+            'تم بلوغ الحد الأقصى اليومي للكتابة في الباقة المجانية لفايربيس (Quota exceeded)، لذا لم يُحفظ الحذف في السحابة.',
+        };
+      }
+      return { ok: false, competitions: baseComps, deletedCount: 0, error: msg };
+    }
+  }
+
+  public async persistCompetitionsDirectly(
+    list: any[]
+  ): Promise<{ ok: boolean; byteSize: number; error?: string }> {
+    const sanitizedList = normalizeToArray(sanitizeForFirebase(list));
+    const prevSnapshot = normalizeToArray(this.memoryCache['data/competitions']);
+    const now = Date.now();
+
+    let byteSize = this.measureUtf8ByteSize({ list: sanitizedList, updatedAt: now });
+
+    try {
+      await this.saveSafetyBackupIfCompetitionsRemoved(prevSnapshot, sanitizedList);
+      const prevUpdatedAt = this.lastCompUpdatedAt;
+      this.lastCompUpdatedAt = now;
+      this.memoryCache['data/competitions'] = sanitizedList;
+      this.notify('data/competitions', sanitizedList);
+      if (broadcastChannel) {
+        try {
+          broadcastChannel.postMessage({
+            path: 'data/competitions',
+            value: sanitizedList,
+            updatedAt: now,
+          });
+        } catch {}
+      }
+
+      const forceIds = new Set<string>(
+        sanitizedList.map((c: any) => String(c?.id || '')).filter(Boolean)
       );
+      let persisted;
+      try {
+        persisted = await withTimeout(
+          this.persistCompetitionListToFirestore(sanitizedList, now, forceIds),
+          15000
+        );
+      } catch (persistErr) {
+        this.lastCompUpdatedAt = prevUpdatedAt;
+        throw persistErr;
+      }
       byteSize = persisted.byteSize;
       return { ok: true, byteSize };
     } catch (err: any) {
@@ -1357,6 +1726,10 @@ const realtimeAdapterInstance = new FirestoreRealtimeDbAdapter();
 
 export const persistCompetitionsDirectlyToCloud = (list: any[]) => {
   return realtimeAdapterInstance.persistCompetitionsDirectly(list);
+};
+
+export const deleteCompetitionEvaluationsInCloud = (req: DeleteEvaluationsRequest) => {
+  return realtimeAdapterInstance.deleteEvaluationsInCloud(req);
 };
 
 export const commitParticipantEvaluationToCloud = (
