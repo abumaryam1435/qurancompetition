@@ -422,6 +422,30 @@ export default function ParticipantEvaluation({
     return 0;
   });
 
+  // ضمان تطابق طول مصفوفة المقاطع دائماً مع عدد مقاطع المستوى (خصوصاً للمقطع الأخير)
+  useEffect(() => {
+    setSegments(prev => {
+      if (prev.length === segmentsCount) return prev;
+      return Array.from({ length: segmentsCount }).map((_, i) => {
+        const existing = prev[i];
+        if (existing) {
+          return {
+            ...existing,
+            segmentNumber: i + 1,
+            errorsCount: existing.errorsCount ? { ...existing.errorsCount } : {},
+            isUnmemorized: Boolean(existing.isUnmemorized),
+          };
+        }
+        return {
+          segmentNumber: i + 1,
+          errorsCount: {},
+          score: 0,
+          isUnmemorized: false,
+        };
+      });
+    });
+  }, [segmentsCount]);
+
   // نافذة تأكيد الخروج وحفظ النتيجة النهائية
   const [showExitConfirmModal, setShowExitConfirmModal] = useState<boolean>(false);
   const [isSavingFinal, setIsSavingFinal] = useState<boolean>(false);
@@ -561,7 +585,6 @@ export default function ParticipantEvaluation({
       if (!prev) return null;
       return (
         generated.find(p => p.passageNumber === prev.passageNumber) ||
-        generated[activeSegmentIndex] ||
         generated[0] ||
         null
       );
@@ -588,7 +611,6 @@ export default function ParticipantEvaluation({
     activeManualPassages,
     isLevelUnspecified,
     hasExactJuzsSelected,
-    activeSegmentIndex,
   ]);
 
   const handleRegeneratePassages = () => {
@@ -681,7 +703,8 @@ export default function ParticipantEvaluation({
     return resolveCompetitionErrors(comp);
   }, [comp]);
 
-  const segmentMaxScore = Number((level.maxScore / segmentsCount).toFixed(2));
+  const safeLevelMaxScore = Number(level.maxScore) > 0 ? Number(level.maxScore) : 100;
+  const segmentMaxScore = Number((safeLevelMaxScore / segmentsCount).toFixed(2));
 
   const calculateSegmentDeduction = (seg: CompetitionSegmentEvaluation) => {
     if (seg?.isUnmemorized) {
@@ -1792,6 +1815,25 @@ export default function ParticipantEvaluation({
                       </div>
                     </div>
 
+                    {/* تنبيه فوري إذا كانت أزرار الخصم معطّلة بسبب تفعيل «غير حافظ» أو قفل التقييم */}
+                    {isSegUnmem && !isReadOnly && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-700 rounded-xl px-3 py-2 text-xs font-black text-rose-800 dark:text-rose-200">
+                        <span>
+                          أزرار الخصم معطّلة لأن المقطع {toArabicDigits(idx + 1)} محدد كـ «غير حافظ» (0 / {segmentMaxScore}).
+                        </span>
+                        <button
+                          type="button"
+                          onClick={e => {
+                            e.stopPropagation();
+                            handleToggleSegmentUnmemorized(idx, false);
+                          }}
+                          className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-black transition active:scale-95 cursor-pointer shrink-0"
+                        >
+                          إلغاء «غير حافظ» وتفعيل الخصم
+                        </button>
+                      </div>
+                    )}
+
                     {/* شبكة أزرار الخصم */}
                     <div
                       className={`grid gap-2 w-full ${
@@ -2176,7 +2218,7 @@ export default function ParticipantEvaluation({
               return;
             }
             setActivePassageForMushaf(passage);
-            if (idx < segments.length) {
+            if (idx >= 0 && idx < segmentsCount) {
               setActiveSegmentIndex(idx);
             }
           }}
