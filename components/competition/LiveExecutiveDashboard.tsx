@@ -385,7 +385,7 @@ export const LiveExecutiveDashboard: React.FC<LiveExecutiveDashboardProps> = ({
       const maxScore = Number(level?.maxScore || 100);
 
       const isUnmemorized =
-        Boolean(p.isUnmemorized) ||
+        pEvals.length > 0 &&
         pEvals.some(
           ev =>
             Boolean(ev.isUnmemorized) ||
@@ -464,8 +464,8 @@ export const LiveExecutiveDashboard: React.FC<LiveExecutiveDashboardProps> = ({
       const lvlResults = demographicFiltered.filter(
         r => Number(r.levelId) === Number(lvl.id)
       );
-      const evaluated = lvlResults.filter(r => r.evaluationsCount > 0 || r.isUnmemorized);
-      const unmemorized = lvlResults.filter(r => r.isUnmemorized);
+      const evaluated = lvlResults.filter(r => r.evaluationsCount > 0);
+      const unmemorized = lvlResults.filter(r => r.evaluationsCount > 0 && r.isUnmemorized);
       const memorizedEvaluated = lvlResults
         .filter(r => r.evaluationsCount > 0 && r.averageScore !== null && !r.isUnmemorized)
         .sort((a, b) => (b.averageScore || 0) - (a.averageScore || 0));
@@ -514,7 +514,7 @@ export const LiveExecutiveDashboard: React.FC<LiveExecutiveDashboardProps> = ({
                 r => Number(r.committeeId) === Number(cm.id)
               );
               const cmEvaluated = cmParticipants.filter(
-                r => r.evaluationsCount > 0 || r.isUnmemorized
+                r => r.evaluationsCount > 0
               );
               return {
                 id: cm.id,
@@ -557,9 +557,11 @@ export const LiveExecutiveDashboard: React.FC<LiveExecutiveDashboardProps> = ({
 
     const totalParticipants = scopedResults.length;
     const evaluatedParticipants = scopedResults.filter(
-      r => r.evaluationsCount > 0 || r.isUnmemorized
+      r => r.evaluationsCount > 0
     ).length;
-    const unmemorizedParticipants = scopedResults.filter(r => r.isUnmemorized).length;
+    const unmemorizedParticipants = scopedResults.filter(
+      r => r.evaluationsCount > 0 && r.isUnmemorized
+    ).length;
     const pendingParticipants = Math.max(0, totalParticipants - evaluatedParticipants);
     const overallCompletionRate =
       totalParticipants > 0
@@ -627,8 +629,8 @@ export const LiveExecutiveDashboard: React.FC<LiveExecutiveDashboardProps> = ({
           pctCount: 0,
         };
         cur.total += 1;
-        if (r.evaluationsCount > 0 || r.isUnmemorized) cur.evaluated += 1;
-        if (r.isUnmemorized) cur.unmemorized += 1;
+        if (r.evaluationsCount > 0) cur.evaluated += 1;
+        if (r.evaluationsCount > 0 && r.isUnmemorized) cur.unmemorized += 1;
         if (r.evaluationsCount > 0 && r.percentage !== null && !r.isUnmemorized) {
           cur.pctSum += r.percentage;
           cur.pctCount += 1;

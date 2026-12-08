@@ -272,9 +272,18 @@ export function exportFullBackupToStyledExcel(options: StyledBackupExcelOptions)
       const committeeName = p.committeeId
         ? committeeMap.get(Number(p.committeeId)) || `لجنة #${p.committeeId}`
         : '-';
-      const pEvalsCount = (comp.evaluations || []).filter(
+      const pEvals = (comp.evaluations || []).filter(
         e => Number(e.participantId) === Number(p.id)
-      ).length;
+      );
+      const pEvalsCount = pEvals.length;
+      const pIsUnmemorized =
+        pEvalsCount > 0 &&
+        pEvals.some(
+          e =>
+            Boolean(e.isUnmemorized) ||
+            ((e.segments || []).length > 0 &&
+              (e.segments || []).every(s => Boolean(s.isUnmemorized)))
+        );
 
       participantRows.push({
         م: idx + 1,
@@ -290,7 +299,7 @@ export function exportFullBackupToStyledExcel(options: StyledBackupExcelOptions)
         'المقرر / الأجزاء': p.juzsOrSurahs || '-',
         'تاريخ التسجيل': p.registrationDate || '-',
         'عدد التقييمات': pEvalsCount,
-        'حالة الحفظ': p.isUnmemorized
+        'حالة الحفظ': pIsUnmemorized
           ? 'غير حافظ'
           : pEvalsCount > 0
           ? 'تم التقييم'

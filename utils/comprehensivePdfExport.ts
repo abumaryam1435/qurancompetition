@@ -102,6 +102,18 @@ function escapeHtml(val: any): string {
     .replace(/"/g, '&quot;');
 }
 
+function formatEvalDateShort(ts?: number | string | null): string {
+  if (ts === null || ts === undefined || ts === '') return '-';
+  const num = Number(ts);
+  const d =
+    Number.isFinite(num) && num > 0 ? new Date(num) : new Date(String(ts));
+  if (Number.isNaN(d.getTime())) return '-';
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
 /**
  * تقسيم المتسابقين إلى دفعات صفحات بحيث لا ينقسم سجل أي متسابق (مهما كان عدد مقيميه) بين صفحتين أبداً
  */
@@ -136,15 +148,15 @@ function computeMergedColumnWidths(maxSegments: number): number[] {
   const evSegW = maxSegments <= 5 ? 27 : 24;
   const avgSegW = maxSegments <= 5 ? 34 : 29;
 
-  // أعمدة بيانات المتسابق (13): م، المركز، الترتيب العام، رقم الطلب، الاسم(مرن)، المدني، الهاتف، الجنس، الولاية، المستوى(مرن)، المقرر(مرن)، التاريخ، العظمى
-  const fixedG1 = [24, 46, 38, 84, 0, 54, 54, 28, 42, 0, 0, 64, 42];
-  // أعمدة التقييم التفصيلية (4 + maxSegments): المقيم(مرن)، م1..مN، خصم، درجة، ملاحظات(مرن)
-  const fixedG2 = [0, ...Array(maxSegments).fill(evSegW), 38, 44, 0];
+  // أعمدة بيانات المتسابق (13): م، المركز، الترتيب العام، رقم الطلب، الاسم(مرن)، المدني، الهاتف، الجنس، الولاية، المستوى(مرن)، المقرر(مرن)، تاريخ التسجيل، العظمى
+  const fixedG1 = [24, 46, 38, 78, 0, 54, 54, 28, 42, 0, 0, 60, 42];
+  // أعمدة التقييم التفصيلية (5 + maxSegments): المقيم(مرن)، تاريخ التقييم، م1..مN، خصم، درجة، ملاحظات(مرن)
+  const fixedG2 = [0, 60, ...Array(maxSegments).fill(evSegW), 38, 44, 0];
   // أعمدة الخلاصة (8 + maxSegments): متوسط م1..مN، عدد، أعلى، أدنى، الفارق، متوسط الخصم، النهائية، النسبة، التقدير
-  const fixedG3 = [...Array(maxSegments).fill(avgSegW), 42, 36, 36, 32, 38, 52, 42, 58];
+  const fixedG3 = [...Array(maxSegments).fill(avgSegW), 36, 36, 36, 32, 38, 52, 42, 58];
 
   const fixedSum = [...fixedG1, ...fixedG2, ...fixedG3].reduce((a, b) => a + b, 0);
-  const flexRemaining = Math.max(240, TARGET_INNER_WIDTH - fixedSum);
+  const flexRemaining = Math.max(200, TARGET_INNER_WIDTH - fixedSum);
   const flexWeights = [132, 92, 82, 90, 76]; // الاسم الكامل، مستوى المشاركة، المقرر/الأجزاء، المقيم المعتمد، ملاحظات المقيم
   const weightSum = flexWeights.reduce((a, b) => a + b, 0);
   const flexWidths = flexWeights.map(w => Math.floor((flexRemaining * w) / weightSum));
@@ -221,7 +233,7 @@ function buildMergedTablePageHtml(params: {
   let rowsHtml = '';
 
   if (pageResults.length === 0) {
-    const totalCols = 13 + (4 + maxSegments) + (8 + maxSegments);
+    const totalCols = 13 + (5 + maxSegments) + (8 + maxSegments);
     rowsHtml = `
       <tr>
         <td colspan="${totalCols}" style="padding:24px;text-align:center;font-weight:800;font-size:13px;color:#64748B;background:#F8FAFC;border:1px solid #CBD5E1;">
@@ -369,6 +381,7 @@ function buildMergedTablePageHtml(params: {
         const regDateShort = r.participant?.registrationDate
           ? String(r.participant.registrationDate).split(' ')[0]
           : '-';
+        const evEvalDateShort = ev ? formatEvalDateShort(ev.timestamp) : '-';
 
         rowsHtml += `
           <tr>
@@ -397,6 +410,7 @@ function buildMergedTablePageHtml(params: {
             }
 
             <td style="padding:4px 4px;text-align:right;vertical-align:middle;background:${evRowBg};color:#1E3A8A;font-weight:800;border-left:1px solid #93C5FD;border-bottom:${bottomBorder};box-sizing:border-box;overflow:hidden;word-wrap:break-word;font-size:10px;">${escapeHtml(evName)}</td>
+            <td style="padding:4px 2px;text-align:center;vertical-align:middle;background:${evRowBg};color:#1E3A8A;font-weight:700;border-left:1px solid #93C5FD;border-bottom:${bottomBorder};box-sizing:border-box;font-size:9px;white-space:nowrap;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;white-space:nowrap;">${escapeHtml(evEvalDateShort)}</span></td>
             ${evSegCellsHtml}
             <td style="padding:4px 2px;text-align:center;vertical-align:middle;background:${evRowBg};color:#BE123C;font-weight:800;border-left:1px solid #93C5FD;border-bottom:${bottomBorder};box-sizing:border-box;font-size:10px;">${escapeHtml(evDeduction)}</td>
             <td style="padding:4px 2px;text-align:center;vertical-align:middle;background:${evScoreBg};color:#0C4A6E;font-weight:900;border-left:1px solid #93C5FD;border-bottom:${bottomBorder};box-sizing:border-box;font-size:10px;">${
@@ -506,7 +520,7 @@ function buildMergedTablePageHtml(params: {
               <th colspan="13" style="padding:6px 8px;text-align:center;background:${palette.studentHeaderBg};color:#FDE68A;font-size:11px;font-weight:900;border-left:2px solid #F59E0B;border-bottom:1px solid #334155;box-sizing:border-box;">
                 أولاً: بيانات المتسابق الأساسية والمستوى (خلايا مدمجة لكل متسابق)
               </th>
-              <th colspan="${4 + maxSegments}" style="padding:6px 8px;text-align:center;background:${palette.evalHeaderBg};color:#FFFFFF;font-size:11px;font-weight:900;border-left:2px solid #F59E0B;border-bottom:1px solid #334155;box-sizing:border-box;">
+              <th colspan="${5 + maxSegments}" style="padding:6px 8px;text-align:center;background:${palette.evalHeaderBg};color:#FFFFFF;font-size:11px;font-weight:900;border-left:2px solid #F59E0B;border-bottom:1px solid #334155;box-sizing:border-box;">
                 ثانياً: بيانات التقييم التفصيلية لكل مقيم (خلايا مقسمة — كل مقيم في صف مستقل)
               </th>
               <th colspan="${8 + maxSegments}" style="padding:6px 8px;text-align:center;background:${palette.summaryHeaderBg};color:#FEF3C7;font-size:11px;font-weight:900;border-left:none;border-bottom:1px solid #334155;box-sizing:border-box;">
@@ -529,6 +543,7 @@ function buildMergedTablePageHtml(params: {
               <th style="padding:5px 2px;text-align:center;background:#1E293B;border-left:2px solid #F59E0B;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9px;">الدرجة العظمى</th>
 
               <th style="padding:5px 4px;text-align:right;background:#1D4ED8;color:#FEF08A;border-left:1px solid #93C5FD;border-bottom:2px solid #0F172A;box-sizing:border-box;">المقيم المعتمد</th>
+              <th style="padding:5px 2px;text-align:center;background:#1D4ED8;border-left:1px solid #93C5FD;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9px;">تاريخ التقييم</th>
               ${evalSegHeadersHtml}
               <th style="padding:5px 2px;text-align:center;background:#1D4ED8;border-left:1px solid #93C5FD;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9px;">خصم المقيم</th>
               <th style="padding:5px 2px;text-align:center;background:#1E3A8A;color:#FEF08A;border-left:1px solid #93C5FD;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9px;">درجة المقيم</th>

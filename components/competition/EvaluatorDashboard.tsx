@@ -382,7 +382,11 @@ export default function EvaluatorDashboard({
         comp.id,
         evaluator.id,
         p.id,
-        segmentsCount
+        segmentsCount,
+        {
+          evaluationsResetAt: comp.evaluationsResetAt,
+          deletedEvalTombstones: comp.deletedEvalTombstones,
+        }
       );
     }
     return map;
@@ -390,6 +394,8 @@ export default function EvaluatorDashboard({
     myLevelParticipants,
     comp.levels,
     comp.id,
+    comp.evaluationsResetAt,
+    comp.deletedEvalTombstones,
     evaluator.id,
     selectedParticipantId,
     syncTick,
@@ -865,9 +871,14 @@ export default function EvaluatorDashboard({
               );
 
               const isStudentUnmemorized =
-                p.isUnmemorized ||
-                myEval?.isUnmemorized ||
-                allStudentEvals.some(ev => ev.isUnmemorized);
+                allStudentEvals.length > 0 &&
+                (Boolean(myEval?.isUnmemorized) ||
+                  allStudentEvals.some(
+                    ev =>
+                      Boolean(ev.isUnmemorized) ||
+                      ((ev.segments || []).length > 0 &&
+                        (ev.segments || []).every(s => Boolean(s.isUnmemorized)))
+                  ));
 
               const isEditAllowed = (evaluator.allowedEditLevelIds || [])
                 .map(Number)

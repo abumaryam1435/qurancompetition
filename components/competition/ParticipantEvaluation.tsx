@@ -277,12 +277,34 @@ export default function ParticipantEvaluation({
       const raw = localStorage.getItem(draftStorageKey);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object') return parsed as LocalEvaluationDraft;
+      if (parsed && typeof parsed === 'object') {
+        const draftTs = Number(parsed.updatedAt || 0);
+        const resetAt = Number(currentComp.evaluationsResetAt || 0);
+        const pairKey = `${Number(evaluator.id)}_${Number(participant.id)}`;
+        const pairDeletedAt = Number(
+          currentComp.deletedEvalTombstones?.[pairKey] || 0
+        );
+        const cutoff = Math.max(resetAt, pairDeletedAt);
+        if (cutoff > 0 && draftTs <= cutoff) {
+          try {
+            localStorage.removeItem(draftStorageKey);
+          } catch {}
+          return null;
+        }
+        return parsed as LocalEvaluationDraft;
+      }
     } catch {
       // ignore localStorage read errors
     }
     return null;
-  }, [draftStorageKey, isReadOnly]);
+  }, [
+    draftStorageKey,
+    isReadOnly,
+    currentComp.evaluationsResetAt,
+    currentComp.deletedEvalTombstones,
+    evaluator.id,
+    participant.id,
+  ]);
 
   // ترتيب المتسابق الموحد داخل نفس المستوى (0 للمتسابق الأول، 1 للثاني، 2 للثالث...)
   // لضمان ظهور نفس المقاطع تماماً لدى جميع المقيمين لنفس المتسابق، مع اختلافها من متسابق لآخر

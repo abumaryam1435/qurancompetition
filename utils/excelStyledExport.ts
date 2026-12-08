@@ -415,6 +415,18 @@ export function createComprehensiveMergedSheet(
     ...results.map(r => Number(r.segmentsCount || 3))
   );
 
+  const formatEvalDateForExcel = (ts?: number | string | null): string => {
+    if (ts === null || ts === undefined || ts === '') return '-';
+    const num = Number(ts);
+    const d =
+      Number.isFinite(num) && num > 0 ? new Date(num) : new Date(String(ts));
+    if (Number.isNaN(d.getTime())) return '-';
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+  };
+
   // المجموعة 1: بيانات المتسابق (مدمجة عمودياً لكل متسابق)
   const studentHeaders = [
     'م',
@@ -439,6 +451,7 @@ export function createComprehensiveMergedSheet(
   );
   const evaluatorHeaders = [
     'المقيم المعتمد',
+    'تاريخ التقييم',
     ...evaluatorSegmentHeaders,
     'خصم المقيم',
     'درجة المقيم',
@@ -620,6 +633,7 @@ export function createComprehensiveMergedSheet(
             : Math.max(0, Number(((r.maxScore || 100) - evScore).toFixed(2)));
           evaluatorValues = [
             evName,
+            formatEvalDateForExcel(ev.timestamp),
             ...segCells,
             evDeduction,
             ev.isUnmemorized ? 'غير حافظ (0)' : evScore,
@@ -628,6 +642,7 @@ export function createComprehensiveMergedSheet(
         } else {
           evaluatorValues = [
             'بانتظار التقييم',
+            '-',
             ...Array.from({ length: maxSegments }, () => '-'),
             '-',
             'لم يقيم',
@@ -695,6 +710,7 @@ export function createComprehensiveMergedSheet(
     if (cIdx === 11) return { wch: 18 }; // تاريخ التسجيل
     if (cIdx === 12) return { wch: 12 }; // الدرجة العظمى
     if (cIdx === evalColStart) return { wch: 24 }; // المقيم المعتمد
+    if (cIdx === evalColStart + 1) return { wch: 15 }; // تاريخ التقييم
     if (cIdx === evalColEnd) return { wch: 26 }; // ملاحظات المقيم
     if (h.includes('الدرجة النهائية')) return { wch: 20 };
     if (h.includes('التقدير')) return { wch: 22 };

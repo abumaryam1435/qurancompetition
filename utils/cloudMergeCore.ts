@@ -317,20 +317,56 @@ export const applyDeleteEvaluationOpToCompetitions = (
   return normalizeToArraySafe(competitions).map((comp: any) => {
     if (String(comp?.id) !== String(req.compId)) return comp;
     const currentEvals = Array.isArray(comp.evaluations) ? comp.evaluations : [];
+    const removedEvals = currentEvals.filter((ev: any) => matchesDeleteOp(ev, req));
     const nextEvals = currentEvals.filter((ev: any) => !matchesDeleteOp(ev, req));
     const prevTombstones = pruneEvalTombstonesMap(comp.deletedEvalTombstones, now);
     const nextTombstones: Record<string, number> = { ...prevTombstones };
+
+    const affectedParticipantIds = new Set<number>(
+      removedEvals.map((ev: any) => Number(ev.participantId)).filter(Boolean)
+    );
+    if (req.mode === 'participant' && req.participantId) {
+      affectedParticipantIds.add(Number(req.participantId));
+    }
+    if (Array.isArray(req.targetPairs)) {
+      req.targetPairs.forEach(tp => {
+        if (tp.participantId) affectedParticipantIds.add(Number(tp.participantId));
+      });
+    }
+
+    const updatedParticipants = (Array.isArray(comp.participants) ? comp.participants : []).map(
+      (p: any) => {
+        if (req.mode === 'all') {
+          return p?.isUnmemorized ? { ...p, isUnmemorized: false } : p;
+        }
+        if (affectedParticipantIds.has(Number(p?.id))) {
+          const remForPart = nextEvals.filter(
+            (e: any) => Number(e.participantId) === Number(p.id)
+          );
+          const stillUnmemorized =
+            remForPart.length > 0 &&
+            remForPart.some(
+              (e: any) =>
+                Boolean(e.isUnmemorized) ||
+                ((e.segments || []).length > 0 &&
+                  (e.segments || []).every((s: any) => Boolean(s.isUnmemorized)))
+            );
+          return Boolean(p?.isUnmemorized) === stillUnmemorized
+            ? p
+            : { ...p, isUnmemorized: stillUnmemorized };
+        }
+        return p;
+      }
+    );
 
     let nextResetAt = Number(comp.evaluationsResetAt || 0) || undefined;
     if (req.mode === 'all') {
       nextResetAt = Math.max(Number(nextResetAt || 0), now);
     } else {
-      currentEvals.forEach((ev: any) => {
-        if (matchesDeleteOp(ev, req)) {
-          nextTombstones[evalPairTombstoneKey(ev.evaluatorId, ev.participantId)] = now;
-          if (ev.id !== undefined && ev.id !== null) {
-            nextTombstones[`id_${String(ev.id)}`] = now;
-          }
+      removedEvals.forEach((ev: any) => {
+        nextTombstones[evalPairTombstoneKey(ev.evaluatorId, ev.participantId)] = now;
+        if (ev.id !== undefined && ev.id !== null) {
+          nextTombstones[`id_${String(ev.id)}`] = now;
         }
       });
       if (Array.isArray(req.targetPairs)) {
@@ -355,6 +391,7 @@ export const applyDeleteEvaluationOpToCompetitions = (
 
     return {
       ...comp,
+      participants: updatedParticipants,
       evaluations: nextEvals,
       ...(nextResetAt !== undefined ? { evaluationsResetAt: nextResetAt } : {}),
       ...(Object.keys(nextTombstones).length > 0

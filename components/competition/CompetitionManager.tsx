@@ -10437,6 +10437,7 @@ function CompetitionReports({
   const [filterCivilIds, setFilterCivilIds] = useState<string[]>([]);
   const [filterPhones, setFilterPhones] = useState<string[]>([]);
   const [filterRegDates, setFilterRegDates] = useState<string[]>([]);
+  const [filterEvalDates, setFilterEvalDates] = useState<string[]>([]);
   const [filterEvaluators, setFilterEvaluators] = useState<string[]>([]);
   const [filterGrades, setFilterGrades] = useState<string[]>([]);
   const [showMobileReportFilters, setShowMobileReportFilters] = useState<boolean>(true);
@@ -10489,6 +10490,33 @@ function CompetitionReports({
       e => Number(e.id) === Number(evaluatorId)
     );
     return found?.name || fallbackName || `مقيم #${evaluatorId}`;
+  };
+
+  // دالة مساعدة لتنسيق تاريخ التقييم بشكل موحد (YYYY-MM-DD)
+  const formatEvaluationDateOnly = (ts?: number | string | null): string => {
+    if (ts === null || ts === undefined || ts === '') return '-';
+    const num = Number(ts);
+    const d =
+      Number.isFinite(num) && num > 0 ? new Date(num) : new Date(String(ts));
+    if (Number.isNaN(d.getTime())) return '-';
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+  };
+
+  const formatEvaluationDateTime = (ts?: number | string | null): string => {
+    if (ts === null || ts === undefined || ts === '') return '-';
+    const num = Number(ts);
+    const d =
+      Number.isFinite(num) && num > 0 ? new Date(num) : new Date(String(ts));
+    if (Number.isNaN(d.getTime())) return '-';
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mi = String(d.getMinutes()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd} ${hh}:${mi}`;
   };
 
   // قائمة المقيمين الشاملة (المسجلين + أي مقيم وردت له تقييمات مرصودة)
@@ -10558,7 +10586,7 @@ function CompetitionReports({
       const segmentsCount = Math.max(1, Number(level?.segmentsCount || 5));
 
       const isUnmemorized =
-        Boolean(p.isUnmemorized) ||
+        pEvals.length > 0 &&
         pEvals.some(
           ev =>
             Boolean(ev.isUnmemorized) ||
@@ -10630,6 +10658,18 @@ function CompetitionReports({
         pEvals.length > 0
       );
 
+      const validEvalTimestamps = pEvals
+        .map(ev => Number(ev.timestamp || 0))
+        .filter(ts => Number.isFinite(ts) && ts > 0);
+      const latestEvaluationTimestamp =
+        validEvalTimestamps.length > 0 ? Math.max(...validEvalTimestamps) : null;
+      const evaluationDateDisplay = formatEvaluationDateOnly(
+        latestEvaluationTimestamp
+      );
+      const evaluationDateTimeDisplay = formatEvaluationDateTime(
+        latestEvaluationTimestamp
+      );
+
       return {
         participant: p,
         level,
@@ -10649,6 +10689,9 @@ function CompetitionReports({
         evaluations: pEvals,
         isUnmemorized,
         gradeInfo,
+        latestEvaluationTimestamp,
+        evaluationDateDisplay,
+        evaluationDateTimeDisplay,
         rankInLevel: null as number | null,
         overallRank: null as number | null,
       };
@@ -10726,6 +10769,21 @@ function CompetitionReports({
       ).length,
     }));
 
+    const evalDateCountMap = new Map<string, number>();
+    allResults.forEach(r => {
+      const datesForParticipant = new Set<string>();
+      r.evaluations.forEach(ev => {
+        const dStr = formatEvaluationDateOnly(ev.timestamp);
+        if (dStr !== '-') datesForParticipant.add(dStr);
+      });
+      datesForParticipant.forEach(dStr => {
+        evalDateCountMap.set(dStr, (evalDateCountMap.get(dStr) || 0) + 1);
+      });
+    });
+    const evalDateOptions = Array.from(evalDateCountMap.entries())
+      .sort((a, b) => b[0].localeCompare(a[0]))
+      .map(([value, count]) => ({ value, label: value, count }));
+
     return {
       levels: levelOptions,
       wilayats: countMap(r => r.participant.wilayat || 'غير محدد'),
@@ -10739,6 +10797,7 @@ function CompetitionReports({
           ? r.participant.registrationDate.split(' ')[0]
           : ''
       ),
+      evalDates: evalDateOptions,
       evaluators: evaluatorOptions,
       grades: countMap(r => r.gradeInfo.label),
     };
@@ -10753,6 +10812,7 @@ function CompetitionReports({
     filterCivilIds.length > 0 ||
     filterPhones.length > 0 ||
     filterRegDates.length > 0 ||
+    filterEvalDates.length > 0 ||
     filterEvaluators.length > 0 ||
     filterGrades.length > 0 ||
     selectedLevelId !== 'all' ||
@@ -10768,6 +10828,7 @@ function CompetitionReports({
     filterCivilIds,
     filterPhones,
     filterRegDates,
+    filterEvalDates,
     filterEvaluators,
     filterGrades,
   ].filter(arr => arr.length > 0).length;
@@ -10781,6 +10842,7 @@ function CompetitionReports({
     setFilterCivilIds([]);
     setFilterPhones([]);
     setFilterRegDates([]);
+    setFilterEvalDates([]);
     setFilterEvaluators([]);
     setFilterGrades([]);
     setSelectedLevelId('all');
@@ -10854,6 +10916,12 @@ function CompetitionReports({
           : '';
         if (!filterRegDates.includes(d)) return false;
       }
+      if (filterEvalDates.length > 0) {
+        const matchesEvalDate = r.evaluations.some(ev =>
+          filterEvalDates.includes(formatEvaluationDateOnly(ev.timestamp))
+        );
+        if (!matchesEvalDate) return false;
+      }
       if (
         filterGrades.length > 0 &&
         !filterGrades.includes(r.gradeInfo.label)
@@ -10869,7 +10937,9 @@ function CompetitionReports({
           (r.participant.phone || '').toLowerCase().includes(q) ||
           (r.participant.wilayat || '').toLowerCase().includes(q) ||
           (r.participant.gender || '').toLowerCase().includes(q) ||
-          (r.level?.name || '').toLowerCase().includes(q);
+          (r.level?.name || '').toLowerCase().includes(q) ||
+          (r.evaluationDateDisplay !== '-' &&
+            r.evaluationDateDisplay.toLowerCase().includes(q));
         if (!matchesAny) return false;
       }
       return true;
@@ -10887,6 +10957,7 @@ function CompetitionReports({
     filterCivilIds,
     filterPhones,
     filterRegDates,
+    filterEvalDates,
     filterGrades,
     searchQuery,
   ]);
@@ -11429,6 +11500,7 @@ function CompetitionReports({
       row['النسبة المئوية'] =
         r.percentage !== null && !r.isUnmemorized ? `${r.percentage}%` : '-';
       row['التقدير العام'] = r.gradeInfo.label;
+      row['تاريخ التقييم'] = r.evaluationDateDisplay || '-';
       row['وقت وتاريخ التسجيل'] = r.participant.registrationDate || '-';
 
       return row;
@@ -12446,6 +12518,13 @@ function CompetitionReports({
             onChange={setFilterRegDates}
             placeholder="ابحث بتاريخ التسجيل..."
           />
+          <MultiSelectFilterDropdown
+            label="تاريخ التقييم"
+            options={filterOptionsMap.evalDates}
+            selectedValues={filterEvalDates}
+            onChange={setFilterEvalDates}
+            placeholder="ابحث بتاريخ التقييم..."
+          />
         </div>
       </div>
 
@@ -12799,7 +12878,7 @@ function CompetitionReports({
                                     بيانات المتسابق والمقرر القرآني
                                   </th>
                                   <th
-                                    colSpan={levelSegmentsCount + 1}
+                                    colSpan={levelSegmentsCount + 2}
                                     className="p-2 text-center border-l border-white/15 bg-[#12264A]"
                                   >
                                     تفصيل درجات المقاطع ورصد المقيمين
@@ -12841,6 +12920,9 @@ function CompetitionReports({
                                   )}
                                   <th className="p-2.5 border-l border-white/15 min-w-[155px] bg-[#1D3F7A]">
                                     درجات المقيمين
+                                  </th>
+                                  <th className="p-2 text-center border-l border-white/15 w-24 bg-[#1D3F7A] whitespace-nowrap">
+                                    تاريخ التقييم
                                   </th>
                                   <th className="p-2 text-center border-l border-white/15 w-16">
                                     العظمى
@@ -12989,6 +13071,19 @@ function CompetitionReports({
                                         )}
                                       </td>
 
+                                      <td
+                                        className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-mono text-[11px] text-slate-700 dark:text-slate-300 whitespace-nowrap"
+                                        title={
+                                          w.evaluationDateTimeDisplay !== '-'
+                                            ? w.evaluationDateTimeDisplay
+                                            : undefined
+                                        }
+                                      >
+                                        <span dir="ltr" className="inline-block tabular-nums">
+                                          {w.evaluationDateDisplay}
+                                        </span>
+                                      </td>
+
                                       <td className="p-2 text-center border-l border-slate-200 dark:border-slate-800 text-xs font-black text-slate-600 dark:text-slate-400">
                                         {w.maxScore}
                                       </td>
@@ -13036,7 +13131,7 @@ function CompetitionReports({
                                 <tfoot>
                                   <tr className="bg-slate-100 dark:bg-slate-800/90 border-t-2 border-[#09152C]/30 font-black text-xs text-slate-900 dark:text-amber-200">
                                     <td
-                                      colSpan={6 + levelSegmentsCount + 1}
+                                      colSpan={6 + levelSegmentsCount + 2}
                                       className="p-2.5 text-left border-l border-slate-300 dark:border-slate-700"
                                     >
                                       خلاصة متوسط أداء الحافظين في {lvl.name} (
@@ -13246,7 +13341,7 @@ function CompetitionReports({
                           أولاً: بيانات المتسابق الأساسية والمقرر القرآني (خلايا مدمجة لكل متسابق)
                         </th>
                         <th
-                          colSpan={4 + maxSegs}
+                          colSpan={5 + maxSegs}
                           className="p-2.5 text-center bg-[#1D4ED8] text-white border-l-2 border-amber-400"
                         >
                           ثانياً: بيانات التقييم التفصيلية لكل مقيم (خلايا مقسمة — كل مقيم في صف مستقل)
@@ -13305,6 +13400,9 @@ function CompetitionReports({
                         {/* أعمدة تقييمات كل مقيم المقسمة */}
                         <th className="p-2 text-right bg-[#1E40AF] border-l border-white/15 min-w-[125px] text-amber-200">
                           المقيم المعتمد
+                        </th>
+                        <th className="p-2 text-center bg-[#1E40AF] border-l border-white/15 w-20 whitespace-nowrap">
+                          تاريخ التقييم
                         </th>
                         {Array.from({ length: maxSegs }, (_, sIdx) => (
                           <th
@@ -13554,6 +13652,19 @@ function CompetitionReports({
                                   )}
                                 </td>
 
+                                <td
+                                  className={`p-2 text-center align-middle border-l border-sky-200 dark:border-slate-700 font-mono text-[10px] text-slate-700 dark:text-slate-300 whitespace-nowrap ${evRowBg}`}
+                                  title={
+                                    ev?.timestamp
+                                      ? formatEvaluationDateTime(ev.timestamp)
+                                      : undefined
+                                  }
+                                >
+                                  <span dir="ltr" className="inline-block tabular-nums">
+                                    {ev ? formatEvaluationDateOnly(ev.timestamp) : '-'}
+                                  </span>
+                                </td>
+
                                 {Array.from({ length: maxSegs }, (_, segIdx) => {
                                   if (segIdx >= (r.segmentsCount || maxSegs)) {
                                     return (
@@ -13759,7 +13870,7 @@ function CompetitionReports({
                       <tbody>
                         <tr>
                           <td
-                            colSpan={23 + maxSegs * 2}
+                            colSpan={24 + maxSegs * 2}
                             className="p-8 text-center text-slate-500 font-black text-sm"
                           >
                             لا توجد بيانات مطابقة للبحث أو الفلترة الحالية
@@ -13959,7 +14070,7 @@ function CompetitionReports({
                       درجات المقيمين المرصودة لكل متسابق (مرتبة حسب كل مقيم)
                     </th>
                     <th
-                      colSpan={6}
+                      colSpan={7}
                       className="p-2.5 text-center bg-[#09152C]"
                     >
                       حساب المتوسط لكل متسابق بين المقيمين والتقدير النهائي
@@ -14011,6 +14122,9 @@ function CompetitionReports({
                       </th>
                     )}
 
+                    <th className="p-2 text-center border-l border-white/15 w-24 whitespace-nowrap">
+                      تاريخ التقييم
+                    </th>
                     <th className="p-2 text-center border-l border-white/15 w-16">
                       عدد المقيمين
                     </th>
@@ -14174,6 +14288,19 @@ function CompetitionReports({
                           </td>
                         )}
 
+                        <td
+                          className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-mono text-[11px] text-slate-700 dark:text-slate-300 whitespace-nowrap"
+                          title={
+                            r.evaluationDateTimeDisplay !== '-'
+                              ? r.evaluationDateTimeDisplay
+                              : undefined
+                          }
+                        >
+                          <span dir="ltr" className="inline-block tabular-nums">
+                            {r.evaluationDateDisplay}
+                          </span>
+                        </td>
+
                         <td className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-black">
                           <span
                             className={`px-2 py-0.5 rounded-lg text-[11px] ${
@@ -14255,7 +14382,7 @@ function CompetitionReports({
                   {evaluatorAverageRows.length === 0 && (
                     <tr>
                       <td
-                        colSpan={14 + Math.max(1, activeEvaluatorsList.length)}
+                        colSpan={15 + Math.max(1, activeEvaluatorsList.length)}
                         className="p-8 text-center text-slate-500 font-black text-sm"
                       >
                         لا توجد بيانات مطابقة لنطاق الفلترة المختار حالياً
@@ -14325,7 +14452,7 @@ function CompetitionReports({
                       )}
 
                       <td
-                        colSpan={4}
+                        colSpan={5}
                         className="p-2.5 text-left border-l border-slate-300 dark:border-slate-700"
                       >
                         المتوسط العام المعتمد:
@@ -14577,7 +14704,7 @@ function CompetitionReports({
                       بيانات المتسابق الكاملة والمستوى القرآني
                     </th>
                     <th
-                      colSpan={3}
+                      colSpan={4}
                       className="p-2.5 text-center border-l border-white/15 bg-[#12264A]"
                     >
                       تفصيل درجات المقيمين ومتوسطات المقاطع
@@ -14630,6 +14757,9 @@ function CompetitionReports({
                     </th>
                     <th className="p-2.5 border-l border-white/15 min-w-[155px] bg-[#1D3F7A]">
                       متوسطات المقاطع
+                    </th>
+                    <th className="p-2 text-center border-l border-white/15 w-24 bg-[#1D3F7A] whitespace-nowrap">
+                      تاريخ التقييم
                     </th>
                     <th className="p-2 text-center border-l border-white/15 w-16">
                       العظمى
@@ -14842,6 +14972,20 @@ function CompetitionReports({
                           )}
                         </td>
 
+                        {/* تاريخ التقييم */}
+                        <td
+                          className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-mono text-[11px] text-slate-700 dark:text-slate-300 whitespace-nowrap"
+                          title={
+                            r.evaluationDateTimeDisplay !== '-'
+                              ? r.evaluationDateTimeDisplay
+                              : undefined
+                          }
+                        >
+                          <span dir="ltr" className="inline-block tabular-nums">
+                            {r.evaluationDateDisplay}
+                          </span>
+                        </td>
+
                         {/* الدرجة العظمى */}
                         <td className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-black text-slate-600 dark:text-slate-400">
                           {r.maxScore}
@@ -14949,7 +15093,7 @@ function CompetitionReports({
                   {filteredResults.length === 0 && (
                     <tr>
                       <td
-                        colSpan={18}
+                        colSpan={19}
                         className="p-8 text-center text-slate-500 font-black text-sm"
                       >
                         لا توجد نتائج مطابقة للبحث أو التصفية الحالية
@@ -15689,6 +15833,17 @@ function CompetitionReports({
                       <span className="text-slate-500">وقت وتاريخ التسجيل: </span>
                       <span className="font-black font-mono text-slate-800">
                         {certParticipant.participant.registrationDate}
+                      </span>
+                    </div>
+                  )}
+                  {certParticipant.evaluationDateDisplay !== '-' && (
+                    <div>
+                      <span className="text-slate-500">تاريخ التقييم: </span>
+                      <span
+                        dir="ltr"
+                        className="inline-block font-black font-mono tabular-nums text-emerald-800"
+                      >
+                        {certParticipant.evaluationDateDisplay}
                       </span>
                     </div>
                   )}
