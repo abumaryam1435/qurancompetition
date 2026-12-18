@@ -15,6 +15,10 @@ import {
 import { getAuth, Auth } from 'firebase/auth';
 import firebaseAppletConfig from '../firebase-applet-config.json';
 import type { Competition, DeletedCompetitionBackupMeta } from '../types';
+import {
+  reconcileEvaluationForCompetition,
+  reconcileLegacyParticipantIdForComp,
+} from './cloudMergeCore';
 
 export enum OperationType {
   CREATE = 'create',
@@ -811,8 +815,9 @@ const mergeEvaluationsArraysUnique = (arrays: any[][], compForTombstone?: any): 
   const byPair = new Map<string, any>();
   for (const arr of arrays) {
     if (!Array.isArray(arr)) continue;
-    for (const ev of arr) {
-      if (!ev || ev.participantId === undefined || ev.evaluatorId === undefined) continue;
+    for (const rawEv of arr) {
+      if (!rawEv || rawEv.participantId === undefined || rawEv.evaluatorId === undefined) continue;
+      const ev = compForTombstone ? reconcileEvaluationForCompetition(compForTombstone, rawEv) : rawEv;
       if (compForTombstone && isEvaluationSuppressedByTombstone(compForTombstone, ev)) {
         continue;
       }
@@ -894,13 +899,25 @@ const mergeSingleEvalIntoCompetitionsList = (
 ): any[] => {
   return comps.map((c: any) => {
     if (String(c?.id) !== String(compId)) return c;
-    if (respectTombstones && isEvaluationSuppressedByTombstone(c, cleanEval)) {
+    const reconciledEval = reconcileEvaluationForCompetition(c, cleanEval);
+    if (respectTombstones && isEvaluationSuppressedByTombstone(c, reconciledEval)) {
       return c;
     }
-    const currentEvals = mergeEvaluationIntoArray(c.evaluations, cleanEval);
+    const currentEvals = mergeEvaluationIntoArray(c.evaluations, reconciledEval);
+    const reconciledPatch = participantPatch
+      ? {
+          ...participantPatch,
+          participantId: reconcileLegacyParticipantIdForComp(
+            c,
+            participantPatch.participantId,
+            reconciledEval?.levelId,
+            reconciledEval?.participantName
+          ),
+        }
+      : undefined;
     const { participants: updatedParticipants } = applyParticipantPatchToArray(
       c.participants,
-      participantPatch
+      reconciledPatch
     );
 
     return {
@@ -971,25 +988,45 @@ const mergeAllPendingEvaluationsIntoList = (comps: any[]): any[] => {
   if (pending.length === 0) return comps;
   let merged = [...comps];
   const validPending: PendingCloudEvaluationItem[] = [];
-  let droppedAny = false;
+  let queueModified = false;
 
   for (const item of pending) {
     const targetComp = merged.find((c: any) => String(c?.id) === String(item.compId));
-    if (targetComp && isEvaluationSuppressedByTombstone(targetComp, item.newEval)) {
-      droppedAny = true;
+    const reconciledEval = targetComp
+      ? reconcileEvaluationForCompetition(targetComp, item.newEval)
+      : item.newEval;
+    if (targetComp && isEvaluationSuppressedByTombstone(targetComp, reconciledEval)) {
+      queueModified = true;
       continue;
     }
-    validPending.push(item);
+    let effectiveItem = item;
+    if (targetComp && Number(reconciledEval?.participantId) !== Number(item.newEval?.participantId)) {
+      queueModified = true;
+      effectiveItem = {
+        ...item,
+        key: `${item.compId}_${reconciledEval.evaluatorId}_${reconciledEval.participantId}`,
+        newEval: reconciledEval,
+        ...(item.participantPatch
+          ? {
+              participantPatch: {
+                ...item.participantPatch,
+                participantId: reconciledEval.participantId,
+              },
+            }
+          : {}),
+      };
+    }
+    validPending.push(effectiveItem);
     merged = mergeSingleEvalIntoCompetitionsList(
       merged,
-      item.compId,
-      item.newEval,
-      item.participantPatch,
+      effectiveItem.compId,
+      effectiveItem.newEval,
+      effectiveItem.participantPatch,
       true
     );
   }
 
-  if (droppedAny) {
+  if (queueModified) {
     savePendingCloudEvaluations(validPending);
   }
   return merged;
@@ -1019,7 +1056,14 @@ const mergeTwoCompetitionListsZeroLoss = (primaryList: any[], secondaryList: any
       },
       now
     );
+    const existingParts = Array.isArray(existing?.participants) ? existing.participants : [];
+    const compParts = Array.isArray(comp?.participants) ? comp.participants : [];
+    const finalParticipants =
+      compParts.length > existingParts.length ? compParts : existingParts;
+
     const tombstoneMeta = {
+      id: cid,
+      participants: finalParticipants,
       evaluationsResetAt: mergedResetAt,
       deletedEvalTombstones: mergedTombstones,
     };
@@ -1027,10 +1071,6 @@ const mergeTwoCompetitionListsZeroLoss = (primaryList: any[], secondaryList: any
       [existing?.evaluations || [], comp?.evaluations || []],
       tombstoneMeta
     );
-    const existingParts = Array.isArray(existing?.participants) ? existing.participants : [];
-    const compParts = Array.isArray(comp?.participants) ? comp.participants : [];
-    const finalParticipants =
-      compParts.length > existingParts.length ? compParts : existingParts;
 
     const existingLevels = Array.isArray(existing?.levels) ? existing.levels : [];
     const compLevels = Array.isArray(comp?.levels) ? comp.levels : [];
@@ -1041,10 +1081,18 @@ const mergeTwoCompetitionListsZeroLoss = (primaryList: any[], secondaryList: any
         ? { ...comp, ...existing }
         : { ...existing, ...comp };
 
+    const eLiveTs = Number(existing?.liveShare?.updatedAt || 0);
+    const cLiveTs = Number(comp?.liveShare?.updatedAt || 0);
+    const freshestLiveShare =
+      eLiveTs > cLiveTs
+        ? existing?.liveShare
+        : comp?.liveShare ?? existing?.liveShare;
+
     byId.set(
       cid,
       stripInternalShardMeta({
         ...baseObj,
+        ...(freshestLiveShare !== undefined ? { liveShare: freshestLiveShare } : {}),
         participants: finalParticipants,
         evaluations: mergedEvals,
         ...(mergedResetAt !== undefined ? { evaluationsResetAt: mergedResetAt } : {}),
@@ -2158,7 +2206,9 @@ class FirestoreRealtimeDbAdapter {
           ...(baseFromList?.deletedEvalTombstones || {}),
           ...(splitComp?.deletedEvalTombstones || {}),
         };
+        const resolvedBase = primaryComp || baseFromList || { id: compId };
         const tombstoneMeta = {
+          ...resolvedBase,
           evaluationsResetAt: mergedResetAt,
           deletedEvalTombstones: mergedTombstones,
         };
@@ -2170,7 +2220,7 @@ class FirestoreRealtimeDbAdapter {
 
         const mergedEvals = mergeEvaluationsArraysUnique(evalArrays, tombstoneMeta);
         const resolvedComp = stripInternalShardMeta({
-          ...(primaryComp || baseFromList || { id: compId }),
+          ...resolvedBase,
           evaluations: mergedEvals,
           ...(mergedResetAt ? { evaluationsResetAt: mergedResetAt } : {}),
           ...(Object.keys(mergedTombstones).length > 0
@@ -2296,7 +2346,14 @@ class FirestoreRealtimeDbAdapter {
           },
           now
         );
+        const incomingParts = Array.isArray(comp?.participants) ? comp.participants : [];
+        const serverParts = Array.isArray(serverComp?.participants) ? serverComp.participants : [];
+        const finalParticipants =
+          incomingParts.length === 0 && serverParts.length > 0 ? serverParts : incomingParts;
+
         const tombstoneMeta = {
+          id: compId,
+          participants: finalParticipants,
           evaluationsResetAt: mergedResetAt,
           deletedEvalTombstones: mergedTombstones,
         };
@@ -2310,13 +2367,16 @@ class FirestoreRealtimeDbAdapter {
           tombstoneMeta
         );
 
-        const incomingParts = Array.isArray(comp?.participants) ? comp.participants : [];
-        const serverParts = Array.isArray(serverComp?.participants) ? serverComp.participants : [];
-        const finalParticipants =
-          incomingParts.length === 0 && serverParts.length > 0 ? serverParts : incomingParts;
+        const incomingLiveTs = Number(comp?.liveShare?.updatedAt || 0);
+        const serverLiveTs = Number(serverComp?.liveShare?.updatedAt || 0);
+        const finalLiveShare =
+          serverLiveTs > incomingLiveTs
+            ? serverComp?.liveShare
+            : comp?.liveShare ?? serverComp?.liveShare;
 
         return stripInternalShardMeta({
           ...comp,
+          ...(finalLiveShare !== undefined ? { liveShare: finalLiveShare } : {}),
           participants: finalParticipants,
           evaluations: mergedEvals,
           ...(mergedResetAt !== undefined ? { evaluationsResetAt: mergedResetAt } : {}),
@@ -3685,7 +3745,23 @@ class FirestoreRealtimeDbAdapter {
           ? (serverCompObj.deletedEvalTombstones as Record<string, number>)
           : {};
 
-      for (const item of items) {
+      for (const rawItem of items) {
+        const reconciledEv = reconcileEvaluationForCompetition(serverCompObj, rawItem.newEval);
+        const item: PendingCloudEvaluationItem =
+          Number(reconciledEv?.participantId) !== Number(rawItem.newEval?.participantId)
+            ? {
+                ...rawItem,
+                newEval: reconciledEv,
+                ...(rawItem.participantPatch
+                  ? {
+                      participantPatch: {
+                        ...rawItem.participantPatch,
+                        participantId: reconciledEv.participantId,
+                      },
+                    }
+                  : {}),
+              }
+            : rawItem;
         const isCurrentLiveSubmit = Boolean(liveSubmittedKey && item.key === liveSubmittedKey);
         const suppressed = isEvaluationSuppressedByTombstone(serverCompObj, item.newEval);
         if (suppressed) {
@@ -4184,13 +4260,38 @@ class FirestoreRealtimeDbAdapter {
       passageSeed?: number;
     }
   ): Promise<{ competitions: any[]; syncedToCloud: boolean }> {
-    const cleanEval = compactEvaluationForCloud(newEval);
+    let baseComps: any[] = normalizeToArray(this.memoryCache['data/competitions']);
+    if (baseComps.length === 0 && typeof window !== 'undefined') {
+      try {
+        const rawLocal = localStorage.getItem('competitions');
+        if (rawLocal) baseComps = normalizeToArray(JSON.parse(rawLocal));
+      } catch {}
+    }
+
+    const targetCompSnapshot = baseComps.find((c: any) => String(c?.id) === String(compId));
+    const rawCleanEval = compactEvaluationForCloud(newEval);
+    const cleanEval = targetCompSnapshot
+      ? reconcileEvaluationForCompetition(targetCompSnapshot, rawCleanEval)
+      : rawCleanEval;
+    const reconciledParticipantPatch =
+      participantPatch && targetCompSnapshot
+        ? {
+            ...participantPatch,
+            participantId: reconcileLegacyParticipantIdForComp(
+              targetCompSnapshot,
+              participantPatch.participantId,
+              cleanEval?.levelId,
+              cleanEval?.participantName
+            ),
+          }
+        : participantPatch;
+
     const queueKey = `${compId}_${cleanEval.evaluatorId}_${cleanEval.participantId}`;
     const newItem: PendingCloudEvaluationItem = {
       key: queueKey,
       compId: String(compId),
       newEval: cleanEval,
-      participantPatch,
+      participantPatch: reconciledParticipantPatch,
       queuedAt: Date.now(),
     };
 
@@ -4200,16 +4301,8 @@ class FirestoreRealtimeDbAdapter {
     savePendingCloudEvaluations(existingQueue);
 
     // 2. تحديث النسخة المحلية فوراً وإشعار الواجهة بدون انتظار الشبكة
-    let baseComps: any[] = normalizeToArray(this.memoryCache['data/competitions']);
-    if (baseComps.length === 0 && typeof window !== 'undefined') {
-      try {
-        const rawLocal = localStorage.getItem('competitions');
-        if (rawLocal) baseComps = normalizeToArray(JSON.parse(rawLocal));
-      } catch {}
-    }
-
     const localUpdatedComps = mergeAllPendingEvaluationsIntoList(
-      mergeSingleEvalIntoCompetitionsList(baseComps, compId, cleanEval, participantPatch)
+      mergeSingleEvalIntoCompetitionsList(baseComps, compId, cleanEval, reconciledParticipantPatch)
     );
 
     const now = Date.now();

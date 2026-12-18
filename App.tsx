@@ -41,6 +41,7 @@ import {
   recoverCloudEvaluationsFromFirestore,
 } from './utils/firebase';
 import { initSwipeNavigation } from './utils/navigationHistory';
+import { reconcileEvaluationForCompetition } from './utils/cloudMergeCore';
 import {
   applyOfficialDhahirahCommitteesWithReport,
   buildOfficialDhahirahCompetitionSeed,
@@ -178,50 +179,67 @@ const normalizeCompetition = (c: any): Competition =>
         !Array.isArray(c.deletedEvalTombstones)
           ? (c.deletedEvalTombstones as Record<string, number>)
           : null;
-      const normalizedEvaluations = toArray<any>(c?.evaluations)
-        .map((ev, evIdx) => {
-          const rawId = ev?.id;
-          const hasValidRawId =
-            rawId !== undefined && rawId !== null && String(rawId).trim() !== '';
-          const numericId = hasValidRawId ? Number(rawId) : NaN;
-          const stableFallbackId = Number(
-            `${Number(ev?.timestamp || 1)}${Number(ev?.participantId || 0)}${Number(ev?.evaluatorId || 0)}${evIdx}`.slice(0, 15)
-          );
-          return {
-            ...ev,
-            id: Number.isFinite(numericId)
-              ? numericId
-              : hasValidRawId
-              ? (String(rawId) as any)
-              : stableFallbackId,
-            participantId: Number(ev?.participantId || 0),
-            evaluatorId: Number(ev?.evaluatorId || 0),
-            levelId: Number(ev?.levelId || 0),
-            totalScore: Number(ev?.totalScore || 0),
-            timestamp: Number(ev?.timestamp || 0),
-            notes: ev?.notes ? String(ev.notes) : undefined,
-            isUnmemorized: Boolean(ev?.isUnmemorized),
-            segments: toArray<any>(ev?.segments).map((seg, idx) => ({
-              ...seg,
-              segmentNumber: Number(seg?.segmentNumber || idx + 1),
-              score: Number(seg?.score || 0),
-              isUnmemorized: Boolean(seg?.isUnmemorized),
-              errorsCount: seg?.errorsCount && typeof seg.errorsCount === 'object' ? seg.errorsCount : {},
-            })),
-          };
-        })
-        .filter(ev => {
-          const evTs = Number(ev.timestamp || 0);
-          if (resetAt > 0 && evTs <= resetAt) return false;
-          if (tombstones) {
-            const pairKey = `${Number(ev.evaluatorId || 0)}_${Number(ev.participantId || 0)}`;
-            const pairDeletedAt = Number(tombstones[pairKey] || 0);
-            if (pairDeletedAt > 0 && evTs <= pairDeletedAt) return false;
-            const idDeletedAt = Number(tombstones[`id_${String(ev.id)}`] || 0);
-            if (idDeletedAt > 0 && evTs <= idDeletedAt) return false;
-          }
-          return true;
-        });
+
+      const rawParticipants = toArray<any>(c?.participants).map(p => ({
+        ...p,
+        id: Number(p?.id || Date.now()),
+        levelId: Number(p?.levelId || 0),
+        committeeId:
+          p?.committeeId !== undefined && p?.committeeId !== null
+            ? Number(p.committeeId)
+            : undefined,
+      }));
+      const reconcileTarget = { id: c?.id, participants: rawParticipants };
+
+      const evalByPair = new Map<string, any>();
+      toArray<any>(c?.evaluations).forEach((rawEv, evIdx) => {
+        const ev = reconcileEvaluationForCompetition(reconcileTarget, rawEv);
+        const rawId = ev?.id;
+        const hasValidRawId =
+          rawId !== undefined && rawId !== null && String(rawId).trim() !== '';
+        const numericId = hasValidRawId ? Number(rawId) : NaN;
+        const stableFallbackId = Number(
+          `${Number(ev?.timestamp || 1)}${Number(ev?.participantId || 0)}${Number(ev?.evaluatorId || 0)}${evIdx}`.slice(0, 15)
+        );
+        const normalizedEv = {
+          ...ev,
+          id: Number.isFinite(numericId)
+            ? numericId
+            : hasValidRawId
+            ? (String(rawId) as any)
+            : stableFallbackId,
+          participantId: Number(ev?.participantId || 0),
+          evaluatorId: Number(ev?.evaluatorId || 0),
+          levelId: Number(ev?.levelId || 0),
+          totalScore: Number(ev?.totalScore || 0),
+          timestamp: Number(ev?.timestamp || 0),
+          notes: ev?.notes ? String(ev.notes) : undefined,
+          isUnmemorized: Boolean(ev?.isUnmemorized),
+          segments: toArray<any>(ev?.segments).map((seg, idx) => ({
+            ...seg,
+            segmentNumber: Number(seg?.segmentNumber || idx + 1),
+            score: Number(seg?.score || 0),
+            isUnmemorized: Boolean(seg?.isUnmemorized),
+            errorsCount: seg?.errorsCount && typeof seg.errorsCount === 'object' ? seg.errorsCount : {},
+          })),
+        };
+        const evTs = Number(normalizedEv.timestamp || 0);
+        if (resetAt > 0 && evTs <= resetAt) return;
+        if (tombstones) {
+          const pairKey = `${Number(normalizedEv.evaluatorId || 0)}_${Number(normalizedEv.participantId || 0)}`;
+          const pairDeletedAt = Number(tombstones[pairKey] || 0);
+          if (pairDeletedAt > 0 && evTs <= pairDeletedAt) return;
+          const idDeletedAt = Number(tombstones[`id_${String(normalizedEv.id)}`] || 0);
+          if (idDeletedAt > 0 && evTs <= idDeletedAt) return;
+        }
+        const dedupeKey = `${normalizedEv.evaluatorId}_${normalizedEv.participantId}`;
+        const prev = evalByPair.get(dedupeKey);
+        if (!prev || Number(normalizedEv.timestamp || 0) >= Number(prev.timestamp || 0)) {
+          evalByPair.set(dedupeKey, normalizedEv);
+        }
+      });
+
+      const normalizedEvaluations = Array.from(evalByPair.values());
 
       const unmemorizedParticipantIds = new Set<number>();
       normalizedEvaluations.forEach(ev => {
@@ -233,16 +251,10 @@ const normalizeCompetition = (c: any): Competition =>
         }
       });
 
-      const normalizedParticipants = toArray<any>(c?.participants).map(p => {
-        const pId = Number(p?.id || Date.now());
-        return {
-          ...p,
-          id: pId,
-          levelId: Number(p?.levelId || 0),
-          committeeId: p?.committeeId !== undefined && p?.committeeId !== null ? Number(p.committeeId) : undefined,
-          isUnmemorized: unmemorizedParticipantIds.has(pId),
-        };
-      });
+      const normalizedParticipants = rawParticipants.map(p => ({
+        ...p,
+        isUnmemorized: unmemorizedParticipantIds.has(Number(p.id)),
+      }));
 
       return {
         participants: normalizedParticipants,

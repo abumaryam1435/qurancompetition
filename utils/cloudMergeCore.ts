@@ -88,12 +88,96 @@ export const stripInternalShardMetaSafe = (comp: any): any => {
   return copy;
 };
 
+const normalizeArabicNameForLookup = (val: any): string =>
+  String(val || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي');
+
+/**
+ * إعادة ربط المعرفات القديمة (مثل 1794213803214..1794213803740 في مسابقة الظاهرة)
+ * بالمعرفات المعتمدة (100001..100526) حتى لا تنشئ التقييمات المعلّقة متسابقين إضافيين.
+ */
+export const reconcileLegacyParticipantIdForComp = (
+  comp: any,
+  rawParticipantId: any,
+  evalLevelId?: any,
+  evalParticipantName?: string
+): number => {
+  const n = Number(rawParticipantId);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+
+  const participants = Array.isArray(comp?.participants) ? comp.participants : [];
+  if (participants.length === 0) return n;
+
+  const byId = new Map<number, any>();
+  for (const p of participants) {
+    const pid = Number(p?.id);
+    if (Number.isFinite(pid) && pid > 0) byId.set(pid, p);
+  }
+
+  if (byId.has(n)) return n;
+
+  const isOfficialCompRoster =
+    String(comp?.id || '') === '1794213672451' ||
+    (byId.has(100001) && participants.length >= 400);
+
+  if (isOfficialCompRoster && n >= 1794213803214 && n <= 1794213803740) {
+    let mappedId: number | null = null;
+    if (n <= 1794213803232) {
+      mappedId = 100001 + (n - 1794213803214);
+    } else if (n === 1794213803235) {
+      mappedId = 100021;
+    } else if (n >= 1794213803236) {
+      mappedId = 100001 + (n - 1794213803215);
+    }
+    if (mappedId !== null) {
+      const target = byId.get(mappedId);
+      if (target && (!evalLevelId || Number(target.levelId) === Number(evalLevelId))) {
+        return mappedId;
+      }
+    }
+  }
+
+  if (evalParticipantName && String(evalParticipantName).trim()) {
+    const cleanTargetName = normalizeArabicNameForLookup(evalParticipantName);
+    const matches = participants.filter((p: any) => {
+      if (normalizeArabicNameForLookup(p?.name) !== cleanTargetName) return false;
+      if (evalLevelId && Number(p?.levelId) !== Number(evalLevelId)) return false;
+      return true;
+    });
+    if (matches.length === 1) {
+      const matchedId = Number(matches[0].id);
+      if (Number.isFinite(matchedId) && matchedId > 0) return matchedId;
+    }
+  }
+
+  return n;
+};
+
+export const reconcileEvaluationForCompetition = (comp: any, ev: any): any => {
+  if (!ev || typeof ev !== 'object') return ev;
+  const reconciledPid = reconcileLegacyParticipantIdForComp(
+    comp,
+    ev.participantId,
+    ev.levelId,
+    (ev as any).participantName
+  );
+  if (reconciledPid > 0 && reconciledPid !== Number(ev.participantId)) {
+    return { ...ev, participantId: reconciledPid };
+  }
+  return ev;
+};
+
 export const mergeEvaluationsArraysSafe = (arrays: any[][], compForTombstone?: any): any[] => {
   const byPair = new Map<string, any>();
   for (const arr of arrays) {
     if (!Array.isArray(arr)) continue;
-    for (const ev of arr) {
-      if (!ev || ev.participantId === undefined || ev.evaluatorId === undefined) continue;
+    for (const rawEv of arr) {
+      if (!rawEv || rawEv.participantId === undefined || rawEv.evaluatorId === undefined) continue;
+      const ev = compForTombstone ? reconcileEvaluationForCompetition(compForTombstone, rawEv) : rawEv;
       if (compForTombstone && isEvalSuppressedByTombstone(compForTombstone, ev)) {
         continue;
       }
@@ -162,11 +246,6 @@ export const mergeSingleCompetitionPairZeroLoss = (
     evaluationsResetAt: mergedResetAt,
     deletedEvalTombstones: mergedTombstones,
   };
-  const mergedEvals = mergeEvaluationsArraysSafe(
-    [primaryComp?.evaluations || [], incomingComp?.evaluations || []],
-    tombstoneMeta
-  );
-
   const primaryParts = Array.isArray(primaryComp?.participants) ? primaryComp.participants : [];
   const incomingParts = Array.isArray(incomingComp?.participants) ? incomingComp.participants : [];
   const finalParticipants = preferIncomingStructure
@@ -176,6 +255,16 @@ export const mergeSingleCompetitionPairZeroLoss = (
     : incomingParts.length > primaryParts.length
     ? incomingParts
     : primaryParts;
+
+  const reconcileCtx = {
+    id: incomingComp?.id || primaryComp?.id,
+    participants: finalParticipants,
+    ...tombstoneMeta,
+  };
+  const mergedEvals = mergeEvaluationsArraysSafe(
+    [primaryComp?.evaluations || [], incomingComp?.evaluations || []],
+    reconcileCtx
+  );
 
   const primaryLevels = Array.isArray(primaryComp?.levels) ? primaryComp.levels : [];
   const incomingLevels = Array.isArray(incomingComp?.levels) ? incomingComp.levels : [];
@@ -187,8 +276,17 @@ export const mergeSingleCompetitionPairZeroLoss = (
     ? { ...incomingComp, ...primaryComp }
     : { ...primaryComp, ...incomingComp };
 
+  const pLiveTs = Number(primaryComp?.liveShare?.updatedAt || 0);
+  const iLiveTs = Number(incomingComp?.liveShare?.updatedAt || 0);
+  const freshestLiveShare = preferIncomingStructure
+    ? incomingComp?.liveShare ?? primaryComp?.liveShare
+    : pLiveTs > iLiveTs
+    ? primaryComp?.liveShare
+    : incomingComp?.liveShare ?? primaryComp?.liveShare;
+
   return stripInternalShardMetaSafe({
     ...baseObj,
+    ...(freshestLiveShare !== undefined ? { liveShare: freshestLiveShare } : {}),
     participants: finalParticipants,
     evaluations: mergedEvals,
     ...(mergedResetAt !== undefined ? { evaluationsResetAt: mergedResetAt } : {}),
@@ -247,23 +345,35 @@ export const applySingleEvaluationToStateCompetitions = (
 ): any[] => {
   return normalizeToArraySafe(competitions).map((comp: any) => {
     if (String(comp?.id) !== String(compId)) return comp;
-    if (isEvalSuppressedByTombstone(comp, cleanEval)) return comp;
+    const reconciledEval = reconcileEvaluationForCompetition(comp, cleanEval);
+    if (isEvalSuppressedByTombstone(comp, reconciledEval)) return comp;
 
     const currentEvals = Array.isArray(comp.evaluations) ? [...comp.evaluations] : [];
     const existingIdx = currentEvals.findIndex(
       (ev: any) =>
-        Number(ev?.participantId) === Number(cleanEval?.participantId) &&
-        Number(ev?.evaluatorId) === Number(cleanEval?.evaluatorId)
+        Number(ev?.participantId) === Number(reconciledEval?.participantId) &&
+        Number(ev?.evaluatorId) === Number(reconciledEval?.evaluatorId)
     );
     if (existingIdx >= 0) {
-      if (Number(cleanEval?.timestamp || 0) >= Number(currentEvals[existingIdx]?.timestamp || 0)) {
-        currentEvals[existingIdx] = cleanEval;
+      if (Number(reconciledEval?.timestamp || 0) >= Number(currentEvals[existingIdx]?.timestamp || 0)) {
+        currentEvals[existingIdx] = reconciledEval;
       }
     } else {
-      currentEvals.push(cleanEval);
+      currentEvals.push(reconciledEval);
     }
 
-    const { participants } = applyParticipantPatchSafe(comp.participants, participantPatch);
+    const reconciledPatch = participantPatch
+      ? {
+          ...participantPatch,
+          participantId: reconcileLegacyParticipantIdForComp(
+            comp,
+            participantPatch.participantId,
+            reconciledEval?.levelId,
+            reconciledEval?.participantName
+          ),
+        }
+      : undefined;
+    const { participants } = applyParticipantPatchSafe(comp.participants, reconciledPatch);
     return {
       ...comp,
       evaluations: currentEvals,

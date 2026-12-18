@@ -20,6 +20,7 @@ export interface ComprehensivePdfOptions {
   allResults: any[];
   filteredResults: any[];
   baseFilteredResults: any[];
+  levelSectionsOverride?: { level: CompetitionLevel; results: any[] }[];
   wilayatOptions: { value: string; label: string; count: number }[];
   genderOptions: { value: string; label: string; count: number }[];
   getEvaluatorName: (evaluatorId: number, fallbackName?: string) => string;
@@ -711,6 +712,7 @@ export async function exportComprehensiveWorkbookStylePdf(
     allResults,
     filteredResults,
     baseFilteredResults,
+    levelSectionsOverride,
     wilayatOptions,
     genderOptions,
     getEvaluatorName,
@@ -726,24 +728,36 @@ export async function exportComprehensiveWorkbookStylePdf(
   const pageHtmlList: string[] = [];
   let globalPageNumber = 1;
 
-  // 1. أقسام المستويات (كل مستوى في صفحات أفقية خاصة به، بنفس ترتيب ورقات الإكسل)
+  // 1. أقسام المستويات (كل مستوى في صفحات أفقية خاصة به، بنفس ترتيب ورقات الإكسل مع احترام الترتيب وعدد الأوائل)
   const levels: CompetitionLevel[] = comp.levels || [];
-  levels.forEach((lvl, lvlIdx) => {
-    const levelResults = allResults
-      .filter((r: any) => Number(r.effectiveLevelId) === Number(lvl.id))
-      .sort((a: any, b: any) => {
-        if (a.rankInLevel !== null && b.rankInLevel !== null) {
-          return a.rankInLevel - b.rankInLevel;
-        }
-        if (a.rankInLevel !== null) return -1;
-        if (b.rankInLevel !== null) return 1;
-        if (a.isUnmemorized && !b.isUnmemorized) return 1;
-        if (!a.isUnmemorized && b.isUnmemorized) return -1;
-        return (a.participant?.name || '').localeCompare(
-          b.participant?.name || '',
-          'ar'
-        );
-      });
+  const sectionsToRender: { level: CompetitionLevel; lvlIdx: number; levelResults: any[] }[] =
+    levelSectionsOverride && levelSectionsOverride.length > 0
+      ? levelSectionsOverride.map((sec, idx) => ({
+          level: sec.level,
+          lvlIdx: idx,
+          levelResults: sec.results,
+        }))
+      : levels.map((lvl, lvlIdx) => ({
+          level: lvl,
+          lvlIdx,
+          levelResults: allResults
+            .filter((r: any) => Number(r.effectiveLevelId) === Number(lvl.id))
+            .sort((a: any, b: any) => {
+              if (a.rankInLevel !== null && b.rankInLevel !== null) {
+                return a.rankInLevel - b.rankInLevel;
+              }
+              if (a.rankInLevel !== null) return -1;
+              if (b.rankInLevel !== null) return 1;
+              if (a.isUnmemorized && !b.isUnmemorized) return 1;
+              if (!a.isUnmemorized && b.isUnmemorized) return -1;
+              return (a.participant?.name || '').localeCompare(
+                b.participant?.name || '',
+                'ar'
+              );
+            }),
+        }));
+
+  sectionsToRender.forEach(({ level: lvl, lvlIdx, levelResults }) => {
 
     const lvlMemorizedCount = levelResults.filter(
       (r: any) => r.averageScore !== null && !r.isUnmemorized

@@ -508,6 +508,15 @@ export async function appendDomElementToJsPdf({
   clone.style.direction = 'rtl';
   clone.style.letterSpacing = '0px';
 
+  // إزالة القص الأفقي على حاويات الجداول حتى لا تنقصّ الأعمدة الجانبية في ملف الـ PDF
+  clone.querySelectorAll('.overflow-hidden, .overflow-x-auto').forEach(node => {
+    const el = node as HTMLElement;
+    if (el.querySelector('table')) {
+      el.style.overflow = 'visible';
+      el.style.overflowX = 'visible';
+    }
+  });
+
   await inlineAndDecodeImages(clone);
 
   const bandWrapper = document.createElement('div');
@@ -519,10 +528,89 @@ export async function appendDomElementToJsPdf({
   document.body.appendChild(host);
 
   try {
+    // توسيع عرض التصيير تلقائياً إذا احتوى التقرير على جدول عريض ذي أعمدة متعددة
+    let effectiveWidth = targetWidth;
+    const measuredTableWidths = Array.from(clone.querySelectorAll('table')).map(
+      t => (t as HTMLElement).scrollWidth || 0
+    );
+    const maxTableWidth = Math.max(0, ...measuredTableWidths);
+    if (maxTableWidth > effectiveWidth) {
+      effectiveWidth = Math.min(1920, maxTableWidth + 32);
+      host.style.width = `${effectiveWidth}px`;
+      bandWrapper.style.width = `${effectiveWidth}px`;
+      clone.style.width = `${effectiveWidth}px`;
+      clone.style.maxWidth = `${effectiveWidth}px`;
+    }
+
     const cloneRect = clone.getBoundingClientRect();
     const totalCssHeight = Math.max(1, Math.ceil(clone.scrollHeight || cloneRect.height));
 
-    const atomicNodes = Array.from(clone.querySelectorAll(atomicSelector)) as HTMLElement[];
+    interface TrackedTableMeta {
+      index: number;
+      tableEl: HTMLTableElement;
+      theadEl: HTMLTableSectionElement;
+      theadTopCss: number;
+      theadBottomCss: number;
+      theadHeightCss: number;
+      bodyStartCss: number;
+      bodyEndCss: number;
+      firstBodyRowBottomCss: number;
+    }
+
+    const tablesMeta: TrackedTableMeta[] = [];
+    Array.from(clone.querySelectorAll('table')).forEach(tbl => {
+      const theadEl = tbl.querySelector('thead') as HTMLTableSectionElement | null;
+      const tbodies = Array.from(tbl.querySelectorAll('tbody')) as HTMLTableSectionElement[];
+      if (!theadEl || tbodies.length === 0) return;
+
+      const theadRect = theadEl.getBoundingClientRect();
+      const theadHeightCss = Math.max(0, theadRect.height);
+      if (theadHeightCss < 8) return;
+
+      const theadTopCss = Math.max(0, theadRect.top - cloneRect.top);
+      const theadBottomCss = Math.min(totalCssHeight, theadRect.bottom - cloneRect.top);
+
+      let bodyStartCss = Infinity;
+      let bodyEndCss = 0;
+      let firstBodyRowBottomCss = theadBottomCss;
+
+      tbodies.forEach((tb, tbIdx) => {
+        const tbRect = tb.getBoundingClientRect();
+        const tbTop = Math.max(0, tbRect.top - cloneRect.top);
+        const tbBottom = Math.min(totalCssHeight, tbRect.bottom - cloneRect.top);
+        if (tbBottom > tbTop) {
+          bodyStartCss = Math.min(bodyStartCss, tbTop);
+          bodyEndCss = Math.max(bodyEndCss, tbBottom);
+        }
+        if (tbIdx === 0) {
+          const firstTr = tb.querySelector('tr');
+          if (firstTr) {
+            firstBodyRowBottomCss = Math.min(
+              totalCssHeight,
+              firstTr.getBoundingClientRect().bottom - cloneRect.top
+            );
+          }
+        }
+      });
+
+      if (Number.isFinite(bodyStartCss) && bodyEndCss > bodyStartCss) {
+        tablesMeta.push({
+          index: tablesMeta.length,
+          tableEl: tbl as HTMLTableElement,
+          theadEl,
+          theadTopCss,
+          theadBottomCss,
+          theadHeightCss,
+          bodyStartCss,
+          bodyEndCss,
+          firstBodyRowBottomCss,
+        });
+      }
+    });
+
+    const atomicNodes = Array.from(
+      clone.querySelectorAll(`${atomicSelector}, thead`)
+    ) as HTMLElement[];
     const domBlocks = atomicNodes
       .map(node => {
         const r = node.getBoundingClientRect();
@@ -537,38 +625,88 @@ export async function appendDomElementToJsPdf({
     const pageHeight = pdf.internal.pageSize.getHeight();
     const usableWidthMm = pdfWidth - marginMm * 2;
     const usableHeightMm = pageHeight - marginMm * 2;
-    const cssPxPerMm = targetWidth / usableWidthMm;
+    const cssPxPerMm = effectiveWidth / usableWidthMm;
     const maxPageHeightCss = Math.max(200, Math.floor(usableHeightMm * cssPxPerMm));
 
-    // 1. حساب حدود الصفحات الدقيقة بالبكسل المنطقي (CSS px) قبل التصيير
-    const pages: { startY: number; endY: number }[] = [];
+    // 1. حساب حدود الصفحات الدقيقة بالبكسل المنطقي (CSS px) مع حجز ارتفاع ترويسة الجدول المتكررة ومنع قص أي اسم أو صف
+    interface PdfPageSlice {
+      startY: number;
+      endY: number;
+      repeatTableIndex: number | null;
+      theadHeightCss: number;
+    }
+
+    const pages: PdfPageSlice[] = [];
     let cursorY = 0;
+
     while (cursorY < totalCssHeight - 2) {
-      let nextY = Math.min(totalCssHeight, cursorY + maxPageHeightCss);
+      // هل تبدأ الصفحة الحالية في منتصف جسم جدول؟ إن نعم نكرر ترويسة (thead) هذا الجدول في أعلى الصفحة
+      const activeTable =
+        tablesMeta.find(
+          t =>
+            cursorY > t.theadTopCss + 4 &&
+            cursorY >= t.bodyStartCss - 4 &&
+            cursorY < t.bodyEndCss - 6 &&
+            t.theadHeightCss < maxPageHeightCss * 0.45
+        ) || null;
+
+      const repeatTheadHeight = activeTable ? Math.ceil(activeTable.theadHeightCss) : 0;
+      const availableBodyCss = Math.max(
+        140,
+        maxPageHeightCss - (repeatTheadHeight > 0 ? repeatTheadHeight + 3 : 0)
+      );
+
+      let nextY = Math.min(totalCssHeight, cursorY + availableBodyCss);
+
       if (nextY < totalCssHeight) {
+        // منع انقطاع أي صف جدول أو كتلة بين صفحتين
         const crossing = domBlocks.filter(
           b =>
-            b.topCss > cursorY + 20 &&
+            b.topCss > cursorY + 2 &&
             b.topCss < nextY &&
-            b.bottomCss > nextY &&
-            b.bottomCss - b.topCss <= maxPageHeightCss * 0.9
+            b.bottomCss > nextY + 0.5 &&
+            b.bottomCss - b.topCss <= availableBodyCss * 0.94
         );
         if (crossing.length > 0) {
           const safeTop = Math.min(...crossing.map(b => b.topCss));
-          if (safeTop > cursorY + 24) {
-            nextY = Math.floor(safeTop) - 1;
+          if (safeTop > cursorY + 12) {
+            nextY = Math.floor(safeTop);
+          }
+        }
+
+        // منع بقاء ترويسة جدول يتيمة في نهاية الصفحة بدون أول صف بيانات
+        for (const t of tablesMeta) {
+          if (
+            t.theadTopCss > cursorY + 12 &&
+            nextY >= t.theadBottomCss - 2 &&
+            nextY < t.firstBodyRowBottomCss - 1 &&
+            t.firstBodyRowBottomCss - t.theadTopCss <= availableBodyCss * 0.94
+          ) {
+            nextY = Math.min(nextY, Math.floor(t.theadTopCss));
           }
         }
       }
-      if (nextY <= cursorY) {
-        nextY = Math.min(totalCssHeight, cursorY + maxPageHeightCss);
+
+      if (nextY <= cursorY + 4) {
+        nextY = Math.min(totalCssHeight, cursorY + availableBodyCss);
       }
-      pages.push({ startY: cursorY, endY: nextY });
+
+      pages.push({
+        startY: cursorY,
+        endY: nextY,
+        repeatTableIndex: activeTable ? activeTable.index : null,
+        theadHeightCss: repeatTheadHeight,
+      });
       cursorY = nextY;
     }
 
     if (pages.length === 0) {
-      pages.push({ startY: 0, endY: totalCssHeight });
+      pages.push({
+        startY: 0,
+        endY: totalCssHeight,
+        repeatTableIndex: null,
+        theadHeightCss: 0,
+      });
     }
 
     const renderScale =
@@ -584,7 +722,7 @@ export async function appendDomElementToJsPdf({
     const MAX_CANVAS_PIXELS = 12_500_000;
     const maxBandHeightCss = Math.max(
       2600,
-      Math.floor(MAX_CANVAS_PIXELS / Math.max(1, targetWidth * renderScale * renderScale))
+      Math.floor(MAX_CANVAS_PIXELS / Math.max(1, effectiveWidth * renderScale * renderScale))
     );
     const bands: { startY: number; endY: number; pageIndices: number[] }[] = [];
     let currBand: { startY: number; endY: number; pageIndices: number[] } | null = null;
@@ -599,7 +737,7 @@ export async function appendDomElementToJsPdf({
       }
     });
 
-    // تقليص الصفوف خارج النطاق للجداول الضخمة لمنع بطء O(N²) أثناء التصدير
+    // تقليص الصفوف خارج النطاق للجداول الضخمة لمنع بطء O(N²) أثناء التصدير مع تثبيت الإزاحة بدقة صفر بكسل
     interface TrackedTbody {
       tbody: HTMLElement;
       rows: { el: HTMLTableRowElement; topCss: number; bottomCss: number }[];
@@ -639,6 +777,14 @@ export async function appendDomElementToJsPdf({
       });
     }
 
+    const neededRepeatTableIndices = new Set<number>();
+    pages.forEach(p => {
+      if (p.repeatTableIndex !== null) {
+        neededRepeatTableIndices.add(p.repeatTableIndex);
+      }
+    });
+    const theadCanvasCache = new Map<number, HTMLCanvasElement>();
+
     const ignoreFilter = createIsolatedIgnoreFilter(host);
 
     await withRtlCanvasText(async () => {
@@ -647,12 +793,12 @@ export async function appendDomElementToJsPdf({
       for (const band of bands) {
         const bandHeightCss = Math.max(1, band.endY - band.startY);
 
-        // عزل صفوف الجدول التي خارج النطاق الحالي مؤقتاً وتسريع html2canvas عدة مرات
+        // عزل صفوف الجدول التي خارج النطاق الحالي مؤقتاً مع ضبط موضع أول صف مرئي بدقة تامة
         if (trackedTbodies.length > 0) {
           for (const item of trackedTbodies) {
             let aboveStart: number | null = null;
             let aboveEnd = 0;
-            const visibleRows: HTMLTableRowElement[] = [];
+            const visibleRowMetas: { el: HTMLTableRowElement; topCss: number; bottomCss: number }[] = [];
 
             for (const row of item.rows) {
               if (row.bottomCss < band.startY - 25) {
@@ -661,27 +807,40 @@ export async function appendDomElementToJsPdf({
               } else if (row.topCss > band.endY + 25) {
                 continue;
               } else {
-                visibleRows.push(row.el);
+                visibleRowMetas.push(row);
               }
             }
 
             const frag = document.createDocumentFragment();
+            let spacerTd: HTMLTableCellElement | null = null;
+            let initSpacerHeight = 0;
             if (aboveStart !== null && aboveEnd > aboveStart) {
               const spacer = document.createElement('tr');
               spacer.setAttribute('data-pdf-spacer', 'true');
-              const td = document.createElement('td');
-              td.colSpan = 99;
-              td.style.height = `${Math.max(1, aboveEnd - aboveStart)}px`;
-              td.style.padding = '0';
-              td.style.border = 'none';
-              spacer.appendChild(td);
+              spacerTd = document.createElement('td');
+              spacerTd.colSpan = 99;
+              initSpacerHeight = Math.max(1, aboveEnd - aboveStart);
+              spacerTd.style.height = `${initSpacerHeight}px`;
+              spacerTd.style.padding = '0';
+              spacerTd.style.border = 'none';
+              spacer.appendChild(spacerTd);
               frag.appendChild(spacer);
             }
-            for (const vr of visibleRows) {
-              frag.appendChild(vr);
+            for (const vr of visibleRowMetas) {
+              frag.appendChild(vr.el);
             }
             item.tbody.innerHTML = '';
             item.tbody.appendChild(frag);
+
+            if (spacerTd && visibleRowMetas.length > 0) {
+              const firstVisibleMeta = visibleRowMetas[0];
+              const currentCloneTop = clone.getBoundingClientRect().top;
+              const actualTop = firstVisibleMeta.el.getBoundingClientRect().top - currentCloneTop;
+              const drift = actualTop - firstVisibleMeta.topCss;
+              if (Math.abs(drift) > 0.4) {
+                spacerTd.style.height = `${Math.max(1, initSpacerHeight - drift)}px`;
+              }
+            }
           }
         }
 
@@ -693,7 +852,7 @@ export async function appendDomElementToJsPdf({
           useCORS: true,
           logging: false,
           backgroundColor: '#ffffff',
-          windowWidth: targetWidth,
+          windowWidth: effectiveWidth,
           scrollX: 0,
           scrollY: 0,
           ignoreElements: ignoreFilter,
@@ -709,7 +868,7 @@ export async function appendDomElementToJsPdf({
               clonedHost.style.setProperty('display', 'block', 'important');
               clonedHost.style.setProperty('visibility', 'visible', 'important');
               clonedHost.style.setProperty('opacity', '1', 'important');
-              clonedHost.style.setProperty('width', `${targetWidth}px`, 'important');
+              clonedHost.style.setProperty('width', `${effectiveWidth}px`, 'important');
               clonedHost.style.setProperty('height', 'auto', 'important');
             }
             const fixStyle = clonedDoc.createElement('style');
@@ -737,6 +896,49 @@ export async function appendDomElementToJsPdf({
         });
 
         const scaleY = bandCanvas.height / bandHeightCss;
+
+        // حفظ صورة ترويسة كل جدول يحتاج لتكرارها في الصفحات التالية فور مرورها بهذا النطاق
+        for (const tblMeta of tablesMeta) {
+          if (
+            neededRepeatTableIndices.has(tblMeta.index) &&
+            !theadCanvasCache.has(tblMeta.index) &&
+            tblMeta.theadTopCss >= band.startY - 2 &&
+            tblMeta.theadBottomCss <= band.endY + 2
+          ) {
+            const thRelTopPx = Math.max(
+              0,
+              Math.floor((tblMeta.theadTopCss - band.startY) * scaleY)
+            );
+            const thRelBottomPx = Math.min(
+              bandCanvas.height,
+              Math.ceil((tblMeta.theadBottomCss - band.startY) * scaleY) + 1
+            );
+            const thHeightPx = thRelBottomPx - thRelTopPx;
+            if (thHeightPx > 4) {
+              const thCanvas = document.createElement('canvas');
+              thCanvas.width = bandCanvas.width;
+              thCanvas.height = thHeightPx;
+              const thCtx = thCanvas.getContext('2d');
+              if (thCtx) {
+                thCtx.fillStyle = '#ffffff';
+                thCtx.fillRect(0, 0, thCanvas.width, thCanvas.height);
+                thCtx.drawImage(
+                  bandCanvas,
+                  0,
+                  thRelTopPx,
+                  bandCanvas.width,
+                  thHeightPx,
+                  0,
+                  0,
+                  bandCanvas.width,
+                  thHeightPx
+                );
+                theadCanvasCache.set(tblMeta.index, thCanvas);
+              }
+            }
+          }
+        }
+
         const pageCanvas = document.createElement('canvas');
         pageCanvas.width = bandCanvas.width;
         const pageCtx = pageCanvas.getContext('2d');
@@ -748,29 +950,43 @@ export async function appendDomElementToJsPdf({
             bandCanvas.height,
             Math.ceil((p.endY - band.startY) * scaleY)
           );
-          const sliceHeightPx = Math.max(1, relBottomPx - relTopPx);
+          const bodySliceHeightPx = Math.max(1, relBottomPx - relTopPx);
+          const repeatTheadCanvas =
+            p.repeatTableIndex !== null ? theadCanvasCache.get(p.repeatTableIndex) : undefined;
+          const theadHeightPx = repeatTheadCanvas ? repeatTheadCanvas.height : 0;
+          const totalPageCanvasHeightPx = theadHeightPx + bodySliceHeightPx;
 
-          pageCanvas.height = sliceHeightPx;
+          pageCanvas.height = totalPageCanvasHeightPx;
           if (pageCtx) {
             pageCtx.fillStyle = '#ffffff';
-            pageCtx.fillRect(0, 0, pageCanvas.width, sliceHeightPx);
+            pageCtx.fillRect(0, 0, pageCanvas.width, totalPageCanvasHeightPx);
+
+            if (repeatTheadCanvas && theadHeightPx > 0) {
+              pageCtx.drawImage(repeatTheadCanvas, 0, 0);
+            }
+
             pageCtx.drawImage(
               bandCanvas,
               0,
               relTopPx,
               bandCanvas.width,
-              sliceHeightPx,
+              bodySliceHeightPx,
               0,
-              0,
+              theadHeightPx,
               bandCanvas.width,
-              sliceHeightPx
+              bodySliceHeightPx
             );
 
             const sliceImgData = pageCanvas.toDataURL('image/jpeg', 0.93);
             if (pIdx > 0 || startOnNewPage) {
               pdf.addPage('a4', orientation);
             }
-            const sliceHeightMm = (p.endY - p.startY) / cssPxPerMm;
+            const effectiveCssHeight =
+              p.endY - p.startY + (repeatTheadCanvas ? p.theadHeightCss : 0);
+            const sliceHeightMm = Math.min(
+              usableHeightMm,
+              effectiveCssHeight / cssPxPerMm
+            );
             pdf.addImage(
               sliceImgData,
               'JPEG',
@@ -793,6 +1009,12 @@ export async function appendDomElementToJsPdf({
         bandCanvas.height = 0;
         await yieldToMainThread();
       }
+
+      theadCanvasCache.forEach(c => {
+        c.width = 0;
+        c.height = 0;
+      });
+      theadCanvasCache.clear();
     });
 
     return pages.length;

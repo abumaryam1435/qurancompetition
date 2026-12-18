@@ -20,6 +20,7 @@ import {
   Settings,
   UserCheck,
   ChevronRight,
+  ChevronDown,
   Save,
   Upload,
   Download,
@@ -58,6 +59,21 @@ import LiveShareControlPanel from './LiveShareControlPanel';
 import LiveExecutiveDashboard from './LiveExecutiveDashboard';
 import DeletedCompetitionsRestoreModal from './DeletedCompetitionsRestoreModal';
 import AttendanceCertificateTab from './AttendanceCertificateTab';
+import { Minus } from 'lucide-react';
+import {
+  CopyCompetitionSettingsOptions,
+  CopyCompetitionSettingsPanel,
+  DEFAULT_COPY_SETTINGS_OPTIONS,
+  applyCompetitionSettingsCopy,
+} from './CopyCompetitionSettingsPanel';
+import { TopPerformersExportModal } from './TopPerformersExportModal';
+import TableSortDropdown, { ReportTableSortOrder } from './TableSortDropdown';
+import TableColumnSelector, {
+  ALL_REPORT_TABLE_COLUMNS,
+  ReportTableColumnKey,
+  mapTableColsToTopReportCols,
+} from './TableColumnSelector';
+import { reconcileEvaluationForCompetition } from '../../utils/cloudMergeCore';
 import { ensureLiveShareConfig, generateLiveShareToken } from '../../utils/liveShareUrl';
 import DhahirahCommitteeRestoreCard from './DhahirahCommitteeRestoreCard';
 import { exportCommitteesDistributionPDF } from '../../utils/committeesPdfExport';
@@ -153,10 +169,8 @@ const deepCloneLevels = (sourceLevels: CompetitionLevel[]): CompetitionLevel[] =
   }));
 };
 
-export interface CreateCompetitionOptions {
+export interface CreateCompetitionOptions extends CopyCompetitionSettingsOptions {
   sourceCompetitionId?: string;
-  copyEvaluators?: boolean;
-  copyParticipants?: boolean;
 }
 
 /**
@@ -2148,14 +2162,12 @@ export default function CompetitionManager({
       : undefined;
 
     const baseTime = Date.now();
+    const hasAlreadyActiveCompetition = competitions.some(c => c.isActive);
 
-    const compErrorCategories: CompetitionErrorCategory[] = sourceComp
-      ? resolveCompetitionErrorCategories(sourceComp).map(c => ({ ...c }))
-      : DEFAULT_ERROR_CATEGORIES.map(c => ({ ...c }));
-
-    const compErrors: CompetitionErrorType[] = sourceComp
-      ? resolveCompetitionErrors(sourceComp).map(e => ({ ...e }))
-      : DEFAULT_COMPETITION_ERRORS.map(e => ({ ...e }));
+    const compErrorCategories: CompetitionErrorCategory[] =
+      DEFAULT_ERROR_CATEGORIES.map(c => ({ ...c }));
+    const compErrors: CompetitionErrorType[] =
+      DEFAULT_COMPETITION_ERRORS.map(e => ({ ...e }));
 
     const defaultLevels: CompetitionLevel[] = [
       {
@@ -2170,89 +2182,43 @@ export default function CompetitionManager({
       },
     ];
 
-    const evalIdMap = new Map<number, number>();
-    const clonedEvaluators: CompetitionEvaluator[] =
-      sourceComp && options?.copyEvaluators
-        ? (sourceComp.evaluators || []).map((ev, idx) => {
-            const newEvalId = baseTime + idx + 1;
-            evalIdMap.set(Number(ev.id), newEvalId);
-            return {
-              ...ev,
-              id: newEvalId,
-              levelIds: [...(ev.levelIds || [])],
-            };
-          })
-        : [];
+    const effectiveName = name.trim() || (options?.copyName && sourceComp?.name ? sourceComp.name : '');
+    if (!effectiveName) return;
 
-    const clonedLevels =
-      sourceComp && (sourceComp.levels || []).length > 0
-        ? deepCloneLevels(sourceComp.levels).map(lvl => ({
-            ...lvl,
-            headEvaluatorId:
-              options?.copyEvaluators && lvl.headEvaluatorId
-                ? evalIdMap.get(Number(lvl.headEvaluatorId))
-                : undefined,
-            committees: lvl.committees
-              ? lvl.committees.map(c => ({
-                  ...c,
-                  headEvaluatorId:
-                    options?.copyEvaluators && c.headEvaluatorId
-                      ? evalIdMap.get(Number(c.headEvaluatorId))
-                      : undefined,
-                  evaluatorIds: options?.copyEvaluators
-                    ? (c.evaluatorIds || [])
-                        .map(oldId => evalIdMap.get(Number(oldId)))
-                        .filter((v): v is number => v !== undefined)
-                    : [],
-                }))
+    const newComp: Competition = sourceComp
+      ? {
+          ...applyCompetitionSettingsCopy({
+            sourceComp,
+            options,
+            overrideName: effectiveName,
+          }),
+          isActive: !hasAlreadyActiveCompetition,
+          liveShare:
+            options?.copyPassageAndOtherSettings && sourceComp.liveShare
+              ? {
+                  ...sourceComp.liveShare,
+                  enabled: false,
+                  token: generateLiveShareToken(12),
+                  updatedAt: baseTime,
+                }
               : undefined,
-            errorCategories: compErrorCategories.map(c => ({ ...c })),
-            errors: compErrors.map(e => ({ ...e })),
-          }))
-        : defaultLevels;
-
-    const clonedParticipants: CompetitionParticipant[] =
-      sourceComp && options?.copyParticipants
-        ? (sourceComp.participants || []).map((p, idx) => ({
-            ...p,
-            id: baseTime + 1000 + idx,
-          }))
-        : [];
-
-    const hasAlreadyActiveCompetition = competitions.some(c => c.isActive);
-
-    const newComp: Competition = {
-      id: baseTime.toString(),
-      name,
-      seasonText: sourceComp?.seasonText || 'الموسم الثالث عشر - لعام 1447 هـ / 2026 م',
-      isActive: !hasAlreadyActiveCompetition,
-      evaluatorPasswordMode:
-        sourceComp?.evaluatorPasswordMode === 'individual' ? 'individual' : 'shared',
-      sharedEvaluatorPassword:
-        sourceComp?.sharedEvaluatorPassword?.trim() || '1234',
-      passageMode: sourceComp?.passageMode || 'random',
-      previewLinesPerSegment: sourceComp?.previewLinesPerSegment,
-      manualPassages: sourceComp?.manualPassages
-        ? sourceComp.manualPassages.map((mp, idx) => ({
-            ...mp,
-            id: `mp-${mp.juzNumber}-${idx}-${baseTime}`,
-          }))
-        : [],
-      errors: compErrors,
-      errorCategories: compErrorCategories,
-      levels: clonedLevels,
-      evaluators: clonedEvaluators,
-      participants: clonedParticipants,
-      evaluations: [],
-      attendanceCertificate: sourceComp?.attendanceCertificate
-        ? {
-            ...sourceComp.attendanceCertificate,
-            shareEnabled: false,
-            shareToken: generateLiveShareToken(12),
-            updatedAt: baseTime,
-          }
-        : undefined,
-    };
+        }
+      : {
+          id: baseTime.toString(),
+          name: effectiveName,
+          seasonText: 'الموسم الثالث عشر - لعام 1447 هـ / 2026 م',
+          isActive: !hasAlreadyActiveCompetition,
+          evaluatorPasswordMode: 'shared',
+          sharedEvaluatorPassword: '1234',
+          passageMode: 'random',
+          manualPassages: [],
+          errors: compErrors,
+          errorCategories: compErrorCategories,
+          levels: defaultLevels,
+          evaluators: [],
+          participants: [],
+          evaluations: [],
+        };
 
     // وضع أحدث مسابقة في أعلى القائمة
     updateCompetitions([newComp, ...competitions]);
@@ -2269,7 +2235,7 @@ export default function CompetitionManager({
 
     if (sourceComp) {
       showToast(
-        `تم نسخ إعدادات ومستويات "${sourceComp.name}" إلى "${name}" بنجاح!${inactiveHint}`,
+        `تم نسخ الإعدادات المختارة من "${sourceComp.name}" إلى "${effectiveName}" بنجاح!${inactiveHint}`,
         'success'
       );
     } else {
@@ -2709,24 +2675,6 @@ export default function CompetitionManager({
 
           <button
             type="button"
-            onClick={() => handleSyncAndRecoverEvaluations(activeCompetition.id)}
-            disabled={isRecoveringCloudSync}
-            className="min-h-[44px] text-xs font-black py-2 px-3 rounded-xl flex items-center justify-center gap-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-300 dark:bg-indigo-950/60 dark:text-indigo-200 dark:border-indigo-800 disabled:opacity-60 transition active:scale-95 cursor-pointer whitespace-nowrap"
-            title="فحص ومزامنة جميع التقييمات من كافة مستندات السحابة وتحديث العداد فوراً"
-          >
-            <RefreshCw
-              size={15}
-              className={`shrink-0 ${isRecoveringCloudSync ? 'animate-spin' : ''}`}
-            />
-            <span>
-              {isRecoveringCloudSync
-                ? 'جارٍ المزامنة...'
-                : `مزامنة التقييمات (${(activeCompetition.evaluations || []).length})`}
-            </span>
-          </button>
-
-          <button
-            type="button"
             onClick={() => setIsViewingDetails(false)}
             className="sm:hidden col-span-2 min-h-[44px] text-xs bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold py-2 px-3.5 rounded-xl flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer whitespace-nowrap"
           >
@@ -2806,6 +2754,7 @@ export default function CompetitionManager({
         {activeTab === 'general' && (
           <CompetitionSettings
             comp={activeCompetition}
+            allCompetitions={competitions}
             onUpdate={handleUpdateActiveComp}
             onToggleActive={targetState =>
               handleToggleCompetitionActive(activeCompetition.id, targetState)
@@ -2854,8 +2803,6 @@ export default function CompetitionManager({
           <CompetitionReports
             comp={activeCompetition}
             onUpdate={handleUpdateActiveComp}
-            onSyncEvaluations={() => handleSyncAndRecoverEvaluations(activeCompetition.id)}
-            isSyncingEvaluations={isRecoveringCloudSync}
           />
         )}
         {activeTab === 'attendance' && (
@@ -2941,14 +2888,16 @@ function CompetitionGeneralSettings({
   const [showAddForm, setShowAddForm] = useState<boolean>(competitions.length === 0);
   const [newName, setNewName] = useState('');
   const [sourceCompetitionId, setSourceCompetitionId] = useState<string>('');
-  const [copyEvaluators, setCopyEvaluators] = useState<boolean>(true);
-  const [copyParticipants, setCopyParticipants] = useState<boolean>(false);
+  const [addCopyOptions, setAddCopyOptions] = useState<Required<CopyCompetitionSettingsOptions>>({
+    ...DEFAULT_COPY_SETTINGS_OPTIONS,
+  });
 
   // حالة النسخ السريع المباشر من بطاقة أي مسابقة مسجلة
   const [cloningCompId, setCloningCompId] = useState<string | null>(null);
   const [cloneNewName, setCloneNewName] = useState<string>('');
-  const [cloneCopyEvaluators, setCloneCopyEvaluators] = useState<boolean>(true);
-  const [cloneCopyParticipants, setCloneCopyParticipants] = useState<boolean>(false);
+  const [cloneCopyOptions, setCloneCopyOptions] = useState<Required<CopyCompetitionSettingsOptions>>({
+    ...DEFAULT_COPY_SETTINGS_OPTIONS,
+  });
   const [deleteTargetComp, setDeleteTargetComp] = useState<Competition | null>(null);
 
   const selectedSourceComp = competitions.find(c => c.id === sourceCompetitionId);
@@ -3031,18 +2980,21 @@ function CompetitionGeneralSettings({
             <button
               type="button"
               onClick={() => {
-                if (newName.trim()) {
+                const resolved =
+                  newName.trim() ||
+                  (selectedSourceComp && addCopyOptions.copyName ? selectedSourceComp.name : '');
+                if (resolved) {
                   onCreate(
-                    newName.trim(),
+                    resolved,
                     {
                       sourceCompetitionId: sourceCompetitionId || undefined,
-                      copyEvaluators,
-                      copyParticipants,
+                      ...addCopyOptions,
                     },
                     false
                   );
                   setNewName('');
                   setSourceCompetitionId('');
+                  setAddCopyOptions({ ...DEFAULT_COPY_SETTINGS_OPTIONS });
                   setShowAddForm(false);
                 }
               }}
@@ -3061,7 +3013,7 @@ function CompetitionGeneralSettings({
               <div>
                 <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1.5 flex items-center gap-1.5">
                   <Copy size={14} className="text-emerald-700 dark:text-emerald-400" />
-                  <span>نسخ إعدادات ومستويات مسابقة سابقة (اختياري):</span>
+                  <span>نسخ إعدادات مسابقة سابقة (اختياري):</span>
                 </label>
                 <select
                   value={sourceCompetitionId}
@@ -3073,43 +3025,23 @@ function CompetitionGeneralSettings({
                   </option>
                   {sortedCompetitions.map(c => (
                     <option key={c.id} value={c.id}>
-                      نسخ من: {c.name} ({(c.levels || []).length} مستويات)
+                      نسخ من: {c.name} ({(c.levels || []).length} مستويات • {(c.evaluators || []).length} مقيم)
                     </option>
                   ))}
                 </select>
               </div>
 
               {selectedSourceComp && (
-                <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-slate-700 space-y-2">
-                  <div className="text-xs font-bold text-emerald-800 dark:text-emerald-300">
-                    سيتم نسخ جميع المستويات ({(selectedSourceComp.levels || []).length}{' '}
-                    مستويات) بنطاقاتها ودرجاتها وبنود الخصم لتتمكن من التعديل عليها في المسابقة الجديدة.
-                  </div>
-                  <div className="flex flex-wrap gap-3 pt-1">
-                    <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={copyEvaluators}
-                        onChange={e => setCopyEvaluators(e.target.checked)}
-                        className="w-4 h-4 accent-emerald-600 rounded"
-                      />
-                      <span>
-                        نسخ المقيمين أيضاً ({(selectedSourceComp.evaluators || []).length})
-                      </span>
-                    </label>
-                    <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={copyParticipants}
-                        onChange={e => setCopyParticipants(e.target.checked)}
-                        className="w-4 h-4 accent-emerald-600 rounded"
-                      />
-                      <span>
-                        نسخ المتسابقين أيضاً ({(selectedSourceComp.participants || []).length})
-                      </span>
-                    </label>
-                  </div>
-                </div>
+                <CopyCompetitionSettingsPanel
+                  sourceComp={selectedSourceComp}
+                  options={addCopyOptions}
+                  onChange={setAddCopyOptions}
+                  onApplyCopiedName={copiedName => {
+                    if (!newName.trim()) {
+                      setNewName(copiedName);
+                    }
+                  }}
+                />
               )}
             </div>
           )}
@@ -3242,8 +3174,7 @@ function CompetitionGeneralSettings({
                         } else {
                           setCloningCompId(comp.id);
                           setCloneNewName(`${comp.name} (نسخة جديدة)`);
-                          setCloneCopyEvaluators(true);
-                          setCloneCopyParticipants(false);
+                          setCloneCopyOptions({ ...DEFAULT_COPY_SETTINGS_OPTIONS });
                         }
                       }}
                       className={`min-h-[44px] px-3 py-2.5 rounded-xl font-extrabold text-xs transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer border whitespace-nowrap ${
@@ -3270,7 +3201,7 @@ function CompetitionGeneralSettings({
                   </div>
                 </div>
 
-                {/* نافذة النسخ السريع المضمنة لنسخ المسابقة بجميع مستوياتها والتعديل عليها */}
+                {/* نافذة النسخ السريع المضمنة لنسخ المسابقة بإعداداتها الكاملة أو المخصصة */}
                 {isCloningThis && (
                   <div
                     onClick={e => e.stopPropagation()}
@@ -3279,8 +3210,7 @@ function CompetitionGeneralSettings({
                     <div className="text-xs font-black text-amber-950 dark:text-amber-300 flex items-center gap-1.5">
                       <Copy size={15} />
                       <span>
-                        نسخ إعدادات ومستويات "{comp.name}" ({(comp.levels || []).length}{' '}
-                        مستويات) إلى مسابقة جديدة:
+                        نسخ إعدادات "{comp.name}" ({(comp.levels || []).length} مستويات) إلى مسابقة جديدة:
                       </span>
                     </div>
 
@@ -3295,13 +3225,15 @@ function CompetitionGeneralSettings({
                       <button
                         type="button"
                         onClick={() => {
-                          if (!cloneNewName.trim()) return;
+                          const targetName =
+                            cloneNewName.trim() ||
+                            (cloneCopyOptions.copyName ? comp.name : '');
+                          if (!targetName) return;
                           onCreate(
-                            cloneNewName.trim(),
+                            targetName,
                             {
                               sourceCompetitionId: comp.id,
-                              copyEvaluators: cloneCopyEvaluators,
-                              copyParticipants: cloneCopyParticipants,
+                              ...cloneCopyOptions,
                             },
                             true
                           );
@@ -3314,30 +3246,13 @@ function CompetitionGeneralSettings({
                       </button>
                     </div>
 
-                    <div className="flex flex-wrap gap-4">
-                      <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={cloneCopyEvaluators}
-                          onChange={e => setCloneCopyEvaluators(e.target.checked)}
-                          className="w-4 h-4 accent-emerald-600 rounded"
-                        />
-                        <span>
-                          نسخ المقيمين أيضاً ({(comp.evaluators || []).length})
-                        </span>
-                      </label>
-                      <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={cloneCopyParticipants}
-                          onChange={e => setCloneCopyParticipants(e.target.checked)}
-                          className="w-4 h-4 accent-emerald-600 rounded"
-                        />
-                        <span>
-                          نسخ المتسابقين أيضاً ({(comp.participants || []).length})
-                        </span>
-                      </label>
-                    </div>
+                    <CopyCompetitionSettingsPanel
+                      sourceComp={comp}
+                      options={cloneCopyOptions}
+                      onChange={setCloneCopyOptions}
+                      compact
+                      onApplyCopiedName={copiedName => setCloneNewName(copiedName)}
+                    />
                   </div>
                 )}
               </div>
@@ -3374,6 +3289,7 @@ function CompetitionGeneralSettings({
 
 function CompetitionSettings({
   comp,
+  allCompetitions,
   onUpdate,
   onToggleActive,
   onOpenPassagesPage,
@@ -3383,6 +3299,7 @@ function CompetitionSettings({
   onCloneCompetition,
 }: {
   comp: Competition;
+  allCompetitions: Competition[];
   onUpdate: (c: Competition) => void;
   onToggleActive: (targetState: boolean) => void;
   onOpenPassagesPage?: () => void;
@@ -3391,7 +3308,7 @@ function CompetitionSettings({
   onPreviewLiveShare: (compId: string, token: string) => void;
   onCloneCompetition: (
     newName: string,
-    options: { copyEvaluators?: boolean; copyParticipants?: boolean }
+    options: CopyCompetitionSettingsOptions
   ) => void;
 }) {
   const [name, setName] = useState(comp.name);
@@ -3399,12 +3316,24 @@ function CompetitionSettings({
   const [sharedPasswordInput, setSharedPasswordInput] = useState(getCompetitionSharedPassword(comp));
   const [showSharedPassword, setShowSharedPassword] = useState(false);
   const [cloneName, setCloneName] = useState(`${comp.name} (نسخة جديدة)`);
-  const [copyEvaluators, setCopyEvaluators] = useState(true);
-  const [copyParticipants, setCopyParticipants] = useState(false);
+  const [cloneCopyOptions, setCloneCopyOptions] = useState<Required<CopyCompetitionSettingsOptions>>({
+    ...DEFAULT_COPY_SETTINGS_OPTIONS,
+  });
+  const [importSourceCompId, setImportSourceCompId] = useState<string>('');
+  const [importCopyOptions, setImportCopyOptions] = useState<Required<CopyCompetitionSettingsOptions>>({
+    ...DEFAULT_COPY_SETTINGS_OPTIONS,
+  });
   const context = useContext(AppContext);
 
   const passwordMode = getCompetitionPasswordMode(comp);
   const activeSharedPassword = getCompetitionSharedPassword(comp);
+  const otherCompetitions = React.useMemo(
+    () => (allCompetitions || []).filter(c => String(c.id) !== String(comp.id)),
+    [allCompetitions, comp.id]
+  );
+  const selectedImportSourceComp = otherCompetitions.find(
+    c => String(c.id) === String(importSourceCompId)
+  );
 
   useEffect(() => {
     setName(comp.name);
@@ -3460,14 +3389,30 @@ function CompetitionSettings({
   };
 
   const handleCloneNow = () => {
-    if (!cloneName.trim()) {
+    const resolvedName =
+      cloneName.trim() || (cloneCopyOptions.copyName ? comp.name : '');
+    if (!resolvedName) {
       context?.showToast('يرجى كتابة اسم للمسابقة الجديدة', 'error');
       return;
     }
-    onCloneCompetition(cloneName.trim(), {
-      copyEvaluators,
-      copyParticipants,
+    onCloneCompetition(resolvedName, cloneCopyOptions);
+  };
+
+  const handleApplyImportedSettings = () => {
+    if (!selectedImportSourceComp) {
+      context?.showToast('يرجى اختيار المسابقة المصدر أولاً', 'error');
+      return;
+    }
+    const updatedComp = applyCompetitionSettingsCopy({
+      sourceComp: selectedImportSourceComp,
+      targetComp: comp,
+      options: importCopyOptions,
     });
+    onUpdate(updatedComp);
+    context?.showToast(
+      `تم نسخ الإعدادات المختارة من «${selectedImportSourceComp.name}» وتطبيقها على المسابقة الحالية مع الحفاظ الكامل على التقييمات!`,
+      'success'
+    );
   };
 
   const currentPassageMode = comp.passageMode || 'random';
@@ -4076,7 +4021,7 @@ function CompetitionSettings({
         )}
       </div>
 
-      {/* قسم نسخ إعدادات هذه المسابقة بجميع مستوياتها لمسابقة جديدة */}
+      {/* قسم نسخ إعدادات هذه المسابقة بجميع عناصرها أو بشكل مخصص لمسابقة جديدة */}
       <div className="p-4 sm:p-5 rounded-2xl border-2 border-amber-200 dark:border-amber-900/50 bg-amber-50/50 dark:bg-slate-800/70 space-y-4">
         <div className="flex items-start gap-2.5">
           <div className="w-9 h-9 rounded-xl bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 flex items-center justify-center shrink-0 mt-0.5">
@@ -4084,11 +4029,10 @@ function CompetitionSettings({
           </div>
           <div>
             <h3 className="text-sm sm:text-base font-black text-amber-950 dark:text-amber-300">
-              نسخ إعدادات هذه المسابقة بجميع مستوياتها لمسابقة جديدة
+              نسخ إعدادات هذه المسابقة لمسابقة جديدة (كاملة أو مخصصة)
             </h3>
             <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-              ينشئ مسابقة جديدة تحتوي على نسخة كاملة من المستويات ({(comp.levels || []).length}{' '}
-              مستويات) مع الأجزاء والمقاطع وبنود الخصم، وينقلك إليها مباشرة للتعديل عليها.
+              يمكنك نسخ جميع الإعدادات (الاسم، المستويات، المقيمين وأرقامهم السرية، توزيع اللجان، أزرار الأخطاء ودرجات الخصم، وغيرها) أو اختيار عناصر محددة.
             </p>
           </div>
         </div>
@@ -4106,26 +4050,12 @@ function CompetitionSettings({
           />
         </div>
 
-        <div className="flex flex-wrap gap-4">
-          <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={copyEvaluators}
-              onChange={e => setCopyEvaluators(e.target.checked)}
-              className="w-4 h-4 accent-emerald-600 rounded"
-            />
-            <span>نسخ المقيمين أيضاً ({(comp.evaluators || []).length})</span>
-          </label>
-          <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={copyParticipants}
-              onChange={e => setCopyParticipants(e.target.checked)}
-              className="w-4 h-4 accent-emerald-600 rounded"
-            />
-            <span>نسخ المتسابقين أيضاً ({(comp.participants || []).length})</span>
-          </label>
-        </div>
+        <CopyCompetitionSettingsPanel
+          sourceComp={comp}
+          options={cloneCopyOptions}
+          onChange={setCloneCopyOptions}
+          onApplyCopiedName={copiedName => setCloneName(copiedName)}
+        />
 
         <button
           type="button"
@@ -4136,6 +4066,62 @@ function CompetitionSettings({
           <span>نسخ لمسابقة جديدة والانتقال لتعديلها</span>
         </button>
       </div>
+
+      {/* قسم جلب ونسخ الإعدادات من مسابقة أخرى إلى هذه المسابقة الحالية */}
+      {otherCompetitions.length > 0 && (
+        <div className="p-4 sm:p-5 rounded-2xl border-2 border-indigo-200 dark:border-indigo-900/50 bg-indigo-50/40 dark:bg-slate-800/70 space-y-4">
+          <div className="flex items-start gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-indigo-100 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-300 flex items-center justify-center shrink-0 mt-0.5">
+              <RefreshCw size={18} />
+            </div>
+            <div>
+              <h3 className="text-sm sm:text-base font-black text-indigo-950 dark:text-indigo-300">
+                استيراد / نسخ إعدادات من مسابقة أخرى إلى هذه المسابقة الحالية
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                اختر مسابقة مصدر لجلب جميع إعداداتها أو أجزاء محددة منها (مثل أسماء المقيمين وأرقامهم السرية، توزيع اللجان، المستويات، أزرار الأخطاء...) إلى «{comp.name}» مع الحفاظ على التقييمات المرصودة.
+              </p>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+              اختر المسابقة التي تريد النسخ منها:
+            </label>
+            <select
+              value={importSourceCompId}
+              onChange={e => setImportSourceCompId(e.target.value)}
+              className="w-full min-h-[46px] border border-indigo-300 dark:border-slate-700 p-2.5 rounded-xl bg-white dark:bg-slate-900 font-bold text-xs sm:text-sm"
+            >
+              <option value="">-- اختر المسابقة المصدر --</option>
+              {otherCompetitions.map(c => (
+                <option key={c.id} value={c.id}>
+                  {c.name} ({(c.levels || []).length} مستويات • {(c.evaluators || []).length} مقيم • {(c.participants || []).length} متسابق)
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {selectedImportSourceComp && (
+            <>
+              <CopyCompetitionSettingsPanel
+                sourceComp={selectedImportSourceComp}
+                options={importCopyOptions}
+                onChange={setImportCopyOptions}
+              />
+
+              <button
+                type="button"
+                onClick={handleApplyImportedSettings}
+                className="w-full sm:w-auto min-h-[48px] bg-indigo-700 hover:bg-indigo-800 text-white px-6 py-3 rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition active:scale-95 shadow-md cursor-pointer"
+              >
+                <Check size={18} />
+                <span>تطبيق الإعدادات المختارة على هذه المسابقة</span>
+              </button>
+            </>
+          )}
+        </div>
+      )}
       </div>
     </div>
   );
@@ -10412,16 +10398,17 @@ function getOfficialGradeInfo(
 function CompetitionReports({
   comp,
   onUpdate,
-  onSyncEvaluations,
-  isSyncingEvaluations = false,
 }: {
   comp: Competition;
   onUpdate?: (updated: Competition) => void;
-  onSyncEvaluations?: () => Promise<void> | void;
-  isSyncingEvaluations?: boolean;
 }) {
   const [reportSubTab, setReportSubTab] = useState<
-    'rankings' | 'evaluator_averages' | 'table' | 'analytics' | 'certificate'
+    | 'rankings'
+    | 'comprehensive_merged'
+    | 'evaluator_averages'
+    | 'table'
+    | 'analytics'
+    | 'certificate'
   >('rankings');
   const [selectedLevelId, setSelectedLevelId] = useState<number | 'all'>('all');
   const [selectedEvaluatorId, setSelectedEvaluatorId] = useState<number | 'all'>(
@@ -10456,9 +10443,17 @@ function CompetitionReports({
     | 'not_evaluated'
     | 'multi_evaluated'
   >('available');
-  const [sortOrder, setSortOrder] = useState<
-    'score_desc' | 'score_asc' | 'name' | 'level' | 'wilayat' | 'request_num'
-  >('score_desc');
+  const [sortOrder, setSortOrder] = useState<ReportTableSortOrder>('score_desc');
+  const [tableTopNMode, setTableTopNMode] = useState<'all' | 'custom'>('all');
+  const [tableTopNNum, setTableTopNNum] = useState<number>(5);
+  const [visibleTableColumns, setVisibleTableColumns] = useState<
+    ReportTableColumnKey[]
+  >(() => [...ALL_REPORT_TABLE_COLUMNS]);
+  const [showTopPerformersExportModal, setShowTopPerformersExportModal] =
+    useState(false);
+  const [topModalPresetSource, setTopModalPresetSource] = useState<
+    'default' | 'table'
+  >('default');
   const [searchQuery, setSearchQuery] = useState('');
   const [detailParticipantId, setDetailParticipantId] = useState<number | null>(
     null
@@ -10519,6 +10514,26 @@ function CompetitionReports({
     return `${yyyy}-${mm}-${dd} ${hh}:${mi}`;
   };
 
+  // تطبيع التقييمات وإعادة ربط المعرفات القديمة بالمسجلين لضمان تطابق التقارير مع الداشبورد 100%
+  const reconciledEvaluations = React.useMemo(() => {
+    const raw = Array.isArray(comp.evaluations) ? comp.evaluations : [];
+    const byPair = new Map<string, (typeof raw)[number]>();
+    raw.forEach((ev, idx) => {
+      const reconciled = reconcileEvaluationForCompetition(comp, ev);
+      const evId = Number(reconciled.evaluatorId || 0);
+      const pId = Number(reconciled.participantId || 0);
+      const key =
+        evId > 0 && pId > 0
+          ? `${evId}_${pId}`
+          : String(reconciled.id || `__idx_${idx}`);
+      const existing = byPair.get(key);
+      if (!existing || Number(reconciled.timestamp || 0) >= Number(existing.timestamp || 0)) {
+        byPair.set(key, reconciled);
+      }
+    });
+    return Array.from(byPair.values());
+  }, [comp]);
+
   // قائمة المقيمين الشاملة (المسجلين + أي مقيم وردت له تقييمات مرصودة)
   const activeEvaluatorsList = React.useMemo(() => {
     const list: { id: number; name: string }[] = (comp.evaluators || []).map(
@@ -10528,7 +10543,7 @@ function CompetitionReports({
       })
     );
     const seenIds = new Set(list.map(e => Number(e.id)));
-    (comp.evaluations || []).forEach(ev => {
+    reconciledEvaluations.forEach(ev => {
       const evId = Number(ev.evaluatorId);
       if (evId && !seenIds.has(evId)) {
         seenIds.add(evId);
@@ -10539,13 +10554,13 @@ function CompetitionReports({
       }
     });
     return sortByArabicName(list);
-  }, [comp.evaluators, comp.evaluations]);
+  }, [comp.evaluators, reconciledEvaluations]);
 
-  // تجميع كافة المشاركين + استرجاع أي تقييمات متوفرة حتى لو اختلف معرف المشارك أو المستوى لضمان ظهور جميع النتائج المتوفرة
+  // تجميع كافة المشاركين + ربط التقييمات المطبّعة دون استحداث مكررين
   const mergedParticipantsList: CompetitionParticipant[] = React.useMemo(() => {
     const baseList = [...(comp.participants || [])];
     const existingIds = new Set(baseList.map(p => String(p.id)));
-    (comp.evaluations || []).forEach((ev, idx) => {
+    reconciledEvaluations.forEach((ev, idx) => {
       const pIdStr = String(ev.participantId);
       if (pIdStr && !existingIds.has(pIdStr)) {
         existingIds.add(pIdStr);
@@ -10558,12 +10573,12 @@ function CompetitionReports({
       }
     });
     return sortByArabicName(baseList);
-  }, [comp.participants, comp.evaluations, comp.levels]);
+  }, [comp.participants, reconciledEvaluations, comp.levels]);
 
   // حساب نتائج كل طالب (جميع التقييمات المتوفرة من كل مقيم + المتوسط + متوسط كل مقطع + الترتيب على المستوى والترتيب العام)
   const rawResults = React.useMemo(() => {
     return mergedParticipantsList.map(p => {
-      const pEvals = (comp.evaluations || []).filter(
+      const pEvals = reconciledEvaluations.filter(
         ev =>
           Number(ev.participantId) === Number(p.id) ||
           String(ev.participantId) === String(p.id)
@@ -10696,7 +10711,7 @@ function CompetitionReports({
         overallRank: null as number | null,
       };
     });
-  }, [mergedParticipantsList, comp.levels, comp.evaluations]);
+  }, [mergedParticipantsList, comp.levels, reconciledEvaluations]);
 
   // حساب الترتيب على مستوى كل فرع والترتيب العام على مستوى المسابقة للنتائج المتوفرة
   const allResults = React.useMemo(() => {
@@ -11011,9 +11026,85 @@ function CompetitionReports({
       ? 'all'
       : evalStatusFilter;
 
-  // فرز وتصفية النتائج
-  const filteredResults = baseFilteredResults
-    .filter(r => {
+  const levelOrderIndexMap = React.useMemo(() => {
+    const m = new Map<number, number>();
+    (comp.levels || []).forEach((lvl, idx) => {
+      m.set(Number(lvl.id), idx);
+    });
+    return m;
+  }, [comp.levels]);
+
+  const compareScoreDesc = (
+    a: (typeof allResults)[number],
+    b: (typeof allResults)[number]
+  ) => {
+    if (a.evaluationsCount > 0 && b.evaluationsCount === 0) return -1;
+    if (a.evaluationsCount === 0 && b.evaluationsCount > 0) return 1;
+    if (a.isUnmemorized && !b.isUnmemorized) return 1;
+    if (!a.isUnmemorized && b.isUnmemorized) return -1;
+    if (a.averageScore === null && b.averageScore === null) {
+      return compareArabicNames(a.participant.name, b.participant.name);
+    }
+    if (a.averageScore === null) return 1;
+    if (b.averageScore === null) return -1;
+    return (
+      (b.averageScore || 0) - (a.averageScore || 0) ||
+      compareArabicNames(a.participant.name, b.participant.name)
+    );
+  };
+
+  const sortReportRowsByOrder = React.useCallback(
+    (rows: (typeof allResults), order: ReportTableSortOrder) => {
+      return [...rows].sort((a, b) => {
+        if (order === 'name') {
+          return compareArabicNames(a.participant.name, b.participant.name);
+        }
+        if (order === 'level') {
+          const idxA = levelOrderIndexMap.get(Number(a.effectiveLevelId)) ?? 9999;
+          const idxB = levelOrderIndexMap.get(Number(b.effectiveLevelId)) ?? 9999;
+          return idxA - idxB || compareScoreDesc(a, b);
+        }
+        if (order === 'wilayat') {
+          return (
+            compareArabicNames(
+              a.participant.wilayat || '',
+              b.participant.wilayat || ''
+            ) || compareArabicNames(a.participant.name, b.participant.name)
+          );
+        }
+        if (order === 'request_num') {
+          return (
+            (a.participant.requestNumber || '').localeCompare(
+              b.participant.requestNumber || '',
+              'ar',
+              { numeric: true }
+            ) || compareArabicNames(a.participant.name, b.participant.name)
+          );
+        }
+        if (order === 'score_asc') {
+          if (a.evaluationsCount > 0 && b.evaluationsCount === 0) return -1;
+          if (a.evaluationsCount === 0 && b.evaluationsCount > 0) return 1;
+          if (a.isUnmemorized && !b.isUnmemorized) return -1;
+          if (!a.isUnmemorized && b.isUnmemorized) return 1;
+          if (a.averageScore === null && b.averageScore === null) {
+            return compareArabicNames(a.participant.name, b.participant.name);
+          }
+          if (a.averageScore === null) return 1;
+          if (b.averageScore === null) return -1;
+          return (
+            (a.averageScore || 0) - (b.averageScore || 0) ||
+            compareArabicNames(a.participant.name, b.participant.name)
+          );
+        }
+        return compareScoreDesc(a, b);
+      });
+    },
+    [levelOrderIndexMap]
+  );
+
+  // فرز وتصفية النتائج مع دعم تحديد الأوائل (Top-N) داخل كل مستوى والترتيب حسب الخيار المختار
+  const statusFilteredResults = React.useMemo(() => {
+    return baseFilteredResults.filter(r => {
       if (effectiveStatusFilter === 'available' && r.evaluationsCount === 0) {
         return false;
       }
@@ -11033,81 +11124,168 @@ function CompetitionReports({
         return false;
       }
       return true;
-    })
-    .sort((a, b) => {
-      if (sortOrder === 'name') {
-        return compareArabicNames(a.participant.name, b.participant.name);
-      }
-      if (sortOrder === 'level') {
-        return compareArabicNames(a.level?.name || '', b.level?.name || '');
-      }
-      if (sortOrder === 'wilayat') {
-        return compareArabicNames(
-          a.participant.wilayat || '',
-          b.participant.wilayat || ''
-        );
-      }
-      if (sortOrder === 'request_num') {
-        return (a.participant.requestNumber || '').localeCompare(
-          b.participant.requestNumber || '',
-          'ar',
-          { numeric: true }
-        );
-      }
-      if (sortOrder === 'score_asc') {
-        if (a.isUnmemorized && !b.isUnmemorized) return -1;
-        if (!a.isUnmemorized && b.isUnmemorized) return 1;
-        if (a.averageScore === null) return 1;
-        if (b.averageScore === null) return -1;
-        return (
-          (a.averageScore || 0) - (b.averageScore || 0) ||
-          compareArabicNames(a.participant.name, b.participant.name)
-        );
-      }
-      // الافتراضي score_desc: النتائج المتوفرة للحافظين بالأعلى مرتبة تنازلياً، ثم غير الحافظين، ثم من لم يُقيّم
-      if (a.evaluationsCount > 0 && b.evaluationsCount === 0) return -1;
-      if (a.evaluationsCount === 0 && b.evaluationsCount > 0) return 1;
-      if (a.isUnmemorized && !b.isUnmemorized) return 1;
-      if (!a.isUnmemorized && b.isUnmemorized) return -1;
-      if (a.averageScore === null && b.averageScore === null) {
-        return compareArabicNames(a.participant.name, b.participant.name);
-      }
-      if (a.averageScore === null) return 1;
-      if (b.averageScore === null) return -1;
-      return (
-        (b.averageScore || 0) - (a.averageScore || 0) ||
-        compareArabicNames(a.participant.name, b.participant.name)
-      );
+    });
+  }, [baseFilteredResults, effectiveStatusFilter]);
+
+  const tableLevelSections = React.useMemo(() => {
+    if (tableTopNMode !== 'custom') return null;
+    const limitN = Math.max(1, Math.floor(Number(tableTopNNum) || 5));
+    const orderedLevels = [...(comp.levels || [])];
+    const knownLvlIds = new Set(orderedLevels.map(l => Number(l.id)));
+    const groupedMap = new Map<number, typeof statusFilteredResults>();
+
+    statusFilteredResults.forEach(r => {
+      const lvlId = Number(r.effectiveLevelId);
+      const list = groupedMap.get(lvlId) || [];
+      list.push(r);
+      groupedMap.set(lvlId, list);
     });
 
-  // نتائج تبويب "ملخص متوسطات المقيمين"
+    const sections: {
+      levelId: number;
+      levelName: string;
+      maxScore: number;
+      totalInLevel: number;
+      rows: typeof statusFilteredResults;
+    }[] = [];
+
+    orderedLevels.forEach(lvl => {
+      const candidates = groupedMap.get(Number(lvl.id)) || [];
+      if (candidates.length === 0) return;
+      const topPicked = [...candidates].sort(compareScoreDesc).slice(0, limitN);
+      sections.push({
+        levelId: Number(lvl.id),
+        levelName: lvl.name,
+        maxScore: lvl.maxScore || 100,
+        totalInLevel: candidates.length,
+        rows: sortReportRowsByOrder(topPicked, sortOrder),
+      });
+    });
+
+    groupedMap.forEach((candidates, lvlId) => {
+      if (knownLvlIds.has(lvlId) || candidates.length === 0) return;
+      const topPicked = [...candidates].sort(compareScoreDesc).slice(0, limitN);
+      sections.push({
+        levelId: lvlId,
+        levelName: candidates[0]?.level?.name || `المستوى #${lvlId}`,
+        maxScore: candidates[0]?.maxScore || 100,
+        totalInLevel: candidates.length,
+        rows: sortReportRowsByOrder(topPicked, sortOrder),
+      });
+    });
+
+    return sections;
+  }, [
+    tableTopNMode,
+    tableTopNNum,
+    comp.levels,
+    statusFilteredResults,
+    sortOrder,
+    sortReportRowsByOrder,
+  ]);
+
+  const filteredResults = React.useMemo(() => {
+    if (tableTopNMode === 'custom' && tableLevelSections) {
+      return tableLevelSections.flatMap(sec => sec.rows);
+    }
+    return sortReportRowsByOrder(statusFilteredResults, sortOrder);
+  }, [tableTopNMode, tableLevelSections, statusFilteredResults, sortOrder, sortReportRowsByOrder]);
+
+  // نتائج تبويب "ملخص متوسطات المقيمين" (تحترم نطاق العرض + عدد الأوائل + خيار الفرز والترتيب)
   const evaluatorAverageRows = React.useMemo(() => {
     const effectiveMode =
       evalAvgFilterMode === 'available' && evaluatedStudentsCount === 0
         ? 'all'
         : evalAvgFilterMode;
 
-    return baseFilteredResults
-      .filter(r => {
-        if (effectiveMode === 'available' && r.evaluationsCount === 0) {
-          return false;
-        }
-        if (effectiveMode === 'multi_only' && r.evaluationsCount < 2) {
-          return false;
-        }
-        return true;
-      })
-      .sort((a, b) => {
-        if (a.evaluationsCount > 0 && b.evaluationsCount === 0) return -1;
-        if (a.evaluationsCount === 0 && b.evaluationsCount > 0) return 1;
-        if (a.isUnmemorized && !b.isUnmemorized) return 1;
-        if (!a.isUnmemorized && b.isUnmemorized) return -1;
-        return (
-          (b.percentage || 0) - (a.percentage || 0) ||
-          (b.averageScore || 0) - (a.averageScore || 0)
-        );
+    const pool = baseFilteredResults.filter(r => {
+      if (effectiveMode === 'available' && r.evaluationsCount === 0) {
+        return false;
+      }
+      if (effectiveMode === 'multi_only' && r.evaluationsCount < 2) {
+        return false;
+      }
+      return true;
+    });
+
+    if (tableTopNMode === 'custom') {
+      const limitN = Math.max(1, Math.floor(Number(tableTopNNum) || 5));
+      const orderedLevels = [...(comp.levels || [])];
+      const knownIds = new Set(orderedLevels.map(l => Number(l.id)));
+      const grouped = new Map<number, typeof pool>();
+
+      pool.forEach(r => {
+        const lid = Number(r.effectiveLevelId);
+        const arr = grouped.get(lid) || [];
+        arr.push(r);
+        grouped.set(lid, arr);
       });
-  }, [baseFilteredResults, evalAvgFilterMode, evaluatedStudentsCount]);
+
+      const out: typeof pool = [];
+      orderedLevels.forEach(lvl => {
+        const list = grouped.get(Number(lvl.id)) || [];
+        if (list.length === 0) return;
+        const picked = [...list].sort(compareScoreDesc).slice(0, limitN);
+        out.push(...sortReportRowsByOrder(picked, sortOrder));
+      });
+      grouped.forEach((list, lid) => {
+        if (knownIds.has(lid) || list.length === 0) return;
+        const picked = [...list].sort(compareScoreDesc).slice(0, limitN);
+        out.push(...sortReportRowsByOrder(picked, sortOrder));
+      });
+      return out;
+    }
+
+    return sortReportRowsByOrder(pool, sortOrder);
+  }, [
+    baseFilteredResults,
+    evalAvgFilterMode,
+    evaluatedStudentsCount,
+    tableTopNMode,
+    tableTopNNum,
+    comp.levels,
+    sortOrder,
+    sortReportRowsByOrder,
+  ]);
+
+  // نتائج تبويب الرسوم البيانية التحليلية (تحترم أيضاً تحديد عدد الأوائل من كل مستوى عند تفعيله)
+  const analyticsResults = React.useMemo(() => {
+    if (tableTopNMode !== 'custom') {
+      return sortReportRowsByOrder(baseFilteredResults, sortOrder);
+    }
+    const limitN = Math.max(1, Math.floor(Number(tableTopNNum) || 5));
+    const orderedLevels = [...(comp.levels || [])];
+    const knownIds = new Set(orderedLevels.map(l => Number(l.id)));
+    const grouped = new Map<number, typeof baseFilteredResults>();
+
+    baseFilteredResults.forEach(r => {
+      const lid = Number(r.effectiveLevelId);
+      const arr = grouped.get(lid) || [];
+      arr.push(r);
+      grouped.set(lid, arr);
+    });
+
+    const out: typeof baseFilteredResults = [];
+    orderedLevels.forEach(lvl => {
+      const list = grouped.get(Number(lvl.id)) || [];
+      if (list.length === 0) return;
+      const picked = [...list].sort(compareScoreDesc).slice(0, limitN);
+      out.push(...sortReportRowsByOrder(picked, sortOrder));
+    });
+    grouped.forEach((list, lid) => {
+      if (knownIds.has(lid) || list.length === 0) return;
+      const picked = [...list].sort(compareScoreDesc).slice(0, limitN);
+      out.push(...sortReportRowsByOrder(picked, sortOrder));
+    });
+    return out;
+  }, [
+    baseFilteredResults,
+    tableTopNMode,
+    tableTopNNum,
+    comp.levels,
+    sortOrder,
+    sortReportRowsByOrder,
+  ]);
 
   /**
    * تصدير التقرير الرسمي إلى PDF بسرعة فائقة وجودة عالية جداً وبخط عربي متصل وسليم 100%
@@ -11140,6 +11318,13 @@ function CompetitionReports({
         clone.style.color = '#0f172a';
         clone.style.direction = 'rtl';
         clone.style.letterSpacing = '0px';
+        clone.querySelectorAll('.overflow-hidden, .overflow-x-auto').forEach(node => {
+          const domEl = node as HTMLElement;
+          if (domEl.querySelector('table')) {
+            domEl.style.overflow = 'visible';
+            domEl.style.overflowX = 'visible';
+          }
+        });
 
         await inlineAndDecodeImages(clone);
         const inlineCompiledCss = getCachedCompiledCss();
@@ -11186,6 +11371,9 @@ function CompetitionReports({
       height: auto !important;
       overflow: visible !important;
     }
+    div:has(> table), div:has(> div > table) {
+      overflow: visible !important;
+    }
     .no-print { display: none !important; }
     table { width: 100% !important; border-collapse: collapse !important; page-break-inside: auto; }
     thead { display: table-header-group !important; }
@@ -11220,7 +11408,7 @@ function CompetitionReports({
         element: el,
         fileName,
         orientation,
-        renderWidthPx: isLandscape ? 1320 : 1080,
+        renderWidthPx: isLandscape ? 1440 : 1080,
         marginMm: 6,
         onProgress: (curr, total) => {
           if (total > 1) {
@@ -11240,6 +11428,41 @@ function CompetitionReports({
     }
   };
 
+  // بناء أقسام المستويات مع احترام التصفية والفرز وعدد الأوائل المحدد
+  const buildComprehensiveLevelSections = React.useCallback(() => {
+    const pool =
+      tableTopNMode === 'custom' || hasActiveMultiFilters || effectiveStatusFilter !== 'all'
+        ? statusFilteredResults
+        : allResults;
+    const limitN = Math.max(1, Math.floor(Number(tableTopNNum) || 5));
+
+    return (comp.levels || [])
+      .map(lvl => {
+        const candidates = pool.filter(
+          r => Number(r.effectiveLevelId) === Number(lvl.id)
+        );
+        const picked =
+          tableTopNMode === 'custom'
+            ? [...candidates].sort(compareScoreDesc).slice(0, limitN)
+            : candidates;
+        return {
+          level: lvl,
+          results: sortReportRowsByOrder(picked, sortOrder),
+        };
+      })
+      .filter(sec => tableTopNMode !== 'custom' || sec.results.length > 0);
+  }, [
+    comp.levels,
+    tableTopNMode,
+    tableTopNNum,
+    hasActiveMultiFilters,
+    effectiveStatusFilter,
+    statusFilteredResults,
+    allResults,
+    sortOrder,
+    sortReportRowsByOrder,
+  ]);
+
   // تصدير ملف PDF أفقي (Landscape) للجدول الشامل المدمج بنفس ترتيب أوراق الإكسل (كل مستوى/قسم في صفحات خاصة مستقلة)
   const handleExportComprehensivePdf = async () => {
     if (isExportingPdf) return;
@@ -11250,12 +11473,14 @@ function CompetitionReports({
       'info'
     );
     try {
+      const levelSectionsOverride = buildComprehensiveLevelSections();
       await exportComprehensiveWorkbookStylePdf(
         {
           comp,
           allResults,
           filteredResults,
-          baseFilteredResults,
+          baseFilteredResults: analyticsResults,
+          levelSectionsOverride,
           wilayatOptions: filterOptionsMap.wilayats,
           genderOptions: filterOptionsMap.genders,
           getEvaluatorName,
@@ -11283,24 +11508,8 @@ function CompetitionReports({
     const wb = createStyledWorkbook();
     let sheetCounter = 1;
 
-    // 1. ورقة مدمجة مستقلة لكل مستوى من مستويات المسابقة (بنفس ترتيب صفحات الـ PDF)
-    (comp.levels || []).forEach((lvl, lvlIdx) => {
-      const levelResults = allResults
-        .filter(r => Number(r.effectiveLevelId) === Number(lvl.id))
-        .sort((a, b) => {
-          if (a.rankInLevel !== null && b.rankInLevel !== null) {
-            return a.rankInLevel - b.rankInLevel;
-          }
-          if (a.rankInLevel !== null) return -1;
-          if (b.rankInLevel !== null) return 1;
-          if (a.isUnmemorized && !b.isUnmemorized) return 1;
-          if (!a.isUnmemorized && b.isUnmemorized) return -1;
-          return (a.participant.name || '').localeCompare(
-            b.participant.name || '',
-            'ar'
-          );
-        });
-
+    // 1. ورقة مدمجة مستقلة لكل مستوى من مستويات المسابقة (بنفس ترتيب صفحات الـ PDF مع احترام الترتيب والأوائل)
+    buildComprehensiveLevelSections().forEach(({ level: lvl, results: levelResults }, lvlIdx) => {
       const wsLvlMerged = createComprehensiveMergedSheet(levelResults, {
         compName: comp.name,
         titleBanner: `${comp.name} — الجدول الشامل المدمج لـ ${lvl.name} (${formatJuzsOrSurahsDisplay(lvl.juzsOrSurahs)})`,
@@ -11527,19 +11736,19 @@ function CompetitionReports({
     // 1. إنشاء ورقة مستقلة وملونة لكل مستوى من مستويات المسابقة (بحسب طلب المستخدم: بيانات كل مستوى في ورقة من ورقات أكسل)
     const levelsToExport = comp.levels || [];
     levelsToExport.forEach((lvl, lvlIdx) => {
-      // جلب نتائج هذا المستوى مرتبة حسب المركز في المستوى
-      const levelResults = allResults
-        .filter(r => Number(r.effectiveLevelId) === Number(lvl.id))
-        .sort((a, b) => {
-          if (a.rankInLevel !== null && b.rankInLevel !== null) {
-            return a.rankInLevel - b.rankInLevel;
-          }
-          if (a.rankInLevel !== null) return -1;
-          if (b.rankInLevel !== null) return 1;
-          if (a.isUnmemorized && !b.isUnmemorized) return 1;
-          if (!a.isUnmemorized && b.isUnmemorized) return -1;
-          return (a.participant.name || '').localeCompare(b.participant.name || '', 'ar');
-        });
+      // جلب نتائج هذا المستوى مع احترام تحديد عدد الأوائل وطريقة الفرز والترتيب المختارة
+      const lvlBase = statusFilteredResults.filter(
+        r => Number(r.effectiveLevelId) === Number(lvl.id)
+      );
+      const lvlSortedByScore = [...lvlBase].sort(compareScoreDesc);
+      const lvlPicked =
+        tableTopNMode === 'custom'
+          ? lvlSortedByScore.slice(
+              0,
+              Math.max(1, Math.floor(Number(tableTopNNum) || 5))
+            )
+          : lvlSortedByScore;
+      const levelResults = sortReportRowsByOrder(lvlPicked, sortOrder);
 
       // تحديد المقيمين المسندين لهذا المستوى لعرض أعمدتهم في ورقة المستوى
       const levelEvaluators = (comp.evaluators || []).filter(ev => {
@@ -12013,8 +12222,46 @@ function CompetitionReports({
         )
       : null;
 
-  const certCandidates =
-    availableResultsList.length > 0 ? availableResultsList : baseFilteredResults;
+  const certCandidates = React.useMemo(() => {
+    const pool =
+      availableResultsList.length > 0 ? availableResultsList : baseFilteredResults;
+    if (tableTopNMode === 'custom') {
+      const limitN = Math.max(1, Math.floor(Number(tableTopNNum) || 5));
+      const orderedLevels = [...(comp.levels || [])];
+      const knownIds = new Set(orderedLevels.map(l => Number(l.id)));
+      const grouped = new Map<number, typeof pool>();
+
+      pool.forEach(r => {
+        const lid = Number(r.effectiveLevelId);
+        const arr = grouped.get(lid) || [];
+        arr.push(r);
+        grouped.set(lid, arr);
+      });
+
+      const out: typeof pool = [];
+      orderedLevels.forEach(lvl => {
+        const list = grouped.get(Number(lvl.id)) || [];
+        if (list.length === 0) return;
+        const picked = [...list].sort(compareScoreDesc).slice(0, limitN);
+        out.push(...sortReportRowsByOrder(picked, sortOrder));
+      });
+      grouped.forEach((list, lid) => {
+        if (knownIds.has(lid) || list.length === 0) return;
+        const picked = [...list].sort(compareScoreDesc).slice(0, limitN);
+        out.push(...sortReportRowsByOrder(picked, sortOrder));
+      });
+      return out;
+    }
+    return sortReportRowsByOrder(pool, sortOrder);
+  }, [
+    availableResultsList,
+    baseFilteredResults,
+    tableTopNMode,
+    tableTopNNum,
+    comp.levels,
+    sortOrder,
+    sortReportRowsByOrder,
+  ]);
 
   const certParticipant =
     selectedParticipantForCert !== null
@@ -12147,210 +12394,218 @@ function CompetitionReports({
       </div>
 
       {/* شريط اختيار نوع التقرير المطلوب وأزرار التصدير الاحترافية */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-100 dark:bg-slate-800 p-2.5 rounded-2xl border border-slate-200 dark:border-slate-700 no-print">
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5 w-full xl:w-auto">
+      <div className="space-y-3 bg-slate-100/90 dark:bg-slate-800/90 p-2.5 sm:p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 no-print">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 w-full">
           <button
             type="button"
             onClick={() => setReportSubTab('rankings')}
-            className={`min-h-[44px] px-3 py-2 rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 transition cursor-pointer ${
+            className={`min-h-[48px] px-2.5 py-2 rounded-xl font-black text-[11px] sm:text-xs flex items-center justify-center gap-1.5 text-center leading-tight transition cursor-pointer border ${
               reportSubTab === 'rankings'
-                ? 'bg-[#09152C] text-amber-300 shadow-md border border-amber-400/50'
-                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
+                ? 'bg-[#09152C] text-amber-300 shadow-md border-amber-400/70'
+                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/70'
             }`}
           >
-            <Trophy size={16} className="text-amber-400 shrink-0" />
+            <Trophy size={15} className="text-amber-400 shrink-0" />
             <span>تقرير النتائج والأوائل</span>
           </button>
 
           <button
             type="button"
             onClick={() => setReportSubTab('comprehensive_merged')}
-            className={`min-h-[44px] px-3 py-2 rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 transition cursor-pointer ${
+            className={`min-h-[48px] px-2.5 py-2 rounded-xl font-black text-[11px] sm:text-xs flex items-center justify-center gap-1.5 text-center leading-tight transition cursor-pointer border ${
               reportSubTab === 'comprehensive_merged'
-                ? 'bg-[#09152C] text-amber-300 shadow-md border border-amber-400/50'
-                : 'bg-amber-50/80 dark:bg-slate-700/70 text-[#09152C] dark:text-amber-300 border border-amber-300/60 hover:bg-amber-100 dark:hover:bg-slate-700'
+                ? 'bg-[#09152C] text-amber-300 shadow-md border-amber-400/70'
+                : 'bg-amber-50/90 dark:bg-slate-900 text-[#09152C] dark:text-amber-300 border-amber-300/80 dark:border-amber-500/40 hover:bg-amber-100/80 dark:hover:bg-slate-700/70'
             }`}
           >
-            <FileSpreadsheet size={16} className="text-emerald-500 shrink-0" />
+            <FileSpreadsheet size={15} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
             <span>الجدول الشامل المدمج</span>
           </button>
 
           <button
             type="button"
             onClick={() => setReportSubTab('evaluator_averages')}
-            className={`min-h-[44px] px-3 py-2 rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 transition cursor-pointer ${
+            className={`min-h-[48px] px-2.5 py-2 rounded-xl font-black text-[11px] sm:text-xs flex items-center justify-center gap-1.5 text-center leading-tight transition cursor-pointer border ${
               reportSubTab === 'evaluator_averages'
-                ? 'bg-[#09152C] text-amber-300 shadow-md border border-amber-400/50'
-                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
+                ? 'bg-[#09152C] text-amber-300 shadow-md border-amber-400/70'
+                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/70'
             }`}
           >
-            <UserCheck size={16} className="text-amber-400 shrink-0" />
+            <UserCheck size={15} className="text-amber-500 shrink-0" />
             <span>ملخص متوسطات المقيمين</span>
           </button>
 
           <button
             type="button"
             onClick={() => setReportSubTab('table')}
-            className={`min-h-[44px] px-3 py-2 rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 transition cursor-pointer ${
+            className={`min-h-[48px] px-2.5 py-2 rounded-xl font-black text-[11px] sm:text-xs flex items-center justify-center gap-1.5 text-center leading-tight transition cursor-pointer border ${
               reportSubTab === 'table'
-                ? 'bg-[#09152C] text-amber-300 shadow-md border border-amber-400/50'
-                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
+                ? 'bg-[#09152C] text-amber-300 shadow-md border-amber-400/70'
+                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/70'
             }`}
           >
-            <FileText size={16} className="text-amber-400 shrink-0" />
+            <FileText size={15} className="text-amber-500 shrink-0" />
             <span>كشف الدرجات والفرز</span>
           </button>
 
           <button
             type="button"
             onClick={() => setReportSubTab('analytics')}
-            className={`min-h-[44px] px-3 py-2 rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 transition cursor-pointer ${
+            className={`min-h-[48px] px-2.5 py-2 rounded-xl font-black text-[11px] sm:text-xs flex items-center justify-center gap-1.5 text-center leading-tight transition cursor-pointer border ${
               reportSubTab === 'analytics'
-                ? 'bg-[#09152C] text-amber-300 shadow-md border border-amber-400/50'
-                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
+                ? 'bg-[#09152C] text-amber-300 shadow-md border-amber-400/70'
+                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/70'
             }`}
           >
-            <BarChart3 size={16} className="text-amber-400 shrink-0" />
+            <BarChart3 size={15} className="text-amber-500 shrink-0" />
             <span>الرسوم البيانية التحليلية</span>
           </button>
 
           <button
             type="button"
             onClick={() => setReportSubTab('certificate')}
-            className={`min-h-[44px] px-3 py-2 rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 transition cursor-pointer ${
+            className={`min-h-[48px] px-2.5 py-2 rounded-xl font-black text-[11px] sm:text-xs flex items-center justify-center gap-1.5 text-center leading-tight transition cursor-pointer border ${
               reportSubTab === 'certificate'
-                ? 'bg-[#09152C] text-amber-300 shadow-md border border-amber-400/50'
-                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
+                ? 'bg-[#09152C] text-amber-300 shadow-md border-amber-400/70'
+                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/70'
             }`}
           >
-            <Medal size={16} className="text-amber-400 shrink-0" />
+            <Medal size={15} className="text-amber-500 shrink-0" />
             <span>بطاقات التقييم الرسمية</span>
           </button>
         </div>
 
-        {/* أزرار التصدير والطباعة السريعة ومزامنة التقييمات */}
-        <div className="flex flex-wrap items-center gap-2 w-full xl:w-auto justify-end">
-          {onSyncEvaluations && (
+        {/* فاصل واضح بين التبويبات وأدوات التصدير والمزامنة */}
+        <div className="pt-2.5 border-t border-slate-200/90 dark:border-slate-700/90 flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
+          {/* مجموعة التصدير والطباعة: شبكة متناظرة 2×2 على الهاتف وصف أنيق على الحاسوب */}
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2 w-full xl:w-auto">
             <button
               type="button"
-              onClick={() => void onSyncEvaluations()}
-              disabled={isSyncingEvaluations}
-              className="min-h-[42px] px-3.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-300 dark:bg-indigo-950/60 dark:text-indigo-200 dark:border-indigo-800 disabled:opacity-60 font-black text-xs sm:text-sm flex items-center gap-1.5 transition cursor-pointer shadow-2xs"
-              title="جلب ومزامنة جميع التقييمات من السحابة وتحديث أرقام التقارير والداشبورد"
+              onClick={() => {
+                setTopModalPresetSource('default');
+                setShowTopPerformersExportModal(true);
+              }}
+              className="min-h-[44px] sm:min-h-[40px] px-3 py-2 rounded-xl bg-gradient-to-l from-[#09152C] to-[#163363] hover:opacity-95 text-amber-300 border border-amber-400/60 font-black text-[11.5px] sm:text-xs flex items-center justify-center gap-1.5 text-center leading-tight transition cursor-pointer shadow-sm"
+              title="تحديد عدد الأوائل من كل مستوى، ترتيبهم حسب الدرجة أو أبجدياً، وتحديد الأعمدة للتصدير بـ Excel أو PDF"
             >
-              <RefreshCw
-                size={15}
-                className={`shrink-0 ${isSyncingEvaluations ? 'animate-spin' : ''}`}
-              />
+              <Crown size={15} className="shrink-0" />
+              <span>تصدير الأوائل المخصص</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={
+                reportSubTab === 'comprehensive_merged'
+                  ? exportComprehensiveMergedExcel
+                  : exportExcel
+              }
+              className="min-h-[44px] sm:min-h-[40px] px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-black text-[11.5px] sm:text-xs flex items-center justify-center gap-1.5 text-center leading-tight transition cursor-pointer shadow-sm"
+            >
+              <FileSpreadsheet size={15} className="shrink-0" />
               <span>
-                {isSyncingEvaluations ? 'جارٍ المزامنة...' : 'مزامنة التقييمات'}
+                {reportSubTab === 'comprehensive_merged'
+                  ? 'الجدول المدمج Excel'
+                  : 'تصدير Excel الشامل'}
               </span>
-              <span className="px-2 py-0.5 rounded-full bg-indigo-700 text-white text-[11px] font-black tabular-nums">
+            </button>
+
+            <button
+              type="button"
+              disabled={isExportingPdf}
+              onClick={() => {
+                if (reportSubTab === 'rankings') {
+                  exportToPdf(
+                    'official-report-rankings-container',
+                    `تقرير_نتائج_وأوائل_${comp.name}`,
+                    true
+                  );
+                } else if (reportSubTab === 'comprehensive_merged') {
+                  handleExportComprehensivePdf();
+                } else if (reportSubTab === 'evaluator_averages') {
+                  exportToPdf(
+                    'official-report-evaluator-avg-container',
+                    `ملخص_متوسطات_المقيمين_${comp.name}`,
+                    true
+                  );
+                } else if (reportSubTab === 'analytics') {
+                  exportToPdf(
+                    'official-report-analytics-container',
+                    `تقرير_تحليلي_${comp.name}`,
+                    true
+                  );
+                } else if (reportSubTab === 'certificate') {
+                  exportToPdf(
+                    'official-report-cert-container',
+                    `بطاقة_نتيجة_${certParticipant?.participant.name || 'المتسابق'}`
+                  );
+                } else {
+                  exportToPdf(
+                    'official-report-table-container',
+                    `كشف_درجات_${comp.name}`,
+                    true
+                  );
+                }
+              }}
+              className="min-h-[44px] sm:min-h-[40px] px-3 py-2 rounded-xl bg-gradient-to-l from-amber-600 to-amber-500 hover:from-amber-700 hover:to-amber-600 text-white font-black text-[11.5px] sm:text-xs flex items-center justify-center gap-1.5 text-center leading-tight transition cursor-pointer shadow-sm disabled:opacity-60"
+            >
+              <Download size={15} className="shrink-0" />
+              <span>
+                {isExportingPdf ? (
+                  `جارٍ التجهيز... ${pdfProgressText}`.trim()
+                ) : reportSubTab === 'comprehensive_merged' ? (
+                  <>
+                    <span className="sm:hidden">الجدول الشامل PDF</span>
+                    <span className="hidden sm:inline">تصدير الجدول الشامل PDF (أفقي لكل قسم)</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="sm:hidden">تصدير التقرير PDF</span>
+                    <span className="hidden sm:inline">تصدير التقرير PDF بجودة عالية</span>
+                  </>
+                )}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="min-h-[44px] sm:min-h-[40px] px-3 py-2 rounded-xl bg-white hover:bg-slate-200 dark:bg-slate-900 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-600 font-black text-[11.5px] sm:text-xs flex items-center justify-center gap-1.5 transition cursor-pointer shadow-2xs"
+            >
+              <Printer size={15} className="shrink-0" />
+              <span>طباعة مباشرة</span>
+            </button>
+          </div>
+
+          {/* مجموعة إدارة التقييمات: أزرار متناظرة العرض على الهاتف والحاسوب */}
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2 w-full xl:w-auto">
+            <button
+              type="button"
+              onClick={() => setShowManageEvalsModal(true)}
+              className={`${
+                (comp.evaluations || []).length > 0 ? '' : 'col-span-2 sm:col-span-1'
+              } min-h-[44px] sm:min-h-[40px] px-3 py-2 rounded-xl bg-white hover:bg-slate-200 dark:bg-slate-900 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 font-black text-[11.5px] sm:text-xs flex items-center justify-center gap-1.5 transition cursor-pointer shadow-2xs`}
+              title="إدارة وحذف التقييمات المسجلة"
+            >
+              <Sliders size={14} className="shrink-0" />
+              <span className="sm:hidden truncate">إدارة التقييمات</span>
+              <span className="hidden sm:inline">إدارة وحذف التقييمات</span>
+              <span className="px-1.5 py-0.5 rounded-full bg-[#09152C] text-amber-300 text-[10px] font-black tabular-nums shrink-0">
                 {(comp.evaluations || []).length}
               </span>
             </button>
-          )}
 
-          {/* زر إدارة وحذف التقييمات */}
-          <button
-            type="button"
-            onClick={() => setShowManageEvalsModal(true)}
-            className="min-h-[42px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 font-black text-xs sm:text-sm flex items-center gap-1.5 transition cursor-pointer shadow-2xs"
-            title="إدارة وحذف التقييمات المسجلة"
-          >
-            <Sliders size={16} />
-            <span>إدارة وحذف التقييمات</span>
-            <span className="px-2 py-0.5 rounded-full bg-[#09152C] text-amber-300 text-[11px] font-black">
-              {(comp.evaluations || []).length}
-            </span>
-          </button>
-
-          {(comp.evaluations || []).length > 0 && (
-            <button
-              type="button"
-              onClick={() => setShowDeleteAllEvalsModal(true)}
-              className="min-h-[42px] px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800 font-black text-xs sm:text-sm flex items-center gap-1.5 transition cursor-pointer"
-              title="حذف جميع تقييمات المسابقة"
-            >
-              <Trash2 size={16} />
-              <span>حذف التقييمات كلها</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={
-              reportSubTab === 'comprehensive_merged'
-                ? exportComprehensiveMergedExcel
-                : exportExcel
-            }
-            className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-black text-xs sm:text-sm flex items-center gap-1.5 transition cursor-pointer shadow-sm"
-          >
-            <FileSpreadsheet size={16} />
-            <span>
-              {reportSubTab === 'comprehensive_merged'
-                ? 'تصدير الجدول المدمج Excel'
-                : 'تصدير Excel الشامل'}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="min-h-[42px] px-3.5 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 text-slate-800 dark:text-slate-100 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer"
-          >
-            <Printer size={16} />
-            <span>طباعة مباشرة</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={isExportingPdf}
-            onClick={() => {
-              if (reportSubTab === 'rankings') {
-                exportToPdf(
-                  'official-report-rankings-container',
-                  `تقرير_نتائج_وأوائل_${comp.name}`,
-                  true
-                );
-              } else if (reportSubTab === 'comprehensive_merged') {
-                handleExportComprehensivePdf();
-              } else if (reportSubTab === 'evaluator_averages') {
-                exportToPdf(
-                  'official-report-evaluator-avg-container',
-                  `ملخص_متوسطات_المقيمين_${comp.name}`,
-                  true
-                );
-              } else if (reportSubTab === 'analytics') {
-                exportToPdf(
-                  'official-report-analytics-container',
-                  `تقرير_تحليلي_${comp.name}`,
-                  true
-                );
-              } else if (reportSubTab === 'certificate') {
-                exportToPdf(
-                  'official-report-cert-container',
-                  `بطاقة_نتيجة_${certParticipant?.participant.name || 'المتسابق'}`
-                );
-              } else {
-                exportToPdf(
-                  'official-report-table-container',
-                  `كشف_درجات_${comp.name}`,
-                  true
-                );
-              }
-            }}
-            className="min-h-[42px] px-4 py-2 rounded-xl bg-gradient-to-l from-amber-600 to-amber-500 hover:from-amber-700 hover:to-amber-600 text-white font-black text-xs sm:text-sm flex items-center gap-1.5 transition cursor-pointer shadow-md disabled:opacity-60"
-          >
-            <Download size={16} />
-            <span>
-              {isExportingPdf
-                ? `جاري تجهيز الـ PDF... ${pdfProgressText}`.trim()
-                : reportSubTab === 'comprehensive_merged'
-                ? 'تصدير الجدول الشامل PDF (أفقي لكل قسم)'
-                : 'تصدير التقرير PDF بجودة عالية'}
-            </span>
-          </button>
+            {(comp.evaluations || []).length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowDeleteAllEvalsModal(true)}
+                className="min-h-[44px] sm:min-h-[40px] px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800 font-black text-[11.5px] sm:text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+                title="حذف جميع تقييمات المسابقة"
+              >
+                <Trash2 size={14} className="shrink-0" />
+                <span>حذف التقييمات كلها</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -12528,6 +12783,158 @@ function CompetitionReports({
         </div>
       </div>
 
+      {/* شريط الفرز والترتيب وتحديد عدد الأوائل والبحث السريع (مشترك ومتاح في جميع أنواع التقارير) */}
+      <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-[#09152C]/15 dark:border-slate-800 shadow-sm space-y-3 no-print">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div>
+            <label className="block text-[11px] font-black text-slate-600 dark:text-slate-300 mb-1.5">
+              بحث سريع (بالاسم، الطلب، المدني، الهاتف، الولاية)
+            </label>
+            <div className="relative">
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+                placeholder="اكتب للبحث السريع..."
+                className="w-full min-h-[46px] sm:min-h-[42px] pr-9 pl-3 border-2 border-slate-300 dark:border-slate-600 rounded-xl bg-white dark:bg-slate-900 text-base sm:text-xs font-bold focus:outline-none focus:border-emerald-600"
+              />
+              <Search
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+                size={16}
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-black text-slate-600 dark:text-slate-300 mb-1.5">
+              طريقة الفرز والترتيب (يطبق على جميع التقارير)
+            </label>
+            <TableSortDropdown value={sortOrder} onChange={setSortOrder} />
+          </div>
+        </div>
+
+        {/* شريط تحديد عدد الأسماء (الأوائل) الظاهرة في كل مستوى — متوفر لجميع التقارير */}
+        <div className="p-3 rounded-2xl bg-amber-50/75 dark:bg-slate-800/70 border border-amber-300/80 dark:border-slate-700 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-black text-[#09152C] dark:text-amber-300">
+              <Crown
+                size={16}
+                className="text-amber-600 dark:text-amber-300 shrink-0"
+              />
+              <span>عرض عدد الأوائل من كل مستوى:</span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setTableTopNMode('all')}
+                className={`min-h-[40px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-black border transition cursor-pointer ${
+                  tableTopNMode === 'all'
+                    ? 'bg-[#09152C] text-amber-300 border-amber-400 shadow-2xs'
+                    : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:border-amber-400'
+                }`}
+              >
+                جميع الأسماء
+              </button>
+              {[3, 5, 10, 15].map(n => {
+                const active = tableTopNMode === 'custom' && tableTopNNum === n;
+                return (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => {
+                      setTableTopNMode('custom');
+                      setTableTopNNum(n);
+                    }}
+                    className={`min-h-[40px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-black border tabular-nums transition cursor-pointer ${
+                      active
+                        ? 'bg-[#09152C] text-amber-300 border-amber-400 shadow-2xs'
+                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:border-amber-400'
+                    }`}
+                  >
+                    أول {n}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2">
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-black text-slate-600 dark:text-slate-300">
+                عدد مخصص:
+              </span>
+              <button
+                type="button"
+                aria-label="إنقاص عدد الأوائل"
+                onClick={() => {
+                  setTableTopNMode('custom');
+                  setTableTopNNum(prev => Math.max(1, prev - 1));
+                }}
+                className="min-h-[40px] min-w-[40px] sm:min-h-[36px] sm:min-w-[36px] rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 cursor-pointer"
+              >
+                <Minus size={14} />
+              </button>
+              <input
+                type="number"
+                min={1}
+                max={500}
+                value={tableTopNMode === 'all' ? '' : tableTopNNum}
+                placeholder="الكل"
+                onChange={e => {
+                  const val = parseInt(e.target.value, 10);
+                  if (!Number.isNaN(val) && val >= 1) {
+                    setTableTopNMode('custom');
+                    setTableTopNNum(Math.min(500, val));
+                  } else if (e.target.value === '') {
+                    setTableTopNMode('all');
+                  }
+                }}
+                className="w-16 min-h-[40px] sm:min-h-[36px] text-center rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-black tabular-nums text-slate-900 dark:text-white"
+              />
+              <button
+                type="button"
+                aria-label="زيادة عدد الأوائل"
+                onClick={() => {
+                  setTableTopNMode('custom');
+                  setTableTopNNum(prev => Math.min(500, prev + 1));
+                }}
+                className="min-h-[40px] min-w-[40px] sm:min-h-[36px] sm:min-w-[36px] rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 cursor-pointer"
+              >
+                <Plus size={14} />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setTopModalPresetSource('table');
+                setShowTopPerformersExportModal(true);
+              }}
+              className="min-h-[40px] sm:min-h-[36px] px-3.5 py-1.5 rounded-xl bg-gradient-to-l from-[#09152C] to-[#163363] hover:opacity-95 text-amber-300 border border-amber-400/60 font-black text-xs flex items-center gap-1.5 cursor-pointer shadow-2xs"
+            >
+              <Crown size={14} className="shrink-0" />
+              <span>تصدير الأوائل (Excel / PDF)</span>
+            </button>
+          </div>
+        </div>
+
+        {tableTopNMode === 'custom' && (
+          <div className="px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px] sm:text-xs font-black text-emerald-900 dark:text-emerald-200 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              يُعرض الآن في التقرير المحدد أعلى {tableTopNNum} متسابقين من كل مستوى (مرتبين حسب الخيار المختار).
+            </span>
+            <button
+              type="button"
+              onClick={() => setTableTopNMode('all')}
+              className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-amber-300 text-[11px] font-black cursor-pointer hover:bg-emerald-100 transition"
+            >
+              إلغاء تحديد العدد وعرض الكل
+            </button>
+          </div>
+        )}
+      </div>
+
       {/* ================ 1. تبويب تقرير النتائج المتوفرة وترتيب الأوائل ================ */}
       {reportSubTab === 'rankings' && (
         <div
@@ -12583,8 +12990,19 @@ function CompetitionReports({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                onClick={() => {
+                  setTopModalPresetSource('default');
+                  setShowTopPerformersExportModal(true);
+                }}
+                className="min-h-[44px] sm:min-h-[38px] px-3.5 py-1.5 rounded-xl bg-gradient-to-l from-[#09152C] to-[#163363] hover:opacity-95 text-amber-300 border border-amber-400/60 font-black text-xs flex items-center gap-1.5 cursor-pointer shadow-2xs"
+              >
+                <Crown size={14} className="shrink-0" />
+                <span>تصدير الأوائل المخصص (Excel / PDF)</span>
+              </button>
+              <button
+                type="button"
                 onClick={exportExcel}
-                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-black text-xs flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[44px] sm:min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-black text-xs flex items-center gap-1.5 cursor-pointer"
               >
                 <FileSpreadsheet size={14} />
                 <span>تصدير Excel</span>
@@ -12599,7 +13017,7 @@ function CompetitionReports({
                     true
                   )
                 }
-                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#09152C] hover:bg-[#163363] text-amber-300 font-black text-xs flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[44px] sm:min-h-[38px] px-3 py-1.5 rounded-xl bg-[#09152C] hover:bg-[#163363] text-amber-300 font-black text-xs flex items-center gap-1.5 cursor-pointer"
               >
                 <Download size={14} />
                 <span>تصدير PDF</span>
@@ -12669,18 +13087,20 @@ function CompetitionReports({
                   r => r.averageScore !== null && !r.isUnmemorized
                 );
 
-                const rowsToShow =
+                const rowsPool =
                   showOnlyAvailableInRankings && levelAvailableResults.length > 0
                     ? levelAvailableResults
-                    : levelAllParticipants.sort((a, b) => {
-                        if (a.evaluationsCount > 0 && b.evaluationsCount === 0)
-                          return -1;
-                        if (a.evaluationsCount === 0 && b.evaluationsCount > 0)
-                          return 1;
-                        if (a.isUnmemorized && !b.isUnmemorized) return 1;
-                        if (!a.isUnmemorized && b.isUnmemorized) return -1;
-                        return (b.averageScore || 0) - (a.averageScore || 0);
-                      });
+                    : levelAllParticipants;
+
+                const rowsSortedByScore = [...rowsPool].sort(compareScoreDesc);
+                const rowsPicked =
+                  tableTopNMode === 'custom'
+                    ? rowsSortedByScore.slice(
+                        0,
+                        Math.max(1, Math.floor(Number(tableTopNNum) || 5))
+                      )
+                    : rowsSortedByScore;
+                const rowsToShow = sortReportRowsByOrder(rowsPicked, sortOrder);
 
                 const avgLevelScore =
                   levelWinners.length > 0
@@ -12855,7 +13275,10 @@ function CompetitionReports({
                               <FileText size={15} className="text-emerald-700" />
                               <span>
                                 جدول النتائج الرسمي التفصيلي - {lvl.name} (
-                                {rowsToShow.length} متسابق)
+                                {tableTopNMode === 'custom'
+                                  ? `أوائل ${rowsToShow.length} من أصل ${rowsPool.length} متسابق`
+                                  : `${rowsToShow.length} متسابق`}
+                                )
                               </span>
                             </h5>
                           </div>
@@ -12872,7 +13295,7 @@ function CompetitionReports({
                                     المركز
                                   </th>
                                   <th
-                                    colSpan={5}
+                                    colSpan={7}
                                     className="p-2 text-center border-l border-white/15"
                                   >
                                     بيانات المتسابق والمقرر القرآني
@@ -12895,8 +13318,14 @@ function CompetitionReports({
                                   <th className="p-2 text-center border-l border-white/15 w-20">
                                     رقم الطلب
                                   </th>
-                                  <th className="p-2.5 border-l border-white/15 min-w-[140px]">
+                                  <th className="p-2.5 border-l border-white/15 min-w-[145px]">
                                     الاسم الكامل
+                                  </th>
+                                  <th className="p-2 text-center border-l border-white/15 w-24 whitespace-nowrap">
+                                    الرقم المدني
+                                  </th>
+                                  <th className="p-2 text-center border-l border-white/15 w-24 whitespace-nowrap">
+                                    رقم الهاتف
                                   </th>
                                   <th className="p-2 text-center border-l border-white/15 w-20">
                                     الولاية
@@ -12991,14 +13420,19 @@ function CompetitionReports({
                                       </td>
 
                                       <td className="p-2.5 font-black text-slate-900 dark:text-white text-xs sm:text-sm border-l border-slate-200 dark:border-slate-800">
-                                        <div>{w.participant.name}</div>
-                                        {(w.participant.civilId || w.participant.phone) && (
-                                          <div className="text-[10px] font-bold text-slate-500 mt-0.5">
-                                            {w.participant.civilId && `مدني: ${w.participant.civilId}`}
-                                            {w.participant.civilId && w.participant.phone && ' • '}
-                                            {w.participant.phone && `هاتف: ${w.participant.phone}`}
-                                          </div>
-                                        )}
+                                        {w.participant.name}
+                                      </td>
+
+                                      <td className="p-2 text-center font-mono text-[11px] text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800 whitespace-nowrap">
+                                        <span dir="ltr" className="tabular-nums">
+                                          {w.participant.civilId || '-'}
+                                        </span>
+                                      </td>
+
+                                      <td className="p-2 text-center font-mono text-[11px] text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800 whitespace-nowrap">
+                                        <span dir="ltr" className="tabular-nums">
+                                          {w.participant.phone || '-'}
+                                        </span>
                                       </td>
 
                                       <td className="p-2 text-center text-xs text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800">
@@ -13131,7 +13565,7 @@ function CompetitionReports({
                                 <tfoot>
                                   <tr className="bg-slate-100 dark:bg-slate-800/90 border-t-2 border-[#09152C]/30 font-black text-xs text-slate-900 dark:text-amber-200">
                                     <td
-                                      colSpan={6 + levelSegmentsCount + 2}
+                                      colSpan={8 + levelSegmentsCount + 2}
                                       className="p-2.5 text-left border-l border-slate-300 dark:border-slate-700"
                                     >
                                       خلاصة متوسط أداء الحافظين في {lvl.name} (
@@ -13265,19 +13699,6 @@ function CompetitionReports({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <select
-                value={sortOrder}
-                onChange={e => setSortOrder(e.target.value as any)}
-                className="min-h-[38px] px-3 border border-slate-300 dark:border-slate-600 rounded-xl bg-white dark:bg-slate-900 text-xs font-bold"
-              >
-                <option value="score_desc">ترتيب: الدرجة (من الأعلى للأقل)</option>
-                <option value="score_asc">ترتيب: الدرجة (من الأقل للأعلى)</option>
-                <option value="name">ترتيب: الاسم الكامل (أبجدي)</option>
-                <option value="level">ترتيب: مستوى المشاركة</option>
-                <option value="wilayat">ترتيب: الولاية</option>
-                <option value="request_num">ترتيب: رقم الطلب</option>
-              </select>
-
               <button
                 type="button"
                 onClick={exportComprehensiveMergedExcel}
@@ -14003,24 +14424,10 @@ function CompetitionReports({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <div className="relative flex-1 min-w-[200px] sm:w-56">
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={e => setSearchQuery(e.target.value)}
-                  placeholder="بحث باسم المتسابق أو الولاية..."
-                  className="w-full min-h-[44px] sm:min-h-[38px] pr-8 pl-3 border border-slate-300 dark:border-slate-600 rounded-xl bg-white dark:bg-slate-900 text-base sm:text-xs font-bold"
-                />
-                <Search
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
-                  size={15}
-                />
-              </div>
-
               <button
                 type="button"
                 onClick={exportExcel}
-                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-black text-xs flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[44px] sm:min-h-[38px] px-3.5 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-black text-xs flex items-center gap-1.5 cursor-pointer"
               >
                 <FileSpreadsheet size={14} />
                 <span>تصدير Excel</span>
@@ -14036,7 +14443,7 @@ function CompetitionReports({
                     true
                   )
                 }
-                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#09152C] hover:bg-[#163363] text-amber-300 font-black text-xs flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[44px] sm:min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#09152C] hover:bg-[#163363] text-amber-300 font-black text-xs flex items-center gap-1.5 cursor-pointer"
               >
                 <Download size={14} />
                 <span>تصدير PDF</span>
@@ -14058,7 +14465,7 @@ function CompetitionReports({
                       المركز والترتيب
                     </th>
                     <th
-                      colSpan={6}
+                      colSpan={9}
                       className="p-2.5 text-center border-l border-white/15"
                     >
                       البيانات الأساسية للمتسابق والمستوى
@@ -14070,7 +14477,7 @@ function CompetitionReports({
                       درجات المقيمين المرصودة لكل متسابق (مرتبة حسب كل مقيم)
                     </th>
                     <th
-                      colSpan={7}
+                      colSpan={8}
                       className="p-2.5 text-center bg-[#09152C]"
                     >
                       حساب المتوسط لكل متسابق بين المقيمين والتقدير النهائي
@@ -14091,14 +14498,23 @@ function CompetitionReports({
                     <th className="p-2.5 border-l border-white/15 min-w-[150px]">
                       الاسم الكامل
                     </th>
+                    <th className="p-2 text-center border-l border-white/15 w-24 whitespace-nowrap">
+                      الرقم المدني
+                    </th>
+                    <th className="p-2 text-center border-l border-white/15 w-24 whitespace-nowrap">
+                      رقم الهاتف
+                    </th>
                     <th className="p-2 text-center border-l border-white/15 w-20">
                       الولاية
                     </th>
                     <th className="p-2 text-center border-l border-white/15 w-16">
                       الجنس
                     </th>
-                    <th className="p-2.5 border-l border-white/15 min-w-[120px]">
-                      المستوى والمقرر
+                    <th className="p-2.5 border-l border-white/15 min-w-[115px]">
+                      مستوى المشاركة
+                    </th>
+                    <th className="p-2.5 border-l border-white/15 min-w-[115px]">
+                      المقرر / الأجزاء
                     </th>
                     <th className="p-2 text-center border-l border-white/15 w-16">
                       العظمى
@@ -14137,11 +14553,14 @@ function CompetitionReports({
                     <th className="p-2 text-center border-l border-white/15 w-16">
                       الفارق
                     </th>
-                    <th className="p-2.5 text-center border-l border-white/15 w-28 bg-amber-500/25 text-amber-200">
+                    <th className="p-2.5 text-center border-l border-white/15 w-24 bg-amber-500/25 text-amber-200">
                       المتوسط بين المقيمين
                     </th>
-                    <th className="p-2.5 text-center w-36">
-                      النسبة والتقدير
+                    <th className="p-2 text-center border-l border-white/15 w-20">
+                      النسبة المئوية
+                    </th>
+                    <th className="p-2.5 text-center w-28">
+                      التقدير العام
                     </th>
                   </tr>
                 </thead>
@@ -14196,14 +14615,19 @@ function CompetitionReports({
                         </td>
 
                         <td className="p-2.5 border-l border-slate-200 dark:border-slate-800 font-black text-slate-900 dark:text-white text-xs sm:text-sm">
-                          <div>{r.participant.name}</div>
-                          {(r.participant.civilId || r.participant.phone) && (
-                            <div className="text-[10px] font-bold text-slate-500 mt-0.5">
-                              {r.participant.civilId && `مدني: ${r.participant.civilId}`}
-                              {r.participant.civilId && r.participant.phone && ' • '}
-                              {r.participant.phone && `هاتف: ${r.participant.phone}`}
-                            </div>
-                          )}
+                          {r.participant.name}
+                        </td>
+
+                        <td className="p-2 text-center font-mono text-[11px] text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800 whitespace-nowrap">
+                          <span dir="ltr" className="tabular-nums">
+                            {r.participant.civilId || '-'}
+                          </span>
+                        </td>
+
+                        <td className="p-2 text-center font-mono text-[11px] text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800 whitespace-nowrap">
+                          <span dir="ltr" className="tabular-nums">
+                            {r.participant.phone || '-'}
+                          </span>
                         </td>
 
                         <td className="p-2 text-center text-xs text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800">
@@ -14214,13 +14638,12 @@ function CompetitionReports({
                           {r.participant.gender || '-'}
                         </td>
 
-                        <td className="p-2.5 border-l border-slate-200 dark:border-slate-800">
-                          <div className="font-black text-slate-800 dark:text-slate-200 text-xs">
-                            {r.level?.name}
-                          </div>
-                          <div className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
-                            {r.participant.juzsOrSurahs || r.level?.juzsOrSurahs}
-                          </div>
+                        <td className="p-2.5 border-l border-slate-200 dark:border-slate-800 font-black text-slate-800 dark:text-slate-200 text-xs">
+                          {r.level?.name || '-'}
+                        </td>
+
+                        <td className="p-2.5 border-l border-slate-200 dark:border-slate-800 text-xs font-bold text-emerald-700 dark:text-emerald-400">
+                          {r.participant.juzsOrSurahs || r.level?.juzsOrSurahs || '-'}
                         </td>
 
                         <td className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-black text-slate-600 dark:text-slate-400">
@@ -14361,19 +14784,18 @@ function CompetitionReports({
                           )}
                         </td>
 
+                        <td className="p-2.5 text-center border-l border-slate-200 dark:border-slate-800 font-black text-emerald-800 dark:text-emerald-300 text-xs">
+                          {r.percentage !== null && !r.isUnmemorized
+                            ? `${r.percentage}%`
+                            : '-'}
+                        </td>
+
                         <td className="p-2.5 text-center">
-                          <div className="flex flex-col items-center gap-1">
-                            {r.percentage !== null && !r.isUnmemorized && (
-                              <span className="font-black text-xs text-emerald-800 dark:text-emerald-300">
-                                {r.percentage}%
-                              </span>
-                            )}
-                            <span
-                              className={`inline-block px-2 py-0.5 rounded-lg border text-[10px] font-black ${r.gradeInfo.badgeClass}`}
-                            >
-                              {r.gradeInfo.label}
-                            </span>
-                          </div>
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded-lg border text-[10px] font-black ${r.gradeInfo.badgeClass}`}
+                          >
+                            {r.gradeInfo.label}
+                          </span>
                         </td>
                       </tr>
                     );
@@ -14382,7 +14804,7 @@ function CompetitionReports({
                   {evaluatorAverageRows.length === 0 && (
                     <tr>
                       <td
-                        colSpan={15 + Math.max(1, activeEvaluatorsList.length)}
+                        colSpan={19 + Math.max(1, activeEvaluatorsList.length)}
                         className="p-8 text-center text-slate-500 font-black text-sm"
                       >
                         لا توجد بيانات مطابقة لنطاق الفلترة المختار حالياً
@@ -14396,7 +14818,7 @@ function CompetitionReports({
                   <tfoot>
                     <tr className="bg-slate-100 dark:bg-slate-800 border-t-2 border-[#09152C]/40 font-black text-xs text-[#09152C] dark:text-amber-200">
                       <td
-                        colSpan={8}
+                        colSpan={11}
                         className="p-3 text-left border-l border-slate-300 dark:border-slate-700"
                       >
                         متوسط الدرجات الممنوحة من كل مقيم (ولجميع المتسابقين):
@@ -14459,6 +14881,9 @@ function CompetitionReports({
                       </td>
                       <td className="p-2.5 text-center border-l border-slate-300 dark:border-slate-700 bg-amber-200/70 dark:bg-amber-950/40 text-sm sm:text-base font-black text-[#09152C] dark:text-amber-300">
                         {overallAverage !== null ? overallAverage : '-'}
+                      </td>
+                      <td className="p-2.5 text-center border-l border-slate-300 dark:border-slate-700 text-emerald-800 dark:text-emerald-300">
+                        -
                       </td>
                       <td className="p-2.5 text-center">معتمد</td>
                     </tr>
@@ -14540,56 +14965,44 @@ function CompetitionReports({
             </div>
           )}
 
-          {/* أدوات البحث والفلترة والفرز المتقدم */}
-          <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3.5 no-print">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <div>
-                <label className="block text-[11px] font-black text-slate-600 dark:text-slate-300 mb-1">
-                  بحث سريع (بالاسم، الطلب، الرقم المدني، الهاتف، الولاية)
+          {/* أدوات تحديد الأعمدة والتصدير وحالة النتائج */}
+          <div className="p-3.5 sm:p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3 no-print">
+            <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3">
+              <div className="w-full lg:max-w-xs">
+                <label className="block text-[11px] font-black text-slate-600 dark:text-slate-300 mb-1.5">
+                  إظهار وإخفاء الأعمدة
                 </label>
-                <div className="relative">
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={e => setSearchQuery(e.target.value)}
-                    placeholder="اكتب للبحث السريع..."
-                    className="w-full min-h-[44px] sm:min-h-[40px] pr-8 pl-3 border border-slate-300 dark:border-slate-600 rounded-xl bg-white dark:bg-slate-900 text-base sm:text-xs font-bold"
-                  />
-                  <Search
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
-                    size={16}
-                  />
-                </div>
+                <TableColumnSelector
+                  visibleColumns={visibleTableColumns}
+                  onChange={setVisibleTableColumns}
+                  onMinimumWarning={() =>
+                    context?.showToast(
+                      'تم إخفاء جميع الأعمدة — اختر الأعمدة المطلوب عرضها',
+                      'info'
+                    )
+                  }
+                />
               </div>
 
-              <div>
-                <label className="block text-[11px] font-black text-slate-600 dark:text-slate-300 mb-1">
-                  طريقة الفرز والترتيب
-                </label>
-                <select
-                  value={sortOrder}
-                  onChange={e => setSortOrder(e.target.value as any)}
-                  className="w-full min-h-[44px] sm:min-h-[40px] px-3 border border-slate-300 dark:border-slate-600 rounded-xl bg-white dark:bg-slate-900 text-base sm:text-xs font-bold"
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTopModalPresetSource('table');
+                    setShowTopPerformersExportModal(true);
+                  }}
+                  className="min-h-[44px] sm:min-h-[40px] px-3.5 py-2 rounded-xl bg-gradient-to-l from-[#09152C] to-[#163363] hover:opacity-95 text-amber-300 border border-amber-400/60 font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
                 >
-                  <option value="score_desc">
-                    الدرجة والترتيب (من الأعلى للأقل)
-                  </option>
-                  <option value="score_asc">الدرجة (من الأقل للأعلى)</option>
-                  <option value="name">الاسم الكامل (أبجدي)</option>
-                  <option value="level">مستوى المشاركة</option>
-                  <option value="wilayat">الولاية</option>
-                  <option value="request_num">رقم الطلب</option>
-                </select>
-              </div>
-
-              <div className="flex items-end gap-2">
+                  <Crown size={15} className="shrink-0" />
+                  <span>تصدير هذا الفرز المخصص (Excel / PDF)</span>
+                </button>
                 <button
                   type="button"
                   onClick={exportExcel}
-                  className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="min-h-[44px] sm:min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
                 >
                   <FileSpreadsheet size={15} />
-                  <span>تصدير الكشف Excel</span>
+                  <span>تصدير Excel</span>
                 </button>
                 <button
                   type="button"
@@ -14601,10 +15014,10 @@ function CompetitionReports({
                       true
                     )
                   }
-                  className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-[#09152C] hover:bg-[#163363] text-amber-300 font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="min-h-[44px] sm:min-h-[40px] px-3.5 py-2 rounded-xl bg-[#09152C] hover:bg-[#163363] text-amber-300 font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
                 >
                   <Download size={15} />
-                  <span>تصدير الكشف PDF</span>
+                  <span>تصدير PDF</span>
                 </button>
               </div>
             </div>
@@ -14654,456 +15067,610 @@ function CompetitionReports({
           </div>
 
           {/* الجدول الشامل ذو العناوين المتعددة والتنسيق الرسمي الفاخر */}
-          <div className="border-2 border-[#09152C]/25 dark:border-slate-700 rounded-2xl overflow-hidden bg-white dark:bg-slate-900 shadow-xs">
-            <div className="overflow-x-auto">
-              <table className="w-full text-right text-xs border-collapse">
-                <thead>
-                  {/* الصف الأول: عناوين المجموعات الرئيسية */}
-                  <tr className="bg-[#09152C] text-amber-300 font-black border-b border-amber-400/50 text-xs">
-                    <th
-                      rowSpan={2}
-                      className="p-2 text-center border-l border-white/15 w-10 bg-[#071022] no-print"
-                    >
+          {(() => {
+            if (visibleTableColumns.length === 0) {
+              return (
+                <div className="p-8 rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 text-center space-y-3">
+                  <p className="text-sm font-black text-slate-700 dark:text-slate-200">
+                    تم إخفاء جميع الأعمدة حالياً — اضغط على «إظهار الكل» أو اختر الأعمدة المطلوبة من زر تحديد الأعمدة أعلاه
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setVisibleTableColumns([...ALL_REPORT_TABLE_COLUMNS])}
+                    className="min-h-[42px] px-5 py-2 rounded-xl bg-[#09152C] text-amber-300 font-black text-xs cursor-pointer shadow-xs"
+                  >
+                    إظهار كافة الأعمدة ({ALL_REPORT_TABLE_COLUMNS.length})
+                  </button>
+                </div>
+              );
+            }
+            const visibleSet = new Set<ReportTableColumnKey>(visibleTableColumns);
+            const isCol = (k: ReportTableColumnKey) => visibleSet.has(k);
+            const g1Count = (['rankInLevel', 'overallRank'] as ReportTableColumnKey[]).filter(isCol).length;
+            const g2Count = (['requestNumber', 'name', 'civilId', 'phone', 'wilayat', 'gender', 'level', 'juzsOrSurahs', 'registrationDate'] as ReportTableColumnKey[]).filter(isCol).length;
+            const g3Count = (['evaluatorsCount', 'evaluatorScores', 'segmentAverages', 'evalDate'] as ReportTableColumnKey[]).filter(isCol).length;
+            const g4Count = (['maxScore', 'deductions', 'averageScore', 'percentage', 'grade'] as ReportTableColumnKey[]).filter(isCol).length;
+            const totalColSpan = 1 + g1Count + g2Count + g3Count + g4Count + 1;
+
+            const renderParticipantRow = (r: (typeof filteredResults)[number], idx: number) => {
+              const displayRank =
+                selectedLevelId !== 'all' || filterLevels.length === 1
+                  ? r.rankInLevel
+                  : r.overallRank;
+              return (
+                <tr
+                  key={r.participant.id}
+                  className={
+                    displayRank !== null && displayRank <= 3
+                      ? 'bg-amber-50/45 dark:bg-amber-950/15 hover:bg-amber-50/70'
+                      : idx % 2 === 1
+                      ? 'bg-slate-50/60 dark:bg-slate-800/30 hover:bg-slate-100/70'
+                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                  }
+                >
+                  {/* خانة تحديد التقييم للحذف المجمع */}
+                  <td className="p-2 text-center border-l border-slate-200 dark:border-slate-800 no-print">
+                    {r.evaluations.length > 0 ? (
                       <input
                         type="checkbox"
-                        checked={
-                          filteredResults.some(r => r.evaluations.length > 0) &&
-                          filteredResults
-                            .filter(r => r.evaluations.length > 0)
-                            .every(r =>
-                              r.evaluations.every(ev => selectedEvalIds.has(String(ev.id)))
-                            )
-                        }
+                        checked={r.evaluations.every(ev =>
+                          selectedEvalIds.has(String(ev.id))
+                        )}
                         onChange={e => {
                           const checked = e.target.checked;
                           setSelectedEvalIds(prev => {
                             const next = new Set(prev);
-                            filteredResults.forEach(r => {
-                              r.evaluations.forEach(ev => {
-                                if (checked) next.add(String(ev.id));
-                                else next.delete(String(ev.id));
-                              });
+                            r.evaluations.forEach(ev => {
+                              if (checked) next.add(String(ev.id));
+                              else next.delete(String(ev.id));
                             });
                             return next;
                           });
                         }}
                         className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer"
-                        title="تحديد أو إلغاء تحديد كافة التقييمات الظاهرة في الكشف"
+                        title="تحديد تقييمات هذا المتسابق"
                       />
-                    </th>
-                    <th
-                      colSpan={2}
-                      className="p-2.5 text-center border-l border-white/15 bg-[#071022]"
-                    >
-                      المركز والترتيب
-                    </th>
-                    <th
-                      colSpan={6}
-                      className="p-2.5 text-center border-l border-white/15"
-                    >
-                      بيانات المتسابق الكاملة والمستوى القرآني
-                    </th>
-                    <th
-                      colSpan={4}
-                      className="p-2.5 text-center border-l border-white/15 bg-[#12264A]"
-                    >
-                      تفصيل درجات المقيمين ومتوسطات المقاطع
-                    </th>
-                    <th
-                      colSpan={5}
-                      className="p-2.5 text-center border-l border-white/15 bg-[#09152C]"
-                    >
-                      الدرجة النهائية المعتمدة والتقدير العام
-                    </th>
-                    <th
-                      rowSpan={2}
-                      className="p-2.5 text-center w-24 no-print bg-[#071022]"
-                    >
-                      إجراءات
-                    </th>
-                  </tr>
+                    ) : (
+                      <span className="text-slate-300 dark:text-slate-700 text-xs">-</span>
+                    )}
+                  </td>
 
-                  {/* الصف الثاني: عناوين الحقول الفرعية المتعددة */}
-                  <tr className="bg-[#163363] text-white font-black border-b-2 border-amber-400 text-[11px]">
-                    <th className="p-2 text-center border-l border-white/15 w-16">
-                      بالمستوى
-                    </th>
-                    <th className="p-2 text-center border-l border-white/15 w-14">
-                      العام
-                    </th>
-                    <th className="p-2 text-center border-l border-white/15 w-20">
-                      رقم الطلب
-                    </th>
-                    <th className="p-2.5 border-l border-white/15 min-w-[145px]">
-                      الاسم الكامل
-                    </th>
-                    <th className="p-2 text-center border-l border-white/15 w-20">
-                      الولاية
-                    </th>
-                    <th className="p-2 text-center border-l border-white/15 w-16">
-                      الجنس
-                    </th>
-                    <th className="p-2.5 border-l border-white/15 min-w-[110px]">
-                      مستوى المشاركة
-                    </th>
-                    <th className="p-2.5 border-l border-white/15 min-w-[115px]">
-                      المقرر / الأجزاء
-                    </th>
-                    <th className="p-2 text-center border-l border-white/15 w-16 bg-[#1D3F7A]">
-                      المقيمون
-                    </th>
-                    <th className="p-2.5 border-l border-white/15 min-w-[165px] bg-[#1D3F7A]">
-                      درجات المقيمين
-                    </th>
-                    <th className="p-2.5 border-l border-white/15 min-w-[155px] bg-[#1D3F7A]">
-                      متوسطات المقاطع
-                    </th>
-                    <th className="p-2 text-center border-l border-white/15 w-24 bg-[#1D3F7A] whitespace-nowrap">
-                      تاريخ التقييم
-                    </th>
-                    <th className="p-2 text-center border-l border-white/15 w-16">
-                      العظمى
-                    </th>
-                    <th className="p-2 text-center border-l border-white/15 w-16">
-                      الخصم
-                    </th>
-                    <th className="p-2.5 text-center border-l border-white/15 w-24 bg-amber-500/20 text-amber-200">
-                      المتوسط النهائي
-                    </th>
-                    <th className="p-2 text-center border-l border-white/15 w-20">
-                      النسبة المئوية
-                    </th>
-                    <th className="p-2.5 text-center border-l border-white/15 w-32">
-                      التقدير العام
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200 dark:divide-slate-800 font-bold">
-                  {filteredResults.map((r, idx) => {
-                    const displayRank =
-                      selectedLevelId !== 'all' || filterLevels.length === 1
-                        ? r.rankInLevel
-                        : r.overallRank;
-                    return (
-                      <tr
-                        key={r.participant.id}
-                        className={
-                          displayRank !== null && displayRank <= 3
-                            ? 'bg-amber-50/45 dark:bg-amber-950/15 hover:bg-amber-50/70'
-                            : idx % 2 === 1
-                            ? 'bg-slate-50/60 dark:bg-slate-800/30 hover:bg-slate-100/70'
-                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
-                        }
+                  {/* المركز في المستوى */}
+                  {isCol('rankInLevel') && (
+                    <td className="p-2.5 text-center font-black border-l border-slate-200 dark:border-slate-800">
+                      {r.isUnmemorized ? (
+                        <span className="px-2 py-0.5 rounded bg-red-100 text-red-700 text-[10px]">
+                          غير حافظ
+                        </span>
+                      ) : r.rankInLevel !== null ? (
+                        <span
+                          className={`inline-flex items-center justify-center min-w-[30px] px-2 py-0.5 rounded-xl text-xs font-black ${
+                            r.rankInLevel === 1
+                              ? 'bg-amber-400 text-[#09152C] shadow-2xs'
+                              : r.rankInLevel === 2
+                              ? 'bg-slate-300 text-slate-900'
+                              : r.rankInLevel === 3
+                              ? 'bg-amber-700 text-white'
+                              : 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200'
+                          }`}
+                        >
+                          {r.rankInLevel === 1
+                            ? '1 🥇'
+                            : r.rankInLevel === 2
+                            ? '2 🥈'
+                            : r.rankInLevel === 3
+                            ? '3 🥉'
+                            : r.rankInLevel}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">-</span>
+                      )}
+                    </td>
+                  )}
+
+                  {/* الترتيب العام */}
+                  {isCol('overallRank') && (
+                    <td className="p-2.5 text-center font-black text-slate-600 dark:text-slate-400 border-l border-slate-200 dark:border-slate-800">
+                      {r.overallRank !== null && !r.isUnmemorized ? r.overallRank : '-'}
+                    </td>
+                  )}
+
+                  {/* رقم الطلب */}
+                  {isCol('requestNumber') && (
+                    <td className="p-2 text-center font-mono text-[11px] text-slate-600 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800">
+                      {r.participant.requestNumber || '-'}
+                    </td>
+                  )}
+
+                  {/* الاسم الكامل (عمود مستقل) */}
+                  {isCol('name') && (
+                    <td className="p-2.5 font-black text-slate-900 dark:text-white text-xs sm:text-sm border-l border-slate-200 dark:border-slate-800">
+                      {r.participant.name}
+                    </td>
+                  )}
+
+                  {/* الرقم المدني (عمود مستقل) */}
+                  {isCol('civilId') && (
+                    <td className="p-2 text-center font-mono text-[11px] text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800 whitespace-nowrap">
+                      <span dir="ltr" className="tabular-nums">
+                        {r.participant.civilId || '-'}
+                      </span>
+                    </td>
+                  )}
+
+                  {/* رقم الهاتف (عمود مستقل) */}
+                  {isCol('phone') && (
+                    <td className="p-2 text-center font-mono text-[11px] text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800 whitespace-nowrap">
+                      <span dir="ltr" className="tabular-nums">
+                        {r.participant.phone || '-'}
+                      </span>
+                    </td>
+                  )}
+
+                  {/* الولاية */}
+                  {isCol('wilayat') && (
+                    <td className="p-2 text-center text-xs text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800">
+                      {r.participant.wilayat || '-'}
+                    </td>
+                  )}
+
+                  {/* الجنس */}
+                  {isCol('gender') && (
+                    <td className="p-2 text-center text-xs text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800">
+                      {r.participant.gender || '-'}
+                    </td>
+                  )}
+
+                  {/* المستوى */}
+                  {isCol('level') && (
+                    <td className="p-2.5 font-black text-slate-800 dark:text-slate-200 text-xs border-l border-slate-200 dark:border-slate-800">
+                      {r.level?.name}
+                    </td>
+                  )}
+
+                  {/* المقرر والأجزاء */}
+                  {isCol('juzsOrSurahs') && (
+                    <td className="p-2.5 text-xs font-bold text-emerald-700 dark:text-emerald-400 border-l border-slate-200 dark:border-slate-800">
+                      {r.participant.juzsOrSurahs || r.level?.juzsOrSurahs}
+                    </td>
+                  )}
+
+                  {/* تاريخ التسجيل (عمود مستقل) */}
+                  {isCol('registrationDate') && (
+                    <td className="p-2 text-center font-mono text-[11px] text-slate-600 dark:text-slate-400 border-l border-slate-200 dark:border-slate-800 whitespace-nowrap">
+                      <span dir="ltr" className="tabular-nums">
+                        {r.participant.registrationDate
+                          ? r.participant.registrationDate.split(' ')[0]
+                          : '-'}
+                      </span>
+                    </td>
+                  )}
+
+                  {/* عدد المقيمين */}
+                  {isCol('evaluatorsCount') && (
+                    <td className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-black">
+                      <span
+                        className={`px-2 py-0.5 rounded-lg text-[11px] ${
+                          r.evaluationsCount > 1
+                            ? 'bg-sky-100 text-sky-900 dark:bg-sky-950 dark:text-sky-300'
+                            : r.evaluationsCount === 1
+                            ? 'bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-200'
+                            : 'text-slate-400'
+                        }`}
                       >
-                        {/* خانة تحديد التقييم للحذف المجمع */}
-                        <td className="p-2 text-center border-l border-slate-200 dark:border-slate-800 no-print">
-                          {r.evaluations.length > 0 ? (
-                            <input
-                              type="checkbox"
-                              checked={r.evaluations.every(ev =>
-                                selectedEvalIds.has(String(ev.id))
-                              )}
-                              onChange={e => {
-                                const checked = e.target.checked;
-                                setSelectedEvalIds(prev => {
-                                  const next = new Set(prev);
+                        {r.evaluationsCount}
+                      </span>
+                    </td>
+                  )}
+
+                  {/* درجات المقيمين */}
+                  {isCol('evaluatorScores') && (
+                    <td className="p-2 border-l border-slate-200 dark:border-slate-800">
+                      {r.evaluations.length > 0 ? (
+                        <div className="space-y-1">
+                          {r.evaluations.map((ev, evIdx) => (
+                            <div
+                              key={ev.id || evIdx}
+                              className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2"
+                            >
+                              <span className="truncate text-slate-700 dark:text-slate-300">
+                                {getEvaluatorName(
+                                  ev.evaluatorId,
+                                  ev.evaluatorName
+                                )}
+                              </span>
+                              <strong className="text-emerald-800 dark:text-amber-300 font-black shrink-0">
+                                {ev.isUnmemorized
+                                  ? '0 (غير حافظ)'
+                                  : `${ev.totalScore} / ${r.maxScore}`}
+                              </strong>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-slate-400 font-bold text-xs">
+                          بانتظار التقييم
+                        </span>
+                      )}
+                    </td>
+                  )}
+
+                  {/* متوسطات المقاطع */}
+                  {isCol('segmentAverages') && (
+                    <td className="p-2 border-l border-slate-200 dark:border-slate-800">
+                      {r.evaluations.length > 0 && !r.isUnmemorized ? (
+                        <div className="flex flex-wrap gap-1">
+                          {r.segmentAverages.map((segAvg, sIdx) => (
+                            <span
+                              key={sIdx}
+                              className="px-1.5 py-0.5 rounded bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-black text-slate-700 dark:text-slate-200"
+                            >
+                              م{sIdx + 1}: {segAvg !== null ? segAvg : '-'}
+                            </span>
+                          ))}
+                        </div>
+                      ) : r.isUnmemorized ? (
+                        <span className="text-red-600 text-[11px] font-black">
+                          غير حافظ للمقرر
+                        </span>
+                      ) : (
+                        <span className="text-slate-300 text-xs">—</span>
+                      )}
+                    </td>
+                  )}
+
+                  {/* تاريخ التقييم */}
+                  {isCol('evalDate') && (
+                    <td
+                      className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-mono text-[11px] text-slate-700 dark:text-slate-300 whitespace-nowrap"
+                      title={
+                        r.evaluationDateTimeDisplay !== '-'
+                          ? r.evaluationDateTimeDisplay
+                          : undefined
+                      }
+                    >
+                      <span dir="ltr" className="inline-block tabular-nums">
+                        {r.evaluationDateDisplay}
+                      </span>
+                    </td>
+                  )}
+
+                  {/* الدرجة العظمى */}
+                  {isCol('maxScore') && (
+                    <td className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-black text-slate-600 dark:text-slate-400">
+                      {r.maxScore}
+                    </td>
+                  )}
+
+                  {/* إجمالي الخصم */}
+                  {isCol('deductions') && (
+                    <td className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-black text-red-600 dark:text-red-400">
+                      {r.isUnmemorized
+                        ? r.maxScore
+                        : r.totalDeductions !== null
+                        ? r.totalDeductions
+                        : '-'}
+                    </td>
+                  )}
+
+                  {/* المتوسط النهائي */}
+                  {isCol('averageScore') && (
+                    <td className="p-2.5 text-center border-l border-slate-200 dark:border-slate-800 bg-amber-50/40 dark:bg-amber-950/15">
+                      {r.isUnmemorized ? (
+                        <span className="text-red-600 font-black text-xs">
+                          0
+                        </span>
+                      ) : r.averageScore !== null ? (
+                        <div>
+                          <span className="text-[#09152C] dark:text-amber-300 font-black text-sm sm:text-base">
+                            {r.averageScore}
+                          </span>
+                        </div>
+                      ) : (
+                        <span className="text-slate-400">-</span>
+                      )}
+                    </td>
+                  )}
+
+                  {/* النسبة المئوية */}
+                  {isCol('percentage') && (
+                    <td className="p-2.5 text-center border-l border-slate-200 dark:border-slate-800">
+                      {r.percentage !== null && !r.isUnmemorized ? (
+                        <div className="space-y-1">
+                          <span className="font-black text-emerald-800 dark:text-emerald-300 text-xs block">
+                            {r.percentage}%
+                          </span>
+                          <div className="w-14 mx-auto h-1.5 bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden">
+                            <div
+                              className={`h-full ${r.gradeInfo.barClass}`}
+                              style={{
+                                width: `${Math.min(100, r.percentage)}%`,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-slate-400">-</span>
+                      )}
+                    </td>
+                  )}
+
+                  {/* التقدير العام */}
+                  {isCol('grade') && (
+                    <td className="p-2.5 text-center border-l border-slate-200 dark:border-slate-800">
+                      <span
+                        className={`inline-block px-2 py-0.5 rounded-xl border text-[11px] font-black ${r.gradeInfo.badgeClass}`}
+                      >
+                        {r.gradeInfo.label}
+                      </span>
+                    </td>
+                  )}
+
+                  {/* إجراءات */}
+                  <td className="p-2 text-center no-print">
+                    <div className="flex items-center justify-center gap-1">
+                      {r.evaluations.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDetailParticipantId(r.participant.id)
+                          }
+                          className="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 dark:bg-slate-800 text-emerald-800 dark:text-emerald-300 font-black text-[10px] rounded-lg transition cursor-pointer border border-emerald-200 dark:border-slate-700"
+                        >
+                          التفاصيل
+                        </button>
+                      )}
+                      {r.evaluations.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDeleteConfirmParticipantId(r.participant.id)
+                          }
+                          className="px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 font-black text-[10px] rounded-lg transition cursor-pointer border border-rose-200 dark:border-rose-900 flex items-center gap-1"
+                          title="حذف تقييمات هذا المتسابق"
+                        >
+                          <Trash2 size={11} />
+                          <span>حذف</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedParticipantForCert(r.participant.id);
+                          setReportSubTab('certificate');
+                        }}
+                        className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 font-black text-[10px] rounded-lg transition cursor-pointer border border-amber-200"
+                        title="عرض بطاقة النتيجة الرسمية"
+                      >
+                        البطاقة
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              );
+            };
+
+            return (
+              <div className="border-2 border-[#09152C]/25 dark:border-slate-700 rounded-2xl overflow-hidden bg-white dark:bg-slate-900 shadow-xs">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-right text-xs border-collapse">
+                    <thead>
+                      {/* الصف الأول: عناوين المجموعات الرئيسية */}
+                      <tr className="bg-[#09152C] text-amber-300 font-black border-b border-amber-400/50 text-xs">
+                        <th
+                          rowSpan={2}
+                          className="p-2 text-center border-l border-white/15 w-10 bg-[#071022] no-print"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={
+                              filteredResults.some(r => r.evaluations.length > 0) &&
+                              filteredResults
+                                .filter(r => r.evaluations.length > 0)
+                                .every(r =>
+                                  r.evaluations.every(ev => selectedEvalIds.has(String(ev.id)))
+                                )
+                            }
+                            onChange={e => {
+                              const checked = e.target.checked;
+                              setSelectedEvalIds(prev => {
+                                const next = new Set(prev);
+                                filteredResults.forEach(r => {
                                   r.evaluations.forEach(ev => {
                                     if (checked) next.add(String(ev.id));
                                     else next.delete(String(ev.id));
                                   });
-                                  return next;
                                 });
-                              }}
-                              className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer"
-                              title="تحديد تقييمات هذا المتسابق"
-                            />
-                          ) : (
-                            <span className="text-slate-300 dark:text-slate-700 text-xs">-</span>
-                          )}
-                        </td>
-
-                        {/* المركز في المستوى */}
-                        <td className="p-2.5 text-center font-black border-l border-slate-200 dark:border-slate-800">
-                          {r.isUnmemorized ? (
-                            <span className="px-2 py-0.5 rounded bg-red-100 text-red-700 text-[10px]">
-                              غير حافظ
-                            </span>
-                          ) : r.rankInLevel !== null ? (
-                            <span
-                              className={`inline-flex items-center justify-center min-w-[30px] px-2 py-0.5 rounded-xl text-xs font-black ${
-                                r.rankInLevel === 1
-                                  ? 'bg-amber-400 text-[#09152C] shadow-2xs'
-                                  : r.rankInLevel === 2
-                                  ? 'bg-slate-300 text-slate-900'
-                                  : r.rankInLevel === 3
-                                  ? 'bg-amber-700 text-white'
-                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200'
-                              }`}
-                            >
-                              {r.rankInLevel === 1
-                                ? '1 🥇'
-                                : r.rankInLevel === 2
-                                ? '2 🥈'
-                                : r.rankInLevel === 3
-                                ? '3 🥉'
-                                : r.rankInLevel}
-                            </span>
-                          ) : (
-                            <span className="text-slate-400">-</span>
-                          )}
-                        </td>
-
-                        {/* الترتيب العام */}
-                        <td className="p-2.5 text-center font-black text-slate-600 dark:text-slate-400 border-l border-slate-200 dark:border-slate-800">
-                          {r.overallRank !== null && !r.isUnmemorized
-                            ? r.overallRank
-                            : '-'}
-                        </td>
-
-                        {/* رقم الطلب */}
-                        <td className="p-2 text-center font-mono text-[11px] text-slate-600 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800">
-                          {r.participant.requestNumber || '-'}
-                        </td>
-
-                        {/* الاسم الكامل + الرقم المدني والهاتف وتاريخ التسجيل */}
-                        <td className="p-2.5 font-black text-slate-900 dark:text-white text-xs sm:text-sm border-l border-slate-200 dark:border-slate-800">
-                          <div>{r.participant.name}</div>
-                          {(r.participant.civilId ||
-                            r.participant.phone ||
-                            r.participant.registrationDate) && (
-                            <div className="text-[10px] font-bold text-slate-500 mt-0.5 flex flex-wrap gap-1.5">
-                              {r.participant.civilId && (
-                                <span>مدني: {r.participant.civilId}</span>
-                              )}
-                              {r.participant.phone && (
-                                <span>هاتف: {r.participant.phone}</span>
-                              )}
-                              {r.participant.registrationDate && (
-                                <span>تسجيل: {r.participant.registrationDate}</span>
-                              )}
-                            </div>
-                          )}
-                        </td>
-
-                        {/* الولاية */}
-                        <td className="p-2 text-center text-xs text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800">
-                          {r.participant.wilayat || '-'}
-                        </td>
-
-                        {/* الجنس */}
-                        <td className="p-2 text-center text-xs text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800">
-                          {r.participant.gender || '-'}
-                        </td>
-
-                        {/* المستوى */}
-                        <td className="p-2.5 font-black text-slate-800 dark:text-slate-200 text-xs border-l border-slate-200 dark:border-slate-800">
-                          {r.level?.name}
-                        </td>
-
-                        {/* المقرر والأجزاء */}
-                        <td className="p-2.5 text-xs font-bold text-emerald-700 dark:text-emerald-400 border-l border-slate-200 dark:border-slate-800">
-                          {r.participant.juzsOrSurahs || r.level?.juzsOrSurahs}
-                        </td>
-
-                        {/* عدد المقيمين */}
-                        <td className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-black">
-                          <span
-                            className={`px-2 py-0.5 rounded-lg text-[11px] ${
-                              r.evaluationsCount > 1
-                                ? 'bg-sky-100 text-sky-900 dark:bg-sky-950 dark:text-sky-300'
-                                : r.evaluationsCount === 1
-                                ? 'bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-200'
-                                : 'text-slate-400'
-                            }`}
+                                return next;
+                              });
+                            }}
+                            className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                            title="تحديد أو إلغاء تحديد كافة التقييمات الظاهرة في الكشف"
+                          />
+                        </th>
+                        {g1Count > 0 && (
+                          <th
+                            colSpan={g1Count}
+                            className="p-2.5 text-center border-l border-white/15 bg-[#071022]"
                           >
-                            {r.evaluationsCount}
-                          </span>
-                        </td>
-
-                        {/* درجات المقيمين */}
-                        <td className="p-2 border-l border-slate-200 dark:border-slate-800">
-                          {r.evaluations.length > 0 ? (
-                            <div className="space-y-1">
-                              {r.evaluations.map((ev, evIdx) => (
-                                <div
-                                  key={ev.id || evIdx}
-                                  className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2"
-                                >
-                                  <span className="truncate text-slate-700 dark:text-slate-300">
-                                    {getEvaluatorName(
-                                      ev.evaluatorId,
-                                      ev.evaluatorName
-                                    )}
-                                  </span>
-                                  <strong className="text-emerald-800 dark:text-amber-300 font-black shrink-0">
-                                    {ev.isUnmemorized
-                                      ? '0 (غير حافظ)'
-                                      : `${ev.totalScore} / ${r.maxScore}`}
-                                  </strong>
-                                </div>
-                              ))}
-                            </div>
-                          ) : (
-                            <span className="text-slate-400 font-bold text-xs">
-                              بانتظار التقييم
-                            </span>
-                          )}
-                        </td>
-
-                        {/* متوسطات المقاطع */}
-                        <td className="p-2 border-l border-slate-200 dark:border-slate-800">
-                          {r.evaluations.length > 0 && !r.isUnmemorized ? (
-                            <div className="flex flex-wrap gap-1">
-                              {r.segmentAverages.map((segAvg, sIdx) => (
-                                <span
-                                  key={sIdx}
-                                  className="px-1.5 py-0.5 rounded bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-black text-slate-700 dark:text-slate-200"
-                                >
-                                  م{sIdx + 1}: {segAvg !== null ? segAvg : '-'}
-                                </span>
-                              ))}
-                            </div>
-                          ) : r.isUnmemorized ? (
-                            <span className="text-red-600 text-[11px] font-black">
-                              غير حافظ للمقرر
-                            </span>
-                          ) : (
-                            <span className="text-slate-300 text-xs">—</span>
-                          )}
-                        </td>
-
-                        {/* تاريخ التقييم */}
-                        <td
-                          className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-mono text-[11px] text-slate-700 dark:text-slate-300 whitespace-nowrap"
-                          title={
-                            r.evaluationDateTimeDisplay !== '-'
-                              ? r.evaluationDateTimeDisplay
-                              : undefined
-                          }
+                            المركز والترتيب
+                          </th>
+                        )}
+                        {g2Count > 0 && (
+                          <th
+                            colSpan={g2Count}
+                            className="p-2.5 text-center border-l border-white/15"
+                          >
+                            بيانات المتسابق الكاملة والمستوى القرآني
+                          </th>
+                        )}
+                        {g3Count > 0 && (
+                          <th
+                            colSpan={g3Count}
+                            className="p-2.5 text-center border-l border-white/15 bg-[#12264A]"
+                          >
+                            تفصيل درجات المقيمين ومتوسطات المقاطع
+                          </th>
+                        )}
+                        {g4Count > 0 && (
+                          <th
+                            colSpan={g4Count}
+                            className="p-2.5 text-center border-l border-white/15 bg-[#09152C]"
+                          >
+                            الدرجة النهائية المعتمدة والتقدير العام
+                          </th>
+                        )}
+                        <th
+                          rowSpan={2}
+                          className="p-2.5 text-center w-24 no-print bg-[#071022]"
                         >
-                          <span dir="ltr" className="inline-block tabular-nums">
-                            {r.evaluationDateDisplay}
-                          </span>
-                        </td>
-
-                        {/* الدرجة العظمى */}
-                        <td className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-black text-slate-600 dark:text-slate-400">
-                          {r.maxScore}
-                        </td>
-
-                        {/* إجمالي الخصم */}
-                        <td className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-black text-red-600 dark:text-red-400">
-                          {r.isUnmemorized
-                            ? r.maxScore
-                            : r.totalDeductions !== null
-                            ? r.totalDeductions
-                            : '-'}
-                        </td>
-
-                        {/* المتوسط النهائي */}
-                        <td className="p-2.5 text-center border-l border-slate-200 dark:border-slate-800 bg-amber-50/40 dark:bg-amber-950/15">
-                          {r.isUnmemorized ? (
-                            <span className="text-red-600 font-black text-xs">
-                              0
-                            </span>
-                          ) : r.averageScore !== null ? (
-                            <div>
-                              <span className="text-[#09152C] dark:text-amber-300 font-black text-sm sm:text-base">
-                                {r.averageScore}
-                              </span>
-                            </div>
-                          ) : (
-                            <span className="text-slate-400">-</span>
-                          )}
-                        </td>
-
-                        {/* النسبة المئوية */}
-                        <td className="p-2.5 text-center border-l border-slate-200 dark:border-slate-800">
-                          {r.percentage !== null && !r.isUnmemorized ? (
-                            <div className="space-y-1">
-                              <span className="font-black text-emerald-800 dark:text-emerald-300 text-xs block">
-                                {r.percentage}%
-                              </span>
-                              <div className="w-14 mx-auto h-1.5 bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden">
-                                <div
-                                  className={`h-full ${r.gradeInfo.barClass}`}
-                                  style={{
-                                    width: `${Math.min(100, r.percentage)}%`,
-                                  }}
-                                />
-                              </div>
-                            </div>
-                          ) : (
-                            <span className="text-slate-400">-</span>
-                          )}
-                        </td>
-
-                        {/* التقدير العام */}
-                        <td className="p-2.5 text-center border-l border-slate-200 dark:border-slate-800">
-                          <span
-                            className={`inline-block px-2 py-0.5 rounded-xl border text-[11px] font-black ${r.gradeInfo.badgeClass}`}
-                          >
-                            {r.gradeInfo.label}
-                          </span>
-                        </td>
-
-                        {/* إجراءات */}
-                        <td className="p-2 text-center no-print">
-                          <div className="flex items-center justify-center gap-1">
-                            {r.evaluations.length > 0 && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setDetailParticipantId(r.participant.id)
-                                }
-                                className="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 dark:bg-slate-800 text-emerald-800 dark:text-emerald-300 font-black text-[10px] rounded-lg transition cursor-pointer border border-emerald-200 dark:border-slate-700"
-                              >
-                                التفاصيل
-                              </button>
-                            )}
-                            {r.evaluations.length > 0 && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setDeleteConfirmParticipantId(r.participant.id)
-                                }
-                                className="px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 font-black text-[10px] rounded-lg transition cursor-pointer border border-rose-200 dark:border-rose-900 flex items-center gap-1"
-                                title="حذف تقييمات هذا المتسابق"
-                              >
-                                <Trash2 size={11} />
-                                <span>حذف</span>
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedParticipantForCert(r.participant.id);
-                                setReportSubTab('certificate');
-                              }}
-                              className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 font-black text-[10px] rounded-lg transition cursor-pointer border border-amber-200"
-                              title="عرض بطاقة النتيجة الرسمية"
-                            >
-                              البطاقة
-                            </button>
-                          </div>
-                        </td>
+                          إجراءات
+                        </th>
                       </tr>
-                    );
-                  })}
-                  {filteredResults.length === 0 && (
-                    <tr>
-                      <td
-                        colSpan={19}
-                        className="p-8 text-center text-slate-500 font-black text-sm"
-                      >
-                        لا توجد نتائج مطابقة للبحث أو التصفية الحالية
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
+
+                      {/* الصف الثاني: عناوين الحقول الفرعية المتعددة */}
+                      <tr className="bg-[#163363] text-white font-black border-b-2 border-amber-400 text-[11px]">
+                        {isCol('rankInLevel') && (
+                          <th className="p-2 text-center border-l border-white/15 w-16">
+                            بالمستوى
+                          </th>
+                        )}
+                        {isCol('overallRank') && (
+                          <th className="p-2 text-center border-l border-white/15 w-14">
+                            العام
+                          </th>
+                        )}
+                        {isCol('requestNumber') && (
+                          <th className="p-2 text-center border-l border-white/15 w-20">
+                            رقم الطلب
+                          </th>
+                        )}
+                        {isCol('name') && (
+                          <th className="p-2.5 border-l border-white/15 min-w-[145px]">
+                            الاسم الكامل
+                          </th>
+                        )}
+                        {isCol('civilId') && (
+                          <th className="p-2 text-center border-l border-white/15 w-24 whitespace-nowrap">
+                            الرقم المدني
+                          </th>
+                        )}
+                        {isCol('phone') && (
+                          <th className="p-2 text-center border-l border-white/15 w-24 whitespace-nowrap">
+                            رقم الهاتف
+                          </th>
+                        )}
+                        {isCol('wilayat') && (
+                          <th className="p-2 text-center border-l border-white/15 w-20">
+                            الولاية
+                          </th>
+                        )}
+                        {isCol('gender') && (
+                          <th className="p-2 text-center border-l border-white/15 w-16">
+                            الجنس
+                          </th>
+                        )}
+                        {isCol('level') && (
+                          <th className="p-2.5 border-l border-white/15 min-w-[110px]">
+                            مستوى المشاركة
+                          </th>
+                        )}
+                        {isCol('juzsOrSurahs') && (
+                          <th className="p-2.5 border-l border-white/15 min-w-[115px]">
+                            المقرر / الأجزاء
+                          </th>
+                        )}
+                        {isCol('registrationDate') && (
+                          <th className="p-2 text-center border-l border-white/15 w-24 whitespace-nowrap">
+                            تاريخ التسجيل
+                          </th>
+                        )}
+                        {isCol('evaluatorsCount') && (
+                          <th className="p-2 text-center border-l border-white/15 w-16 bg-[#1D3F7A]">
+                            المقيمون
+                          </th>
+                        )}
+                        {isCol('evaluatorScores') && (
+                          <th className="p-2.5 border-l border-white/15 min-w-[165px] bg-[#1D3F7A]">
+                            درجات المقيمين
+                          </th>
+                        )}
+                        {isCol('segmentAverages') && (
+                          <th className="p-2.5 border-l border-white/15 min-w-[155px] bg-[#1D3F7A]">
+                            متوسطات المقاطع
+                          </th>
+                        )}
+                        {isCol('evalDate') && (
+                          <th className="p-2 text-center border-l border-white/15 w-24 bg-[#1D3F7A] whitespace-nowrap">
+                            تاريخ التقييم
+                          </th>
+                        )}
+                        {isCol('maxScore') && (
+                          <th className="p-2 text-center border-l border-white/15 w-16">
+                            العظمى
+                          </th>
+                        )}
+                        {isCol('deductions') && (
+                          <th className="p-2 text-center border-l border-white/15 w-16">
+                            الخصم
+                          </th>
+                        )}
+                        {isCol('averageScore') && (
+                          <th className="p-2.5 text-center border-l border-white/15 w-24 bg-amber-500/20 text-amber-200">
+                            المتوسط النهائي
+                          </th>
+                        )}
+                        {isCol('percentage') && (
+                          <th className="p-2 text-center border-l border-white/15 w-20">
+                            النسبة المئوية
+                          </th>
+                        )}
+                        {isCol('grade') && (
+                          <th className="p-2.5 text-center border-l border-white/15 w-32">
+                            التقدير العام
+                          </th>
+                        )}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800 font-bold">
+                      {tableTopNMode === 'custom' && tableLevelSections && tableLevelSections.length > 0
+                        ? tableLevelSections.map(sec => (
+                            <React.Fragment key={sec.levelId}>
+                              <tr className="bg-gradient-to-l from-emerald-950 via-emerald-900 to-[#09152C] text-white">
+                                <td
+                                  colSpan={totalColSpan}
+                                  className="px-3.5 py-2 font-black text-xs border-y border-amber-400/60"
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className="text-amber-300">
+                                      {sec.levelName}
+                                    </span>
+                                    <span className="text-[11px] text-emerald-100 tabular-nums">
+                                      أوائل {sec.rows.length} من أصل {sec.totalInLevel} متسابق • الدرجة العظمى: {sec.maxScore}
+                                    </span>
+                                  </div>
+                                </td>
+                              </tr>
+                              {sec.rows.map((r, idx) => renderParticipantRow(r, idx))}
+                            </React.Fragment>
+                          ))
+                        : filteredResults.map((r, idx) => renderParticipantRow(r, idx))}
+                      {filteredResults.length === 0 && (
+                        <tr>
+                          <td
+                            colSpan={totalColSpan}
+                            className="p-8 text-center text-slate-500 font-black text-sm"
+                          >
+                            لا توجد نتائج مطابقة للبحث أو التصفية الحالية
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* التوقيعات الرسمية */}
           <div className="pt-8 mt-6 border-t-2 border-amber-400/60 grid grid-cols-3 gap-4 text-center text-xs sm:text-sm font-black text-slate-900 dark:text-slate-200">
@@ -15152,7 +15719,8 @@ function CompetitionReports({
           {/* شريط أزرار التصدير السريع للتقرير التحليلي */}
           <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 no-print">
             <span className="text-xs font-black text-slate-700 dark:text-slate-200">
-              إحصائيات ورسوم بيانية تفاعلية مصنفة حسب تنوع حقول المتسابقين ({baseFilteredResults.length} متسابق ضمن نطاق التصفية)
+              إحصائيات ورسوم بيانية تفاعلية مصنفة حسب تنوع حقول المتسابقين ({analyticsResults.length} متسابق ضمن نطاق التصفية
+              {tableTopNMode === 'custom' ? ` — أوائل ${tableTopNNum} من كل مستوى` : ''})
             </span>
             <div className="flex items-center gap-2">
               <button
@@ -15182,65 +15750,86 @@ function CompetitionReports({
           </div>
 
           {/* البطاقات الإحصائية الرئيسية */}
-          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 md:grid-cols-4 gap-2.5 sm:gap-3">
-            <div className="p-3.5 sm:p-4 rounded-2xl bg-emerald-50 dark:bg-slate-800 border-2 border-emerald-200 dark:border-slate-700 flex flex-col justify-between gap-1">
-              <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300 block leading-snug">
-                نسبة إنجاز التقييم
-              </span>
-              <span className="text-xl sm:text-2xl font-black text-emerald-950 dark:text-white block tabular-nums">
-                {totalStudentsCount > 0
-                  ? `${Math.round(
-                      (evaluatedStudentsCount / totalStudentsCount) * 100
-                    )}%`
-                  : '0%'}
-              </span>
-              <span className="text-[11px] font-bold text-slate-500 block leading-snug tabular-nums">
-                ({evaluatedStudentsCount} من {totalStudentsCount} متسابق)
-              </span>
-            </div>
+          {(() => {
+            const analyticsTotal = analyticsResults.length;
+            const analyticsEvaluated = analyticsResults.filter(
+              r => r.evaluationsCount > 0
+            ).length;
+            const analyticsUnmemorized = analyticsResults.filter(
+              r => r.isUnmemorized
+            ).length;
+            const analyticsMemScores = analyticsResults
+              .filter(r => r.averageScore !== null && !r.isUnmemorized)
+              .map(r => Number(r.averageScore));
+            const analyticsAvg =
+              analyticsMemScores.length > 0
+                ? Number(
+                    (
+                      analyticsMemScores.reduce((a, b) => a + b, 0) /
+                      analyticsMemScores.length
+                    ).toFixed(2)
+                  )
+                : null;
+            return (
+              <div className="grid grid-cols-1 min-[360px]:grid-cols-2 md:grid-cols-4 gap-2.5 sm:gap-3">
+                <div className="p-3.5 sm:p-4 rounded-2xl bg-emerald-50 dark:bg-slate-800 border-2 border-emerald-200 dark:border-slate-700 flex flex-col justify-between gap-1">
+                  <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300 block leading-snug">
+                    نسبة إنجاز التقييم
+                  </span>
+                  <span className="text-xl sm:text-2xl font-black text-emerald-950 dark:text-white block tabular-nums">
+                    {analyticsTotal > 0
+                      ? `${Math.round((analyticsEvaluated / analyticsTotal) * 100)}%`
+                      : '0%'}
+                  </span>
+                  <span className="text-[11px] font-bold text-slate-500 block leading-snug tabular-nums">
+                    ({analyticsEvaluated} من {analyticsTotal} متسابق)
+                  </span>
+                </div>
 
-            <div className="p-3.5 sm:p-4 rounded-2xl bg-amber-50 dark:bg-slate-800 border-2 border-amber-200 dark:border-slate-700 flex flex-col justify-between gap-1">
-              <span className="text-xs font-bold text-amber-900 dark:text-amber-300 block leading-snug">
-                متوسط درجات الحافظين
-              </span>
-              <span className="text-xl sm:text-2xl font-black text-amber-950 dark:text-amber-200 block tabular-nums">
-                {overallAverage !== null ? `${overallAverage}` : '-'}
-              </span>
-              <span className="text-[11px] font-bold text-slate-500 block leading-snug">
-                المعدل العام للمسابقة
-              </span>
-            </div>
+                <div className="p-3.5 sm:p-4 rounded-2xl bg-amber-50 dark:bg-slate-800 border-2 border-amber-200 dark:border-slate-700 flex flex-col justify-between gap-1">
+                  <span className="text-xs font-bold text-amber-900 dark:text-amber-300 block leading-snug">
+                    متوسط درجات الحافظين
+                  </span>
+                  <span className="text-xl sm:text-2xl font-black text-amber-950 dark:text-amber-200 block tabular-nums">
+                    {analyticsAvg !== null ? `${analyticsAvg}` : '-'}
+                  </span>
+                  <span className="text-[11px] font-bold text-slate-500 block leading-snug">
+                    المعدل العام للنطاق المحدد
+                  </span>
+                </div>
 
-            <div className="p-3.5 sm:p-4 rounded-2xl bg-sky-50 dark:bg-slate-800 border-2 border-sky-200 dark:border-slate-700 flex flex-col justify-between gap-1">
-              <span className="text-xs font-bold text-sky-900 dark:text-sky-300 block leading-snug">
-                عدد الولايات المشاركة
-              </span>
-              <span className="text-xl sm:text-2xl font-black text-sky-950 dark:text-sky-300 block tabular-nums">
-                {
-                  new Set(
-                    baseFilteredResults
-                      .map(r => (r.participant.wilayat || '').trim())
-                      .filter(Boolean)
-                  ).size
-                }
-              </span>
-              <span className="text-[11px] font-bold text-slate-500 block leading-snug">
-                ولاية مسجلة في البيانات
-              </span>
-            </div>
+                <div className="p-3.5 sm:p-4 rounded-2xl bg-sky-50 dark:bg-slate-800 border-2 border-sky-200 dark:border-slate-700 flex flex-col justify-between gap-1">
+                  <span className="text-xs font-bold text-sky-900 dark:text-sky-300 block leading-snug">
+                    عدد الولايات المشاركة
+                  </span>
+                  <span className="text-xl sm:text-2xl font-black text-sky-950 dark:text-sky-300 block tabular-nums">
+                    {
+                      new Set(
+                        analyticsResults
+                          .map(r => (r.participant.wilayat || '').trim())
+                          .filter(Boolean)
+                      ).size
+                    }
+                  </span>
+                  <span className="text-[11px] font-bold text-slate-500 block leading-snug">
+                    ولاية مسجلة في البيانات
+                  </span>
+                </div>
 
-            <div className="p-3.5 sm:p-4 rounded-2xl bg-red-50 dark:bg-slate-800 border-2 border-red-200 dark:border-slate-700 flex flex-col justify-between gap-1">
-              <span className="text-xs font-bold text-red-800 dark:text-red-300 block leading-snug">
-                غير حافظ للمقرر
-              </span>
-              <span className="text-xl sm:text-2xl font-black text-red-700 dark:text-red-400 block tabular-nums">
-                {unmemorizedStudentsCount}
-              </span>
-              <span className="text-[11px] font-bold text-slate-500 block leading-snug">
-                متسابق غير متقن للمقرر
-              </span>
-            </div>
-          </div>
+                <div className="p-3.5 sm:p-4 rounded-2xl bg-red-50 dark:bg-slate-800 border-2 border-red-200 dark:border-slate-700 flex flex-col justify-between gap-1">
+                  <span className="text-xs font-bold text-red-800 dark:text-red-300 block leading-snug">
+                    غير حافظ للمقرر
+                  </span>
+                  <span className="text-xl sm:text-2xl font-black text-red-700 dark:text-red-400 block tabular-nums">
+                    {analyticsUnmemorized}
+                  </span>
+                  <span className="text-[11px] font-bold text-slate-500 block leading-snug">
+                    متسابق غير متقن للمقرر
+                  </span>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* شبكة مزدوجة: 1. التوزيع حسب الجنس + 2. التوزيع حسب التقديرات */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
@@ -15261,7 +15850,7 @@ function CompetitionReports({
                     scores: number[];
                   }
                 >();
-                baseFilteredResults.forEach(r => {
+                analyticsResults.forEach(r => {
                   const g = (r.participant.gender || 'غير محدد').trim() || 'غير محدد';
                   const entry = genderMap.get(g) || {
                     total: 0,
@@ -15279,7 +15868,7 @@ function CompetitionReports({
                 });
 
                 const genderEntries = Array.from(genderMap.entries());
-                const totalAll = baseFilteredResults.length || 1;
+                const totalAll = analyticsResults.length || 1;
 
                 return (
                   <div className="space-y-3.5">
@@ -15348,7 +15937,7 @@ function CompetitionReports({
               </h4>
 
               {(() => {
-                const memorizedEvals = baseFilteredResults.filter(
+                const memorizedEvals = analyticsResults.filter(
                   r => r.averageScore !== null && !r.isUnmemorized
                 );
                 const countHonors = memorizedEvals.filter(
@@ -15436,7 +16025,7 @@ function CompetitionReports({
 
             {(() => {
               const wilayatStats = filterOptionsMap.wilayats.map(wOpt => {
-                const items = baseFilteredResults.filter(
+                const items = analyticsResults.filter(
                   r => (r.participant.wilayat || 'غير محدد').trim() === wOpt.value
                 );
                 const memorized = items.filter(
@@ -15538,7 +16127,7 @@ function CompetitionReports({
 
             <div className="space-y-4">
               {(comp.levels || []).map(lvl => {
-                const lvlAll = baseFilteredResults.filter(
+                const lvlAll = analyticsResults.filter(
                   r => Number(r.effectiveLevelId) === Number(lvl.id)
                 );
                 if (lvlAll.length === 0 && filterLevels.length > 0) return null;
@@ -15609,14 +16198,14 @@ function CompetitionReports({
               {filterOptionsMap.regDates.length > 0 ? (
                 <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
                   {filterOptionsMap.regDates.map(dOpt => {
-                    const countInFiltered = baseFilteredResults.filter(r =>
+                    const countInFiltered = analyticsResults.filter(r =>
                       (r.participant.registrationDate || '').startsWith(
                         dOpt.value
                       )
                     ).length;
                     if (countInFiltered === 0) return null;
                     const pct = Math.round(
-                      (countInFiltered / (baseFilteredResults.length || 1)) *
+                      (countInFiltered / (analyticsResults.length || 1)) *
                         100
                     );
                     return (
@@ -15652,7 +16241,7 @@ function CompetitionReports({
 
               <div className="grid grid-cols-1 gap-2.5">
                 {activeEvaluatorsList.map(ev => {
-                  const evEvals = baseFilteredResults.flatMap(r =>
+                  const evEvals = analyticsResults.flatMap(r =>
                     r.evaluations.filter(
                       e => Number(e.evaluatorId) === Number(ev.id)
                     )
@@ -15704,7 +16293,7 @@ function CompetitionReports({
           <div className="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 no-print">
             <div className="flex flex-wrap items-center gap-2 flex-1">
               <label className="text-xs sm:text-sm font-black text-slate-800 dark:text-slate-200">
-                اختر المتسابق لعرض بطاقة النتيجة الرسمية ({baseFilteredResults.length} متسابق):
+                اختر المتسابق لعرض بطاقة النتيجة الرسمية ({certCandidates.length} متسابق):
               </label>
               <select
                 value={
@@ -15715,7 +16304,7 @@ function CompetitionReports({
                 }
                 className="min-h-[42px] px-3 border border-slate-300 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 font-black text-xs sm:text-sm flex-1 max-w-md"
               >
-                {baseFilteredResults.map(r => (
+                {certCandidates.map(r => (
                   <option key={r.participant.id} value={r.participant.id}>
                     {r.participant.name}{' '}
                     {r.participant.wilayat ? `(${r.participant.wilayat})` : ''} —{' '}
@@ -16311,6 +16900,43 @@ function CompetitionReports({
             </div>
           </div>
         </div>
+      )}
+
+      {showTopPerformersExportModal && (
+        <TopPerformersExportModal
+          isOpen={showTopPerformersExportModal}
+          onClose={() => setShowTopPerformersExportModal(false)}
+          comp={comp}
+          resultsPool={baseFilteredResults}
+          getEvaluatorName={getEvaluatorName}
+          onToast={context?.showToast}
+          initialTopCount={
+            topModalPresetSource === 'table'
+              ? tableTopNMode === 'all'
+                ? 'all'
+                : tableTopNNum
+              : 5
+          }
+          initialSortMode={
+            topModalPresetSource === 'table'
+              ? sortOrder === 'name'
+                ? 'name_asc'
+                : sortOrder === 'score_asc'
+                ? 'score_asc'
+                : sortOrder === 'wilayat'
+                ? 'wilayat'
+                : sortOrder === 'request_num'
+                ? 'request_num'
+                : 'score_desc'
+              : 'score_desc'
+          }
+          initialColumns={
+            topModalPresetSource === 'table' &&
+            visibleTableColumns.length < ALL_REPORT_TABLE_COLUMNS.length
+              ? mapTableColsToTopReportCols(visibleTableColumns)
+              : undefined
+          }
+        />
       )}
     </div>
   );

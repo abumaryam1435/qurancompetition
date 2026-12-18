@@ -36,6 +36,7 @@ import {
   acquireDashboardViewerSlot,
   releaseDashboardViewerSlot,
 } from '../../utils/firebase';
+import { reconcileEvaluationForCompetition } from '../../utils/cloudMergeCore';
 
 interface LiveExecutiveDashboardProps {
   competitionId: string;
@@ -337,7 +338,9 @@ export const LiveExecutiveDashboard: React.FC<LiveExecutiveDashboardProps> = ({
     if (!comp) return null;
 
     const levels = comp.levels || [];
-    const evaluations = comp.evaluations || [];
+    const evaluations = (comp.evaluations || []).map(ev =>
+      reconcileEvaluationForCompetition(comp, ev)
+    );
 
     const baseParticipants = [...(comp.participants || [])];
     const seenIds = new Set(baseParticipants.map(p => String(p.id)));
