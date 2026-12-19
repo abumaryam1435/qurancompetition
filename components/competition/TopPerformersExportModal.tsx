@@ -651,64 +651,141 @@ export const TopPerformersExportModal: React.FC<TopPerformersExportModalProps> =
                         ))}
                       </div>
 
-                      {/* عرض الحاسوب والشاشات المتوسطة والكبيرة: جدول منسق */}
-                      <div className="hidden sm:block overflow-x-auto">
-                        <table className="w-full text-right text-xs border-collapse">
-                          <thead>
-                            <tr className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 border-b border-slate-200 dark:border-slate-700 font-black">
-                              {activeColDefs.map(d => (
-                                <th
-                                  key={d.key}
-                                  className={`p-2.5 border-l border-slate-200 dark:border-slate-700 last:border-l-0 ${
-                                    d.pdfAlign === 'center' ? 'text-center' : 'text-right'
-                                  }`}
-                                >
-                                  {d.shortLabel}
-                                </th>
-                              ))}
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-200 dark:divide-slate-800 font-bold">
-                            {sec.rows.map((r, rIdx) => (
-                              <tr
-                                key={r.participant?.id || rIdx}
-                                className={
-                                  r.rankInLevel === 1
-                                    ? 'bg-amber-50/70 dark:bg-amber-950/15'
-                                    : rIdx % 2 === 1
-                                    ? 'bg-slate-50/60 dark:bg-slate-800/30'
-                                    : ''
-                                }
-                              >
-                                {activeColDefs.map(d => {
-                                  const val = getTopReportCellValue(
-                                    r,
-                                    d.key,
-                                    rIdx,
-                                    getEvaluatorName
-                                  );
-                                  return (
-                                    <td
-                                      key={d.key}
-                                      className={`p-2.5 border-l border-slate-200 dark:border-slate-800 last:border-l-0 ${
-                                        d.pdfAlign === 'center' ? 'text-center' : 'text-right'
-                                      } ${
-                                        d.key === 'name'
-                                          ? 'font-black text-slate-900 dark:text-white'
-                                          : d.key === 'score'
-                                          ? 'font-black text-emerald-700 dark:text-emerald-300 tabular-nums'
-                                          : ''
-                                      }`}
-                                    >
-                                      {val}
-                                    </td>
-                                  );
-                                })}
+                      {/* عرض الحاسوب والشاشات المتوسطة والكبيرة: جدول منسق متوازن مع عدد الأعمدة */}
+                      {(() => {
+                        const hasWideCol = activeColDefs.some(
+                          d => d.key === 'evaluatorScores' || d.key === 'juzsOrSurahs'
+                        );
+                        const isCompact = activeColDefs.length <= 3 && !hasWideCol;
+                        const useDual = isCompact && sec.rows.length >= 2;
+                        const centerLoneCol = activeColDefs.length === 1;
+
+                        const renderPreviewTable = (
+                          rowsSubset: any[],
+                          offsetIdx: number,
+                          fillerCount = 0
+                        ) => (
+                          <table className="w-full text-right text-xs sm:text-[13px] border-collapse">
+                            <thead>
+                              <tr className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 border-b border-slate-200 dark:border-slate-700 font-black">
+                                {activeColDefs.map(d => (
+                                  <th
+                                    key={d.key}
+                                    className={`p-2.5 border-l border-slate-200 dark:border-slate-700 last:border-l-0 ${
+                                      centerLoneCol || d.pdfAlign === 'center'
+                                        ? 'text-center'
+                                        : 'text-right'
+                                    }`}
+                                  >
+                                    {d.shortLabel}
+                                  </th>
+                                ))}
                               </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
+                            </thead>
+                            <tbody className="divide-y divide-slate-200 dark:divide-slate-800 font-bold">
+                              {rowsSubset.map((r, rIdx) => {
+                                const realIdx = offsetIdx + rIdx;
+                                return (
+                                  <tr
+                                    key={r.participant?.id || realIdx}
+                                    className={
+                                      r.rankInLevel === 1
+                                        ? 'bg-amber-50/70 dark:bg-amber-950/15'
+                                        : realIdx % 2 === 1
+                                        ? 'bg-slate-50/60 dark:bg-slate-800/30'
+                                        : ''
+                                    }
+                                  >
+                                    {activeColDefs.map(d => {
+                                      const val = getTopReportCellValue(
+                                        r,
+                                        d.key,
+                                        realIdx,
+                                        getEvaluatorName
+                                      );
+                                      return (
+                                        <td
+                                          key={d.key}
+                                          className={`p-2.5 border-l border-slate-200 dark:border-slate-800 last:border-l-0 ${
+                                            centerLoneCol || d.pdfAlign === 'center'
+                                              ? 'text-center'
+                                              : 'text-right'
+                                          } ${
+                                            d.key === 'name'
+                                              ? 'font-black text-slate-900 dark:text-white'
+                                              : d.key === 'score'
+                                              ? 'font-black text-emerald-700 dark:text-emerald-300 tabular-nums'
+                                              : ''
+                                          }`}
+                                        >
+                                          {val}
+                                        </td>
+                                      );
+                                    })}
+                                  </tr>
+                                );
+                              })}
+                              {fillerCount > 0 &&
+                                Array.from({ length: fillerCount }).map((_, fIdx) => (
+                                  <tr
+                                    key={`filler-${fIdx}`}
+                                    className="bg-slate-50/40 dark:bg-slate-900/40"
+                                  >
+                                    {activeColDefs.map(d => (
+                                      <td
+                                        key={d.key}
+                                        className="p-2.5 text-center text-transparent select-none border-l border-slate-200 dark:border-slate-800 last:border-l-0"
+                                      >
+                                        —
+                                      </td>
+                                    ))}
+                                  </tr>
+                                ))}
+                            </tbody>
+                          </table>
+                        );
+
+                        if (useDual) {
+                          const mid = Math.ceil(sec.rows.length / 2);
+                          const rightRows = sec.rows.slice(0, mid);
+                          const leftRows = sec.rows.slice(mid);
+                          const fillerCount = Math.max(0, rightRows.length - leftRows.length);
+                          return (
+                            <div className="hidden sm:grid sm:grid-cols-2 divide-x divide-x-reverse divide-[#09152C]/25 dark:divide-slate-700">
+                              <div className="min-w-0">
+                                {renderPreviewTable(rightRows, 0)}
+                              </div>
+                              <div className="min-w-0">
+                                {renderPreviewTable(leftRows, mid, fillerCount)}
+                              </div>
+                            </div>
+                          );
+                        }
+
+                        if (isCompact) {
+                          return (
+                            <div className="hidden sm:block p-4 bg-slate-50/70 dark:bg-slate-800/30">
+                              <div
+                                className={`w-full ${
+                                  activeColDefs.length === 1
+                                    ? 'max-w-lg'
+                                    : activeColDefs.length === 2
+                                    ? 'max-w-xl'
+                                    : 'max-w-2xl'
+                                } mx-auto rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xs`}
+                              >
+                                {renderPreviewTable(sec.rows, 0)}
+                              </div>
+                            </div>
+                          );
+                        }
+
+                        return (
+                          <div className="hidden sm:block overflow-x-auto">
+                            {renderPreviewTable(sec.rows, 0)}
+                          </div>
+                        );
+                      })()}
                     </div>
                   );
                 })}

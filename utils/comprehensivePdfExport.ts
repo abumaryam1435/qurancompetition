@@ -190,13 +190,14 @@ const DEFAULT_ALL_VISIBLE_COLUMNS = [
 
 function buildMergedColSpecs(
   maxSegments: number,
-  visibleColumns?: string[]
+  visibleColumns?: string[],
+  targetWidthPx = 1632
 ): {
   specs: PdfColSpec[];
   widths: number[];
   hasEvalGroup: boolean;
 } {
-  const TARGET_INNER_WIDTH = 1632; // 1680px sheet - 44px horizontal padding - 4px borders
+  const TARGET_INNER_WIDTH = targetWidthPx; // Default: 1680px sheet - 44px horizontal padding - 4px borders
   const hasFilter = Array.isArray(visibleColumns);
   const visibleSet = new Set(
     hasFilter && visibleColumns!.length > 0
@@ -354,26 +355,37 @@ interface MergedTableBlock {
   isLastPageOfSection: boolean;
 }
 
-function buildMergedTableBlockHtml(params: {
-  block: MergedTableBlock;
-  visibleColumns?: string[];
+function renderSingleMergedTableHtml(params: {
+  specs: PdfColSpec[];
+  widths: number[];
+  hasEvalGroup: boolean;
+  tableWidthPx: number;
+  withOuterBorder: boolean;
+  pageResults: any[];
+  startIndex: number;
+  maxSegments: number;
+  palette: LevelPalette;
+  boostTypography: boolean;
+  fillerRowsCount?: number;
   getEvaluatorName: (evaluatorId: number, fallbackName?: string) => string;
   formatJuzsDisplay: (raw?: string) => string;
 }): string {
-  const { block, visibleColumns, getEvaluatorName, formatJuzsDisplay } = params;
   const {
-    sectionTitle,
-    sectionSubtitle,
+    specs,
+    widths,
+    hasEvalGroup,
+    tableWidthPx,
+    withOuterBorder,
     pageResults,
     startIndex,
     maxSegments,
     palette,
-  } = block;
+    boostTypography,
+    fillerRowsCount = 0,
+    getEvaluatorName,
+    formatJuzsDisplay,
+  } = params;
 
-  const { specs, widths, hasEvalGroup } = buildMergedColSpecs(
-    maxSegments,
-    visibleColumns
-  );
   const colgroupHtml = `<colgroup>${widths
     .map(w => `<col style="width:${w}px;" />`)
     .join('')}</colgroup>`;
@@ -381,12 +393,19 @@ function buildMergedTableBlockHtml(params: {
   const studentSpecs = specs.filter(s => s.group === 'student');
   const evalSpecs = specs.filter(s => s.group === 'eval');
   const summarySpecs = specs.filter(s => s.group === 'summary');
+  const centerLoneCol = specs.length === 1;
+
+  const groupFont = boostTypography ? '12px' : '11px';
+  const subHdrFontDefault = boostTypography ? '11.5px' : '9.5px';
+  const cellFont = boostTypography ? '12px' : '10px';
+  const nameFont = boostTypography ? '12.5px' : '10.5px';
+  const cellPad = boostTypography ? '6px 8px' : '4px 3px';
 
   const groupRowHtml = `
     <tr>
       ${
         studentSpecs.length > 0
-          ? `<th colspan="${studentSpecs.length}" style="padding:6px 8px;text-align:center;background:${palette.studentHeaderBg};color:#FDE68A;font-size:11px;font-weight:900;border-left:${
+          ? `<th colspan="${studentSpecs.length}" style="padding:6px 8px;text-align:center;background:${palette.studentHeaderBg};color:#FDE68A;font-size:${groupFont};font-weight:900;border-left:${
               evalSpecs.length > 0 || summarySpecs.length > 0
                 ? '2px solid #F59E0B'
                 : 'none'
@@ -397,7 +416,7 @@ function buildMergedTableBlockHtml(params: {
       }
       ${
         evalSpecs.length > 0
-          ? `<th colspan="${evalSpecs.length}" style="padding:6px 8px;text-align:center;background:${palette.evalHeaderBg};color:#FFFFFF;font-size:11px;font-weight:900;border-left:${
+          ? `<th colspan="${evalSpecs.length}" style="padding:6px 8px;text-align:center;background:${palette.evalHeaderBg};color:#FFFFFF;font-size:${groupFont};font-weight:900;border-left:${
               summarySpecs.length > 0 ? '2px solid #F59E0B' : 'none'
             };border-bottom:1px solid #334155;box-sizing:border-box;">
               ثانياً: بيانات التقييم التفصيلية لكل مقيم (خلايا مقسمة — كل مقيم في صف مستقل)
@@ -406,7 +425,7 @@ function buildMergedTableBlockHtml(params: {
       }
       ${
         summarySpecs.length > 0
-          ? `<th colspan="${summarySpecs.length}" style="padding:6px 8px;text-align:center;background:${palette.summaryHeaderBg};color:#FEF3C7;font-size:11px;font-weight:900;border-left:none;border-bottom:1px solid #334155;box-sizing:border-box;">
+          ? `<th colspan="${summarySpecs.length}" style="padding:6px 8px;text-align:center;background:${palette.summaryHeaderBg};color:#FEF3C7;font-size:${groupFont};font-weight:900;border-left:none;border-bottom:1px solid #334155;box-sizing:border-box;">
               ثالثاً: خلاصة المتوسطات والدرجة النهائية المعتمدة (خلايا مدمجة لكل متسابق)
             </th>`
           : ''
@@ -439,10 +458,10 @@ function buildMergedTableBlockHtml(params: {
         if (spec.colKey === 'averageScore') color = '#FDE68A';
       }
 
-      const align = spec.align || 'center';
-      const pad = align === 'right' ? '5px 4px' : '5px 2px';
-      const fs = spec.fontSize || '9.5px';
-      return `<th style="padding:${pad};text-align:${align};background:${bg};color:${color};border-left:${leftBorder};border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:${fs};line-height:1.2;">${spec.labelHtml}</th>`;
+      const align = centerLoneCol ? 'center' : spec.align || 'center';
+      const pad = boostTypography ? '7px 8px' : align === 'right' ? '5px 4px' : '5px 2px';
+      const fs = boostTypography ? subHdrFontDefault : spec.fontSize || '9.5px';
+      return `<th style="padding:${pad};text-align:${align};background:${bg};color:${color};border-left:${leftBorder};border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:${fs};line-height:1.25;">${spec.labelHtml}</th>`;
     })
     .join('');
 
@@ -580,15 +599,15 @@ function buildMergedTableBlockHtml(params: {
                 : '1px solid #93C5FD';
 
               if (spec.colKey === 'evName') {
-                return `<td style="padding:4px 4px;text-align:right;vertical-align:middle;background:${evRowBg};color:#1E3A8A;font-weight:800;border-left:${leftBorder};border-bottom:${bottomBorder};box-sizing:border-box;overflow:hidden;word-wrap:break-word;font-size:10px;">${escapeHtml(evName)}</td>`;
+                return `<td style="padding:${cellPad};text-align:right;vertical-align:middle;background:${evRowBg};color:#1E3A8A;font-weight:800;border-left:${leftBorder};border-bottom:${bottomBorder};box-sizing:border-box;overflow:hidden;word-wrap:break-word;font-size:${cellFont};">${escapeHtml(evName)}</td>`;
               }
               if (spec.colKey === 'evDate') {
-                return `<td style="padding:4px 2px;text-align:center;vertical-align:middle;background:${evRowBg};color:#1E3A8A;font-weight:700;border-left:${leftBorder};border-bottom:${bottomBorder};box-sizing:border-box;font-size:9px;white-space:nowrap;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;white-space:nowrap;">${escapeHtml(evEvalDateShort)}</span></td>`;
+                return `<td style="padding:${cellPad};text-align:center;vertical-align:middle;background:${evRowBg};color:#1E3A8A;font-weight:700;border-left:${leftBorder};border-bottom:${bottomBorder};box-sizing:border-box;font-size:${boostTypography ? '11px' : '9px'};white-space:nowrap;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;white-space:nowrap;">${escapeHtml(evEvalDateShort)}</span></td>`;
               }
               if (spec.colKey === 'evSeg') {
                 const segIdx = spec.segIdx ?? 0;
                 if (segIdx >= (r.segmentsCount || maxSegments)) {
-                  return `<td style="padding:4px 2px;text-align:center;vertical-align:middle;background:${evRowBg};color:#94A3B8;border-left:${leftBorder};border-bottom:${bottomBorder};box-sizing:border-box;font-size:10px;">—</td>`;
+                  return `<td style="padding:4px 2px;text-align:center;vertical-align:middle;background:${evRowBg};color:#94A3B8;border-left:${leftBorder};border-bottom:${bottomBorder};box-sizing:border-box;font-size:${cellFont};">—</td>`;
                 }
                 const foundSeg = ev
                   ? (ev.segments || []).find(
@@ -603,10 +622,10 @@ function buildMergedTableBlockHtml(params: {
                     ? String(foundSeg.score ?? 0)
                     : '-'
                   : '-';
-                return `<td style="padding:4px 2px;text-align:center;vertical-align:middle;background:${evRowBg};color:#1E3A8A;font-weight:800;border-left:${leftBorder};border-bottom:${bottomBorder};box-sizing:border-box;font-size:10px;">${escapeHtml(valStr)}</td>`;
+                return `<td style="padding:4px 2px;text-align:center;vertical-align:middle;background:${evRowBg};color:#1E3A8A;font-weight:800;border-left:${leftBorder};border-bottom:${bottomBorder};box-sizing:border-box;font-size:${cellFont};">${escapeHtml(valStr)}</td>`;
               }
               if (spec.colKey === 'evDeduction') {
-                return `<td style="padding:4px 2px;text-align:center;vertical-align:middle;background:${evRowBg};color:#BE123C;font-weight:800;border-left:${leftBorder};border-bottom:${bottomBorder};box-sizing:border-box;font-size:10px;">${escapeHtml(evDeduction)}</td>`;
+                return `<td style="padding:${cellPad};text-align:center;vertical-align:middle;background:${evRowBg};color:#BE123C;font-weight:800;border-left:${leftBorder};border-bottom:${bottomBorder};box-sizing:border-box;font-size:${cellFont};">${escapeHtml(evDeduction)}</td>`;
               }
               if (spec.colKey === 'evScore') {
                 const scStr = ev
@@ -614,7 +633,7 @@ function buildMergedTableBlockHtml(params: {
                     ? 'غير حافظ (0)'
                     : escapeHtml(ev.totalScore)
                   : 'لم يقيم';
-                return `<td style="padding:4px 2px;text-align:center;vertical-align:middle;background:${evScoreBg};color:#0C4A6E;font-weight:900;border-left:${leftBorder};border-bottom:${bottomBorder};box-sizing:border-box;font-size:10px;">${scStr}</td>`;
+                return `<td style="padding:${cellPad};text-align:center;vertical-align:middle;background:${evScoreBg};color:#0C4A6E;font-weight:900;border-left:${leftBorder};border-bottom:${bottomBorder};box-sizing:border-box;font-size:${cellFont};">${scStr}</td>`;
               }
               return `<td style="padding:4px 4px;text-align:right;vertical-align:middle;background:${evRowBg};color:#334155;font-weight:700;border-left:${leftBorder};border-bottom:${bottomBorder};box-sizing:border-box;overflow:hidden;word-wrap:break-word;font-size:9.5px;">${escapeHtml(ev?.notes ? String(ev.notes).trim() : '-')}</td>`;
             }
@@ -627,64 +646,228 @@ function buildMergedTableBlockHtml(params: {
               ? '2px solid #0F172A'
               : '1px solid #CBD5E1';
 
+            const nameAlign = centerLoneCol ? 'center' : 'right';
+
             switch (spec.colKey) {
               case 'serial':
-                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#475569;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:10px;">${sIdx + 1}</td>`;
+                return `<td rowspan="${spanCount}" style="padding:${cellPad};text-align:center;vertical-align:middle;background:${studentBg};color:#475569;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:${cellFont};">${sIdx + 1}</td>`;
               case 'rankInLevel':
-                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${rankBg};color:${rankColor};font-weight:900;border-left:${leftBorder};${mergedCellStyle}font-size:10px;">${escapeHtml(rankText)}</td>`;
+                return `<td rowspan="${spanCount}" style="padding:${cellPad};text-align:center;vertical-align:middle;background:${rankBg};color:${rankColor};font-weight:900;border-left:${leftBorder};${mergedCellStyle}font-size:${cellFont};">${escapeHtml(rankText)}</td>`;
               case 'overallRank':
-                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:10px;">${escapeHtml(overallRankText)}</td>`;
+                return `<td rowspan="${spanCount}" style="padding:${cellPad};text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:${cellFont};">${escapeHtml(overallRankText)}</td>`;
               case 'requestNumber':
-                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:700;border-left:${leftBorder};${mergedCellStyle}font-size:9px;white-space:nowrap;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;white-space:nowrap;">${escapeHtml(r.participant?.requestNumber || '-')}</span></td>`;
+                return `<td rowspan="${spanCount}" style="padding:${cellPad};text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:700;border-left:${leftBorder};${mergedCellStyle}font-size:${boostTypography ? '11px' : '9px'};white-space:nowrap;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;white-space:nowrap;">${escapeHtml(r.participant?.requestNumber || '-')}</span></td>`;
               case 'name':
-                return `<td rowspan="${spanCount}" style="padding:4px 5px;text-align:right;vertical-align:middle;background:${studentBg};color:#0F172A;font-weight:900;border-left:${leftBorder};${mergedCellStyle}font-size:10.5px;">${escapeHtml(r.participant?.name || '-')}</td>`;
+                return `<td rowspan="${spanCount}" style="padding:${boostTypography ? '6px 10px' : '4px 5px'};text-align:${nameAlign};vertical-align:middle;background:${studentBg};color:#0F172A;font-weight:900;border-left:${leftBorder};${mergedCellStyle}font-size:${nameFont};">${escapeHtml(r.participant?.name || '-')}</td>`;
               case 'civilId':
-                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:700;border-left:${leftBorder};${mergedCellStyle}font-size:9.5px;white-space:nowrap;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;">${escapeHtml(r.participant?.civilId || '-')}</span></td>`;
+                return `<td rowspan="${spanCount}" style="padding:${cellPad};text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:700;border-left:${leftBorder};${mergedCellStyle}font-size:${boostTypography ? '11px' : '9.5px'};white-space:nowrap;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;">${escapeHtml(r.participant?.civilId || '-')}</span></td>`;
               case 'phone':
-                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:700;border-left:${leftBorder};${mergedCellStyle}font-size:9.5px;white-space:nowrap;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;">${escapeHtml(r.participant?.phone || '-')}</span></td>`;
+                return `<td rowspan="${spanCount}" style="padding:${cellPad};text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:700;border-left:${leftBorder};${mergedCellStyle}font-size:${boostTypography ? '11px' : '9.5px'};white-space:nowrap;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;">${escapeHtml(r.participant?.phone || '-')}</span></td>`;
               case 'gender':
-                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:700;border-left:${leftBorder};${mergedCellStyle}font-size:10px;">${escapeHtml(r.participant?.gender || '-')}</td>`;
+                return `<td rowspan="${spanCount}" style="padding:${cellPad};text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:700;border-left:${leftBorder};${mergedCellStyle}font-size:${cellFont};">${escapeHtml(r.participant?.gender || '-')}</td>`;
               case 'wilayat':
-                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#0F172A;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:10px;">${escapeHtml(r.participant?.wilayat || '-')}</td>`;
+                return `<td rowspan="${spanCount}" style="padding:${cellPad};text-align:center;vertical-align:middle;background:${studentBg};color:#0F172A;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:${cellFont};">${escapeHtml(r.participant?.wilayat || '-')}</td>`;
               case 'level':
-                return `<td rowspan="${spanCount}" style="padding:4px 4px;text-align:right;vertical-align:middle;background:#EEF2FF;color:#312E81;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:9.5px;">${escapeHtml(r.level?.name || '-')}</td>`;
+                return `<td rowspan="${spanCount}" style="padding:${cellPad};text-align:right;vertical-align:middle;background:#EEF2FF;color:#312E81;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:${boostTypography ? '11.5px' : '9.5px'};">${escapeHtml(r.level?.name || '-')}</td>`;
               case 'juzsOrSurahs':
                 return `<td rowspan="${spanCount}" style="padding:4px 4px;text-align:right;vertical-align:middle;background:#F0FDF4;color:#065F46;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:9.5px;">${escapeHtml(formatJuzsDisplay(r.participant?.juzsOrSurahs || r.level?.juzsOrSurahs || ''))}</td>`;
               case 'registrationDate':
-                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#475569;font-weight:700;border-left:${leftBorder};${mergedCellStyle}font-size:9px;white-space:nowrap;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;white-space:nowrap;">${escapeHtml(regDateShort)}</span></td>`;
+                return `<td rowspan="${spanCount}" style="padding:${cellPad};text-align:center;vertical-align:middle;background:${studentBg};color:#475569;font-weight:700;border-left:${leftBorder};${mergedCellStyle}font-size:${boostTypography ? '11px' : '9px'};white-space:nowrap;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;white-space:nowrap;">${escapeHtml(regDateShort)}</span></td>`;
               case 'maxScore':
-                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#0F172A;font-weight:900;border-left:${leftBorder};${mergedCellStyle}font-size:10px;">${escapeHtml(r.maxScore ?? 100)}</td>`;
+                return `<td rowspan="${spanCount}" style="padding:${cellPad};text-align:center;vertical-align:middle;background:${studentBg};color:#0F172A;font-weight:900;border-left:${leftBorder};${mergedCellStyle}font-size:${cellFont};">${escapeHtml(r.maxScore ?? 100)}</td>`;
               case 'avgSeg': {
                 const segIdx = spec.segIdx ?? 0;
                 if (segIdx >= (r.segmentsCount || maxSegments)) {
-                  return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:#94A3B8;border-left:${leftBorder};${mergedCellStyle}font-size:10px;">—</td>`;
+                  return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:#94A3B8;border-left:${leftBorder};${mergedCellStyle}font-size:${cellFont};">—</td>`;
                 }
                 const avgVal = r.isUnmemorized ? 0 : r.segmentAverages?.[segIdx] ?? '-';
-                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:#065F46;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:10px;">${escapeHtml(avgVal)}</td>`;
+                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:#065F46;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:${cellFont};">${escapeHtml(avgVal)}</td>`;
               }
               case 'evaluatorsCount':
-                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:#065F46;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:10px;">${escapeHtml(r.evaluationsCount ?? 0)}</td>`;
+                return `<td rowspan="${spanCount}" style="padding:${cellPad};text-align:center;vertical-align:middle;background:${summaryBg};color:#065F46;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:${cellFont};">${escapeHtml(r.evaluationsCount ?? 0)}</td>`;
               case 'highestEvalScore':
-                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:#065F46;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:10px;">${escapeHtml(r.highestEvalScore !== null && r.highestEvalScore !== undefined ? r.highestEvalScore : '-')}</td>`;
+                return `<td rowspan="${spanCount}" style="padding:${cellPad};text-align:center;vertical-align:middle;background:${summaryBg};color:#065F46;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:${cellFont};">${escapeHtml(r.highestEvalScore !== null && r.highestEvalScore !== undefined ? r.highestEvalScore : '-')}</td>`;
               case 'lowestEvalScore':
-                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:#78350F;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:10px;">${escapeHtml(r.lowestEvalScore !== null && r.lowestEvalScore !== undefined ? r.lowestEvalScore : '-')}</td>`;
+                return `<td rowspan="${spanCount}" style="padding:${cellPad};text-align:center;vertical-align:middle;background:${summaryBg};color:#78350F;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:${cellFont};">${escapeHtml(r.lowestEvalScore !== null && r.lowestEvalScore !== undefined ? r.lowestEvalScore : '-')}</td>`;
               case 'evalSpread':
-                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:${r.evalSpread > 5 ? '#BE123C' : '#065F46'};font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:10px;">${escapeHtml(r.evaluationsCount > 1 ? r.evalSpread : '-')}</td>`;
+                return `<td rowspan="${spanCount}" style="padding:${cellPad};text-align:center;vertical-align:middle;background:${summaryBg};color:${r.evalSpread > 5 ? '#BE123C' : '#065F46'};font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:${cellFont};">${escapeHtml(r.evaluationsCount > 1 ? r.evalSpread : '-')}</td>`;
               case 'totalDeductions':
-                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${r.totalDeductions > 0 ? '#FFF1F2' : summaryBg};color:#BE123C;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:10px;">${escapeHtml(r.isUnmemorized ? r.maxScore : r.totalDeductions !== null && r.totalDeductions !== undefined ? r.totalDeductions : '-')}</td>`;
+                return `<td rowspan="${spanCount}" style="padding:${cellPad};text-align:center;vertical-align:middle;background:${r.totalDeductions > 0 ? '#FFF1F2' : summaryBg};color:#BE123C;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:${cellFont};">${escapeHtml(r.isUnmemorized ? r.maxScore : r.totalDeductions !== null && r.totalDeductions !== undefined ? r.totalDeductions : '-')}</td>`;
               case 'averageScore':
-                return `<td rowspan="${spanCount}" style="padding:4px 3px;text-align:center;vertical-align:middle;background:${r.isUnmemorized ? '#FFE4E6' : '#FEF3C7'};color:${r.isUnmemorized ? '#9F1239' : '#78350F'};font-weight:900;border-left:${leftBorder};${mergedCellStyle}font-size:10.5px;">${escapeHtml(r.isUnmemorized ? 'غير حافظ (0)' : r.averageScore !== null && r.averageScore !== undefined ? r.averageScore : 'لم يقيم')}</td>`;
+                return `<td rowspan="${spanCount}" style="padding:${cellPad};text-align:center;vertical-align:middle;background:${r.isUnmemorized ? '#FFE4E6' : '#FEF3C7'};color:${r.isUnmemorized ? '#9F1239' : '#78350F'};font-weight:900;border-left:${leftBorder};${mergedCellStyle}font-size:${boostTypography ? '12.5px' : '10.5px'};">${escapeHtml(r.isUnmemorized ? 'غير حافظ (0)' : r.averageScore !== null && r.averageScore !== undefined ? r.averageScore : 'لم يقيم')}</td>`;
               case 'percentage':
-                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:#065F46;font-weight:900;border-left:${leftBorder};${mergedCellStyle}font-size:10px;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;">${escapeHtml(r.percentage !== null && r.percentage !== undefined && !r.isUnmemorized ? `${r.percentage}%` : '-')}</span></td>`;
+                return `<td rowspan="${spanCount}" style="padding:${cellPad};text-align:center;vertical-align:middle;background:${summaryBg};color:#065F46;font-weight:900;border-left:${leftBorder};${mergedCellStyle}font-size:${cellFont};"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;">${escapeHtml(r.percentage !== null && r.percentage !== undefined && !r.isUnmemorized ? `${r.percentage}%` : '-')}</span></td>`;
               case 'grade':
               default:
-                return `<td rowspan="${spanCount}" style="padding:4px 3px;text-align:center;vertical-align:middle;background:${gradeBg};color:${gradeFg};font-weight:900;border-left:${leftBorder};${mergedCellStyle}font-size:9.5px;">${escapeHtml(gradeLabel)}</td>`;
+                return `<td rowspan="${spanCount}" style="padding:${cellPad};text-align:center;vertical-align:middle;background:${gradeBg};color:${gradeFg};font-weight:900;border-left:${leftBorder};${mergedCellStyle}font-size:${boostTypography ? '11.5px' : '9.5px'};">${escapeHtml(gradeLabel)}</td>`;
             }
           })
           .join('');
 
         rowsHtml += `<tr>${cellsHtml}</tr>`;
       });
+    });
+
+    if (fillerRowsCount > 0) {
+      for (let f = 0; f < fillerRowsCount; f++) {
+        const fillerCells = specs
+          .map((_, colIdx) => {
+            const isLastCol = colIdx === specs.length - 1;
+            const leftBorder = isLastCol ? 'none' : '1px solid #E2E8F0';
+            return `<td style="padding:${cellPad};text-align:center;vertical-align:middle;background:#F8FAFC;color:transparent;border-left:${leftBorder};border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:${nameFont};user-select:none;">—</td>`;
+          })
+          .join('');
+        rowsHtml += `<tr>${fillerCells}</tr>`;
+      }
+    }
+  }
+
+  return `
+    <table style="width:${tableWidthPx}px;border-collapse:separate;border-spacing:0;table-layout:fixed;direction:rtl;${
+    withOuterBorder ? 'border:2px solid #0F172A;' : 'border:none;'
+  }box-sizing:border-box;">
+      ${colgroupHtml}
+      <thead>
+        ${groupRowHtml}
+        <tr style="background:#1E293B;color:#FFFFFF;font-weight:900;font-size:${subHdrFontDefault};line-height:1.25;">
+          ${subHeadersHtml}
+        </tr>
+      </thead>
+      <tbody>
+        ${rowsHtml}
+      </tbody>
+    </table>
+  `;
+}
+
+function buildMergedTableBlockHtml(params: {
+  block: MergedTableBlock;
+  visibleColumns?: string[];
+  getEvaluatorName: (evaluatorId: number, fallbackName?: string) => string;
+  formatJuzsDisplay: (raw?: string) => string;
+}): string {
+  const { block, visibleColumns, getEvaluatorName, formatJuzsDisplay } = params;
+  const {
+    sectionTitle,
+    sectionSubtitle,
+    pageResults,
+    startIndex,
+    maxSegments,
+    palette,
+  } = block;
+
+  const { specs: baseSpecs, widths: baseWidths, hasEvalGroup } = buildMergedColSpecs(
+    maxSegments,
+    visibleColumns
+  );
+  const hasWideCol = baseSpecs.some(
+    s => s.colKey === 'juzsOrSurahs' || s.colKey === 'evNotes'
+  );
+  const useDualColumn =
+    !hasEvalGroup &&
+    baseSpecs.length <= 4 &&
+    !hasWideCol &&
+    pageResults.length >= 2;
+  const useCenteredCard = !useDualColumn && baseSpecs.length <= 5;
+
+  let bodyHtml = '';
+
+  if (useDualColumn) {
+    const halfWidthPx = 817; // 817 + 2px divider + 817 = 1636px
+    const { specs, widths } = buildMergedColSpecs(
+      maxSegments,
+      visibleColumns,
+      halfWidthPx
+    );
+    const mid = Math.ceil(pageResults.length / 2);
+    const rightRows = pageResults.slice(0, mid);
+    const leftRows = pageResults.slice(mid);
+    const fillerCount = Math.max(0, rightRows.length - leftRows.length);
+
+    const rightTable = renderSingleMergedTableHtml({
+      specs,
+      widths,
+      hasEvalGroup: false,
+      tableWidthPx: halfWidthPx,
+      withOuterBorder: false,
+      pageResults: rightRows,
+      startIndex,
+      maxSegments,
+      palette,
+      boostTypography: true,
+      getEvaluatorName,
+      formatJuzsDisplay,
+    });
+
+    const leftTable = renderSingleMergedTableHtml({
+      specs,
+      widths,
+      hasEvalGroup: false,
+      tableWidthPx: halfWidthPx,
+      withOuterBorder: false,
+      pageResults: leftRows,
+      startIndex: startIndex + mid,
+      maxSegments,
+      palette,
+      boostTypography: true,
+      fillerRowsCount: fillerCount,
+      getEvaluatorName,
+      formatJuzsDisplay,
+    });
+
+    bodyHtml = `
+      <div style="width:1636px;display:grid;grid-template-columns:${halfWidthPx}px ${halfWidthPx}px;border:2px solid #0F172A;border-top:none;box-sizing:border-box;background:#FFFFFF;direction:rtl;">
+        <div style="border-left:2px solid #0F172A;box-sizing:border-box;overflow:hidden;">
+          ${rightTable}
+        </div>
+        <div style="box-sizing:border-box;overflow:hidden;">
+          ${leftTable}
+        </div>
+      </div>
+    `;
+  } else if (useCenteredCard) {
+    const compactWidthPx = Math.min(1600, Math.max(680, baseSpecs.length * 240));
+    const { specs, widths } = buildMergedColSpecs(
+      maxSegments,
+      visibleColumns,
+      compactWidthPx
+    );
+    const innerTable = renderSingleMergedTableHtml({
+      specs,
+      widths,
+      hasEvalGroup,
+      tableWidthPx: compactWidthPx,
+      withOuterBorder: false,
+      pageResults,
+      startIndex,
+      maxSegments,
+      palette,
+      boostTypography: true,
+      getEvaluatorName,
+      formatJuzsDisplay,
+    });
+
+    bodyHtml = `
+      <div style="width:1636px;background:#F8FAFC;border:2px solid #0F172A;border-top:1px solid #CBD5E1;padding:14px 18px;box-sizing:border-box;">
+        <div style="width:${compactWidthPx}px;margin:0 auto;border:2px solid #0F172A;border-radius:8px;overflow:hidden;background:#FFFFFF;box-shadow:0 1px 4px rgba(15,23,42,0.06);">
+          ${innerTable}
+        </div>
+      </div>
+    `;
+  } else {
+    bodyHtml = renderSingleMergedTableHtml({
+      specs: baseSpecs,
+      widths: baseWidths,
+      hasEvalGroup,
+      tableWidthPx: 1636,
+      withOuterBorder: true,
+      pageResults,
+      startIndex,
+      maxSegments,
+      palette,
+      boostTypography: false,
+      getEvaluatorName,
+      formatJuzsDisplay,
     });
   }
 
@@ -696,18 +879,7 @@ function buildMergedTableBlockHtml(params: {
       <div style="background:${palette.subBannerBg};color:${palette.subBannerText};padding:5px 14px;text-align:center;font-size:11px;font-weight:800;border:2px solid #0F172A;border-bottom:none;">
         ${escapeHtml(sectionSubtitle)}
       </div>
-      <table style="width:1636px;border-collapse:separate;border-spacing:0;table-layout:fixed;direction:rtl;border:2px solid #0F172A;box-sizing:border-box;">
-        ${colgroupHtml}
-        <thead>
-          ${groupRowHtml}
-          <tr style="background:#1E293B;color:#FFFFFF;font-weight:900;font-size:9.5px;line-height:1.25;">
-            ${subHeadersHtml}
-          </tr>
-        </thead>
-        <tbody>
-          ${rowsHtml}
-        </tbody>
-      </table>
+      ${bodyHtml}
     </div>
   `;
 }
@@ -937,7 +1109,13 @@ export async function exportComprehensiveWorkbookStylePdf(
   const pageHtmlList: string[] = [];
   let globalPageNumber = 1;
 
-  const { hasEvalGroup } = buildMergedColSpecs(3, visibleColumns);
+  const { specs: initialSpecs, hasEvalGroup } = buildMergedColSpecs(3, visibleColumns);
+  const isDualCapable =
+    !hasEvalGroup &&
+    initialSpecs.length <= 4 &&
+    !initialSpecs.some(s => s.colKey === 'juzsOrSurahs');
+  const maxRowsPerChunk = isDualCapable ? 28 : 14;
+  const maxSinglePackRows = isDualCapable ? 26 : 13;
 
   // 1. أقسام المستويات (مع احترام الترتيب وعدد الأوائل)
   const levels: CompetitionLevel[] = comp.levels || [];
@@ -1026,8 +1204,9 @@ export async function exportComprehensiveWorkbookStylePdf(
     };
 
     preparedSections.forEach(sec => {
-      const weightCost = 4 + sec.totalSubRows;
-      if (sec.totalSubRows <= 13 && packedWeight + weightCost <= 17) {
+      const visualRows = isDualCapable ? Math.ceil(sec.totalSubRows / 2) : sec.totalSubRows;
+      const weightCost = 4 + visualRows;
+      if (sec.totalSubRows <= maxSinglePackRows && packedWeight + weightCost <= 17) {
         packedBlocks.push({
           sectionTitle: sec.sectionTitle,
           sectionSubtitle: sec.sectionSubtitle,
@@ -1041,7 +1220,7 @@ export async function exportComprehensiveWorkbookStylePdf(
         });
         packedNames.push(sec.level.name);
         packedWeight += weightCost;
-      } else if (sec.totalSubRows <= 13) {
+      } else if (sec.totalSubRows <= maxSinglePackRows) {
         flushPackedSheet();
         packedBlocks.push({
           sectionTitle: sec.sectionTitle,
@@ -1058,7 +1237,7 @@ export async function exportComprehensiveWorkbookStylePdf(
         packedWeight = weightCost;
       } else {
         flushPackedSheet();
-        const chunks = chunkResultsBySubRows(sec.levelResults, 14, hasEvalGroup);
+        const chunks = chunkResultsBySubRows(sec.levelResults, maxRowsPerChunk, hasEvalGroup);
         let runningIdx = 0;
         chunks.forEach((chunk, chunkIdx) => {
           pageHtmlList.push(
@@ -1096,7 +1275,7 @@ export async function exportComprehensiveWorkbookStylePdf(
   } else {
     // الافتراضي: كل مستوى يبدأ في صفحة مستقلة (أو أكثر إذا تعددت أسماؤه) مع الترويسة الرسمية
     preparedSections.forEach(sec => {
-      const chunks = chunkResultsBySubRows(sec.levelResults, 14, hasEvalGroup);
+      const chunks = chunkResultsBySubRows(sec.levelResults, maxRowsPerChunk, hasEvalGroup);
       let runningIdx = 0;
       chunks.forEach((chunk, chunkIdx) => {
         pageHtmlList.push(
@@ -1136,7 +1315,7 @@ export async function exportComprehensiveWorkbookStylePdf(
     ...(comp.levels || []).map(l => Number(l.segmentsCount || 3)),
     ...filteredResults.map((r: any) => Number(r.segmentsCount || 3))
   );
-  const allChunks = chunkResultsBySubRows(filteredResults, 14, hasEvalGroup);
+  const allChunks = chunkResultsBySubRows(filteredResults, maxRowsPerChunk, hasEvalGroup);
   const overallTitle = `${comp.name} — الكشف الشامل المدمج العام (جميع المستويات)`;
   const overallSubtitle = `إجمالي المتسابقين بالكشف الشامل: ${filteredResults.length} | كل متسابق في سجل موحد (بيانات المتسابق مدمجة + تقييم كل مقيم في صف مستقل + المتوسطات والدرجة النهائية مدمجة)`;
 
