@@ -51,6 +51,8 @@ export type TopReportSortMode =
   | 'wilayat'
   | 'request_num';
 
+export type TopReportPageBreakMode = 'separate_per_level' | 'fit_multiple';
+
 export interface TopReportColumnDef {
   key: TopReportColumnKey;
   label: string;
@@ -596,9 +598,21 @@ function buildTopLevelSectionHtml(params: {
   colDefs: TopReportColumnDef[];
   rowsSlice: any[];
   startRowIndex: number;
+  compName?: string;
+  seasonText?: string;
+  showCompactOfficialBar?: boolean;
   getEvaluatorName?: (evaluatorId: number, fallbackName?: string) => string;
 }): string {
-  const { section, colDefs, rowsSlice, startRowIndex, getEvaluatorName } = params;
+  const {
+    section,
+    colDefs,
+    rowsSlice,
+    startRowIndex,
+    compName,
+    seasonText,
+    showCompactOfficialBar = false,
+    getEvaluatorName,
+  } = params;
   const palette = PDF_LEVEL_PALETTES[section.levelIndex % PDF_LEVEL_PALETTES.length];
   const isPartOfMultiPage = startRowIndex > 0;
 
@@ -664,8 +678,19 @@ function buildTopLevelSectionHtml(params: {
     })
     .join('');
 
+  const compactHeaderStrip =
+    showCompactOfficialBar && !isPartOfMultiPage && compName
+      ? `
+        <div style="background:#09152C;color:#FDE68A;padding:5px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:10px;font-weight:800;border-bottom:1px solid rgba(212,175,55,0.45);">
+          <span>${escapeHtml(seasonText || 'الموسم الثالث عشر - لعام 1447 هـ / 2026 م')}</span>
+          <span style="color:#E2E8F0;">${escapeHtml(compName)}</span>
+        </div>
+      `
+      : '';
+
   return `
     <div style="margin-bottom:14px;border:1.5px solid #CBD5E1;border-radius:10px;overflow:hidden;background:#FFFFFF;page-break-inside:avoid;break-inside:avoid;">
+      ${compactHeaderStrip}
       <div style="background:${palette.bannerBg};color:#FFFFFF;padding:8px 12px;display:flex;align-items:center;justify-content:space-between;gap:10px;border-bottom:2px solid #D4AF37;">
         <div style="font-weight:900;font-size:12.5px;color:#FDE68A;">
           ${escapeHtml(section.level.name)}${isPartOfMultiPage ? ' (تابع)' : ''}
@@ -689,7 +714,8 @@ function buildTopLevelSectionHtml(params: {
 /**
  * تصدير تقرير الأوائل المخصص لكل مستوى بملف PDF رسمي عالي الدقة
  * - الأعمدة المختارة فقط، والمستويات مرتبة من الأول للثاني فصاعداً
- * - يدعم الاتجاه العمودي للأعمدة المختصرة (مثل الاسم، المستوى، النتيجة) والأفقي عند زيادة الأعمدة
+ * - يدعم الاتجاه العمودي للأعمدة المختصرة والأفقي عند زيادة الأعمدة
+ * - يدعم خيار فصل كل مستوى في صفحة مستقلة (افتراضي) مع إظهار الترويسة بداية كل مستوى، أو دمج أكثر من مستوى في الصفحة عند اتساعها
  */
 export async function exportTopPerformersPdf(params: {
   comp: Competition;
@@ -697,6 +723,7 @@ export async function exportTopPerformersPdf(params: {
   selectedColumns: TopReportColumnKey[];
   topCount: number | 'all';
   sortMode: TopReportSortMode;
+  pageBreakMode?: TopReportPageBreakMode;
   getEvaluatorName?: (evaluatorId: number, fallbackName?: string) => string;
   onProgress?: (msg: string) => void;
 }) {
@@ -706,6 +733,7 @@ export async function exportTopPerformersPdf(params: {
     selectedColumns,
     topCount,
     sortMode,
+    pageBreakMode = 'separate_per_level',
     getEvaluatorName,
     onProgress,
   } = params;
@@ -714,7 +742,8 @@ export async function exportTopPerformersPdf(params: {
   const isLandscape = colDefs.length > 6;
   const orientation = isLandscape ? 'landscape' : 'portrait';
   const sheetWidthPx = isLandscape ? 1420 : 1040;
-  const maxRowsPerPage = isLandscape ? 19 : 25;
+  const maxRowsFirstOfficialPage = isLandscape ? 16 : 20;
+  const maxRowsRegularPage = isLandscape ? 20 : 25;
 
   const topLabel =
     topCount === 'all'
@@ -734,41 +763,81 @@ export async function exportTopPerformersPdf(params: {
     crestDataUrls,
   });
 
-  // تقسيم الأقسام على الصفحات بحيث لا تنقطع الصفوف أبداً ولا يزيد المحتوى عن ارتفاع الصفحة
   type PageBlock = {
     section: TopLevelSection;
     rowsSlice: any[];
     startRowIndex: number;
   };
-  const pages: PageBlock[][] = [];
-  let currentPage: PageBlock[] = [];
-  let currentWeight = 0;
+  type PreparedPdfPage = {
+    blocks: PageBlock[];
+    showFullOfficialHeader: boolean;
+    levelHeadingForBanner?: string;
+  };
+
+  const pages: PreparedPdfPage[] = [];
 
   if (sections.length === 0) {
-    pages.push([]);
+    pages.push({ blocks: [], showFullOfficialHeader: true });
+  } else if (pageBreakMode === 'separate_per_level') {
+    // الخيار الافتراضي: كل مستوى يبدأ من أول صفحة مستقلة مع إظهار الترويسة الرسمية كاملة في بداية كل مستوى
+    for (const sec of sections) {
+      let offset = 0;
+      let isLevelFirstPage = true;
+      while (offset < sec.rows.length) {
+        const capacity = isLevelFirstPage ? maxRowsFirstOfficialPage : maxRowsRegularPage;
+        const headerWeight = 2;
+        const takeCount = Math.max(1, Math.min(sec.rows.length - offset, capacity - headerWeight));
+
+        pages.push({
+          blocks: [
+            {
+              section: sec,
+              rowsSlice: sec.rows.slice(offset, offset + takeCount),
+              startRowIndex: offset,
+            },
+          ],
+          showFullOfficialHeader: isLevelFirstPage,
+          levelHeadingForBanner: sec.level.name,
+        });
+
+        offset += takeCount;
+        isLevelFirstPage = false;
+      }
+    }
   } else {
+    // الخيار الثاني: عرض أكثر من مستوى في الصفحة الواحدة إذا اتسعت مع ترويسة كاملة بالبداية وشريط ترويسة بداية كل مستوى
+    let currentBlocks: PageBlock[] = [];
+    let currentWeight = 0;
+
+    const flushCurrentPage = () => {
+      if (currentBlocks.length === 0) return;
+      pages.push({
+        blocks: currentBlocks,
+        showFullOfficialHeader: pages.length === 0,
+      });
+      currentBlocks = [];
+      currentWeight = 0;
+    };
+
     for (const sec of sections) {
       let offset = 0;
       while (offset < sec.rows.length) {
-        const headerWeight = 2; // وزن عنوان المستوى + رأس الجدول
-        const availableRows = maxRowsPerPage - currentWeight - headerWeight;
+        const isFirstPageOverall = pages.length === 0;
+        const pageCapacity = isFirstPageOverall ? maxRowsFirstOfficialPage : maxRowsRegularPage;
+        const headerWeight = offset === 0 ? 3 : 2;
+        const availableRows = pageCapacity - currentWeight - headerWeight;
 
-        if (currentPage.length > 0 && availableRows < 2) {
-          pages.push(currentPage);
-          currentPage = [];
-          currentWeight = 0;
+        if (currentBlocks.length > 0 && availableRows < 2) {
+          flushCurrentPage();
           continue;
         }
 
         const takeCount = Math.max(
           1,
-          Math.min(
-            sec.rows.length - offset,
-            maxRowsPerPage - currentWeight - headerWeight
-          )
+          Math.min(sec.rows.length - offset, pageCapacity - currentWeight - headerWeight)
         );
 
-        currentPage.push({
+        currentBlocks.push({
           section: sec,
           rowsSlice: sec.rows.slice(offset, offset + takeCount),
           startRowIndex: offset,
@@ -776,22 +845,21 @@ export async function exportTopPerformersPdf(params: {
         currentWeight += headerWeight + takeCount;
         offset += takeCount;
 
-        if (currentWeight >= maxRowsPerPage - 1 && (offset < sec.rows.length || sec !== sections[sections.length - 1])) {
-          pages.push(currentPage);
-          currentPage = [];
-          currentWeight = 0;
+        if (
+          currentWeight >= pageCapacity - 1 &&
+          (offset < sec.rows.length || sec !== sections[sections.length - 1])
+        ) {
+          flushCurrentPage();
         }
       }
     }
-    if (currentPage.length > 0) {
-      pages.push(currentPage);
-    }
+    flushCurrentPage();
   }
 
   const totalPages = Math.max(1, pages.length);
 
-  const pageHtmlList = pages.map((blocks, pageIdx) => {
-    const isFirstPage = pageIdx === 0;
+  const pageHtmlList = pages.map((page, pageIdx) => {
+    const { blocks, showFullOfficialHeader, levelHeadingForBanner } = page;
     const sectionsHtml =
       blocks.length === 0
         ? `<div style="padding:36px;text-align:center;font-weight:800;font-size:14px;color:#64748B;background:#F8FAFC;border:1.5px dashed #CBD5E1;border-radius:12px;">لا توجد نتائج مُقيّمة مطابقة للتصفية الحالية</div>`
@@ -802,17 +870,20 @@ export async function exportTopPerformersPdf(params: {
                 colDefs,
                 rowsSlice: b.rowsSlice,
                 startRowIndex: b.startRowIndex,
+                compName: comp.name,
+                seasonText: comp.seasonText,
+                showCompactOfficialBar: !showFullOfficialHeader || blocks.length > 1,
                 getEvaluatorName,
               })
             )
             .join('');
 
-    const titleBannerHtml = isFirstPage
+    const titleBannerHtml = showFullOfficialHeader
       ? `
         <div style="background:linear-gradient(270deg,#09152C,#132A52,#09152C);color:#FFFFFF;padding:10px 18px;border-bottom:2px solid #D4AF37;display:flex;align-items:center;justify-content:space-between;gap:12px;">
           <div>
             <div style="font-weight:900;font-size:14px;color:#FDE68A;">${escapeHtml(comp.seasonText || 'الموسم الثالث عشر - لعام 1447 هـ / 2026 م')}</div>
-            <div style="font-weight:800;font-size:12px;color:#E2E8F0;margin-top:2px;">${escapeHtml(comp.name)}</div>
+            <div style="font-weight:800;font-size:12px;color:#E2E8F0;margin-top:2px;">${escapeHtml(comp.name)}${levelHeadingForBanner ? ` — ${escapeHtml(levelHeadingForBanner)}` : ''}</div>
           </div>
           <div style="text-align:left;">
             <div style="font-weight:900;font-size:14px;color:#FFFFFF;">تقرير ${escapeHtml(topLabel)}</div>
@@ -822,7 +893,7 @@ export async function exportTopPerformersPdf(params: {
       `
       : `
         <div style="background:#09152C;color:#FDE68A;padding:7px 16px;border-bottom:2px solid #D4AF37;display:flex;align-items:center;justify-content:space-between;font-size:11.5px;font-weight:900;">
-          <span>${escapeHtml(comp.name)} — تقرير ${escapeHtml(topLabel)}</span>
+          <span>${escapeHtml(comp.name)}${levelHeadingForBanner ? ` — ${escapeHtml(levelHeadingForBanner)} (تابع)` : ` — تقرير ${escapeHtml(topLabel)}`}</span>
           <span style="color:#E2E8F0;">${escapeHtml(sortLabel)}</span>
         </div>
       `;
@@ -830,7 +901,7 @@ export async function exportTopPerformersPdf(params: {
     return `
       <div class="pdf-top-sheet" dir="rtl" style="width:${sheetWidthPx}px;background:#FFFFFF;padding:14px 18px;box-sizing:border-box;font-family:'Tajawal','Cairo',sans-serif;direction:rtl;">
         <div style="border-radius:10px;overflow:hidden;border:1.5px solid #D4AF37;margin-bottom:12px;">
-          ${isFirstPage ? crestBannerHtml : ''}
+          ${showFullOfficialHeader ? crestBannerHtml : ''}
           ${titleBannerHtml}
         </div>
         ${sectionsHtml}

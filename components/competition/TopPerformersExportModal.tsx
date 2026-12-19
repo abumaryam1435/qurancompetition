@@ -26,6 +26,7 @@ import {
   TOP_REPORT_COLUMN_DEFS,
   TOP_REPORT_SORT_OPTIONS,
   TopReportColumnKey,
+  TopReportPageBreakMode,
   TopReportSortMode,
 } from '../../utils/topPerformersReportExport';
 
@@ -39,6 +40,7 @@ interface TopPerformersExportModalProps {
   initialTopCount?: number | 'all';
   initialSortMode?: TopReportSortMode;
   initialColumns?: TopReportColumnKey[];
+  initialPageBreakMode?: TopReportPageBreakMode;
 }
 
 export const TopPerformersExportModal: React.FC<TopPerformersExportModalProps> = ({
@@ -51,6 +53,7 @@ export const TopPerformersExportModal: React.FC<TopPerformersExportModalProps> =
   initialTopCount,
   initialSortMode = 'score_desc',
   initialColumns = DEFAULT_TOP_REPORT_COLUMNS,
+  initialPageBreakMode = 'separate_per_level',
 }) => {
   const resolvedInitialTop: number | 'all' = initialTopCount ?? 5;
   const [topCountMode, setTopCountMode] = useState<'custom' | 'all'>(
@@ -62,6 +65,9 @@ export const TopPerformersExportModal: React.FC<TopPerformersExportModalProps> =
   const [sortMode, setSortMode] = useState<TopReportSortMode>(initialSortMode);
   const [selectedColumns, setSelectedColumns] = useState<TopReportColumnKey[]>(
     initialColumns.length > 0 ? initialColumns : DEFAULT_TOP_REPORT_COLUMNS
+  );
+  const [pageBreakMode, setPageBreakMode] = useState<TopReportPageBreakMode>(
+    initialPageBreakMode
   );
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [pdfProgress, setPdfProgress] = useState('');
@@ -139,6 +145,7 @@ export const TopPerformersExportModal: React.FC<TopPerformersExportModalProps> =
         selectedColumns: activeColDefs.map(c => c.key),
         topCount: effectiveTopCount,
         sortMode,
+        pageBreakMode,
         getEvaluatorName,
         onProgress: msg => setPdfProgress(msg),
       });
@@ -381,6 +388,88 @@ export const TopPerformersExportModal: React.FC<TopPerformersExportModalProps> =
                   </button>
                 ))}
               </div>
+            </div>
+          </div>
+
+          {/* 1-ب. خيار فصل كل مستوى في صفحة مستقلة أو دمج المستويات بالصفحة إذا اتسعت */}
+          <div className="p-3.5 sm:p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border-2 border-slate-200 dark:border-slate-700 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs sm:text-sm font-black text-slate-900 dark:text-white">
+                توزيع المستويات في صفحات ملف الـ PDF (مع إظهار الترويسة بداية كل مستوى)
+              </span>
+              <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-[10px] font-black">
+                {pageBreakMode === 'separate_per_level' ? 'كل مستوى بصفحة (افتراضي)' : 'أكثر من مستوى بالصفحة'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setPageBreakMode('separate_per_level')}
+                className={`min-h-[48px] p-2.5 rounded-xl border-2 text-right transition cursor-pointer flex items-center justify-between gap-2 ${
+                  pageBreakMode === 'separate_per_level'
+                    ? 'bg-[#09152C] text-amber-300 border-amber-400 shadow-sm'
+                    : 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-amber-400'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="font-black text-xs leading-snug">
+                    كل مستوى في صفحة (أو أكثر) مستقلة — افتراضي
+                  </div>
+                  <div
+                    className={`text-[10px] font-bold mt-0.5 ${
+                      pageBreakMode === 'separate_per_level'
+                        ? 'text-blue-100/90'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    يبدأ كل مستوى من أول الصفحة مع الترويسة الرسمية كاملة في بدايته
+                  </div>
+                </div>
+                <span
+                  className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 border ${
+                    pageBreakMode === 'separate_per_level'
+                      ? 'bg-amber-400 text-[#09152C] border-amber-300'
+                      : 'border-slate-300 dark:border-slate-600 text-transparent'
+                  }`}
+                >
+                  <Check size={12} strokeWidth={3} />
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPageBreakMode('fit_multiple')}
+                className={`min-h-[48px] p-2.5 rounded-xl border-2 text-right transition cursor-pointer flex items-center justify-between gap-2 ${
+                  pageBreakMode === 'fit_multiple'
+                    ? 'bg-emerald-700 text-white border-emerald-600 shadow-sm'
+                    : 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-500'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="font-black text-xs leading-snug">
+                    عرض أكثر من مستوى في الصفحة إذا اتسعت
+                  </div>
+                  <div
+                    className={`text-[10px] font-bold mt-0.5 ${
+                      pageBreakMode === 'fit_multiple'
+                        ? 'text-emerald-100'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    يدمج المستويات المتقاربة في صفحة واحدة عند توفر مساحة مع ترويسة لكل مستوى
+                  </div>
+                </div>
+                <span
+                  className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 border ${
+                    pageBreakMode === 'fit_multiple'
+                      ? 'bg-white text-emerald-700 border-white'
+                      : 'border-slate-300 dark:border-slate-600 text-transparent'
+                  }`}
+                >
+                  <Check size={12} strokeWidth={3} />
+                </span>
+              </button>
             </div>
           </div>
 

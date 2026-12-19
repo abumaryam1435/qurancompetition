@@ -405,6 +405,7 @@ export function createComprehensiveMergedSheet(
     titleBanner?: string;
     subtitleBanner?: string;
     maxSegmentsCount?: number;
+    visibleColumns?: string[];
     getEvaluatorName: (evaluatorId: number, fallbackName?: string) => string;
     formatJuzsDisplay: (raw?: string) => string;
   }
@@ -414,6 +415,35 @@ export function createComprehensiveMergedSheet(
     options.maxSegmentsCount || 3,
     ...results.map(r => Number(r.segmentsCount || 3))
   );
+
+  const hasFilter = Array.isArray(options.visibleColumns);
+  const visibleSet = new Set(
+    hasFilter && options.visibleColumns!.length > 0
+      ? options.visibleColumns!
+      : [
+          'rankInLevel',
+          'overallRank',
+          'requestNumber',
+          'name',
+          'civilId',
+          'phone',
+          'wilayat',
+          'gender',
+          'level',
+          'juzsOrSurahs',
+          'registrationDate',
+          'evaluatorsCount',
+          'evaluatorScores',
+          'segmentAverages',
+          'evalDate',
+          'maxScore',
+          'deductions',
+          'averageScore',
+          'percentage',
+          'grade',
+        ]
+  );
+  const isCol = (k: string) => visibleSet.has(k);
 
   const formatEvalDateForExcel = (ts?: number | string | null): string => {
     if (ts === null || ts === undefined || ts === '') return '-';
@@ -427,63 +457,126 @@ export function createComprehensiveMergedSheet(
     return `${yyyy}-${mm}-${dd}`;
   };
 
+  interface MergedColSpec {
+    group: 'student' | 'eval' | 'summary';
+    header: string;
+    width: number;
+    colKey: string;
+    segIdx?: number;
+  }
+
+  const colSpecs: MergedColSpec[] = [];
+
   // المجموعة 1: بيانات المتسابق (مدمجة عمودياً لكل متسابق)
-  const studentHeaders = [
-    'م',
-    'المركز بالمستوى',
-    'الترتيب العام',
-    'رقم الطلب',
-    'الاسم الكامل',
-    'الرقم المدني',
-    'رقم الهاتف',
-    'الجنس',
-    'الولاية',
-    'مستوى المشاركة',
-    'المقرر / الأجزاء',
-    'تاريخ التسجيل',
-    'الدرجة العظمى',
+  const g1Defs: { key: string; header: string; width: number }[] = [
+    { key: 'rankInLevel', header: 'المركز بالمستوى', width: 13 },
+    { key: 'overallRank', header: 'الترتيب العام', width: 13 },
+    { key: 'requestNumber', header: 'رقم الطلب', width: 14 },
+    { key: 'name', header: 'الاسم الكامل', width: 30 },
+    { key: 'civilId', header: 'الرقم المدني', width: 15 },
+    { key: 'phone', header: 'رقم الهاتف', width: 15 },
+    { key: 'gender', header: 'الجنس', width: 10 },
+    { key: 'wilayat', header: 'الولاية', width: 16 },
+    { key: 'level', header: 'مستوى المشاركة', width: 24 },
+    { key: 'juzsOrSurahs', header: 'المقرر / الأجزاء', width: 26 },
+    { key: 'registrationDate', header: 'تاريخ التسجيل', width: 18 },
+    { key: 'maxScore', header: 'الدرجة العظمى', width: 12 },
   ];
+  const activeG1 = g1Defs.filter(d => isCol(d.key));
+  if (activeG1.length > 0) {
+    colSpecs.push({ group: 'student', header: 'م', width: 6, colKey: 'serial' });
+    activeG1.forEach(d => {
+      colSpecs.push({ group: 'student', header: d.header, width: d.width, colKey: d.key });
+    });
+  }
 
   // المجموعة 2: بيانات التقييم التفصيلية لكل مقيم (خلايا مقسمة - كل مقيم في صف)
-  const evaluatorSegmentHeaders = Array.from(
-    { length: maxSegments },
-    (_, idx) => `م${idx + 1} (المقيم)`
-  );
-  const evaluatorHeaders = [
-    'المقيم المعتمد',
-    'تاريخ التقييم',
-    ...evaluatorSegmentHeaders,
-    'خصم المقيم',
-    'درجة المقيم',
-    'ملاحظات المقيم',
-  ];
+  const showEvalScoresGroup = isCol('evaluatorScores');
+  const showEvalDateCol = isCol('evalDate');
+  if (showEvalScoresGroup) {
+    colSpecs.push({ group: 'eval', header: 'المقيم المعتمد', width: 24, colKey: 'evName' });
+  }
+  if (showEvalDateCol) {
+    colSpecs.push({ group: 'eval', header: 'تاريخ التقييم', width: 15, colKey: 'evDate' });
+  }
+  if (showEvalScoresGroup) {
+    for (let idx = 0; idx < maxSegments; idx++) {
+      colSpecs.push({
+        group: 'eval',
+        header: `م${idx + 1} (المقيم)`,
+        width: 12,
+        colKey: 'evSeg',
+        segIdx: idx,
+      });
+    }
+    colSpecs.push({ group: 'eval', header: 'خصم المقيم', width: 13, colKey: 'evDeduction' });
+    colSpecs.push({ group: 'eval', header: 'درجة المقيم', width: 14, colKey: 'evScore' });
+    colSpecs.push({ group: 'eval', header: 'ملاحظات المقيم', width: 26, colKey: 'evNotes' });
+  }
 
   // المجموعة 3: خلاصة المتوسطات والدرجة النهائية المعتمدة (مدمجة عمودياً لكل متسابق)
-  const avgSegmentHeaders = Array.from(
-    { length: maxSegments },
-    (_, idx) => `متوسط م${idx + 1}`
-  );
-  const summaryHeaders = [
-    ...avgSegmentHeaders,
-    'عدد المقيمين',
-    'أعلى تقييم',
-    'أدنى تقييم',
-    'فارق التقييمين',
-    'متوسط الخصم',
-    'الدرجة النهائية المعتمدة',
-    'النسبة المئوية',
-    'التقدير العام',
-  ];
+  if (isCol('segmentAverages')) {
+    for (let idx = 0; idx < maxSegments; idx++) {
+      colSpecs.push({
+        group: 'summary',
+        header: `متوسط م${idx + 1}`,
+        width: 12,
+        colKey: 'avgSeg',
+        segIdx: idx,
+      });
+    }
+  }
+  if (isCol('evaluatorsCount')) {
+    colSpecs.push({ group: 'summary', header: 'عدد المقيمين', width: 12, colKey: 'evaluatorsCount' });
+  }
+  if (isCol('evaluatorsCount') || isCol('evaluatorScores')) {
+    colSpecs.push({ group: 'summary', header: 'أعلى تقييم', width: 12, colKey: 'highestEvalScore' });
+    colSpecs.push({ group: 'summary', header: 'أدنى تقييم', width: 12, colKey: 'lowestEvalScore' });
+    colSpecs.push({ group: 'summary', header: 'فارق التقييمين', width: 12, colKey: 'evalSpread' });
+  }
+  if (isCol('deductions')) {
+    colSpecs.push({ group: 'summary', header: 'متوسط الخصم', width: 14, colKey: 'totalDeductions' });
+  }
+  if (isCol('averageScore')) {
+    colSpecs.push({
+      group: 'summary',
+      header: 'الدرجة النهائية المعتمدة',
+      width: 20,
+      colKey: 'averageScore',
+    });
+  }
+  if (isCol('percentage')) {
+    colSpecs.push({ group: 'summary', header: 'النسبة المئوية', width: 14, colKey: 'percentage' });
+  }
+  if (isCol('grade')) {
+    colSpecs.push({ group: 'summary', header: 'التقدير العام', width: 22, colKey: 'grade' });
+  }
 
-  const allHeaders = [...studentHeaders, ...evaluatorHeaders, ...summaryHeaders];
-  const colCount = allHeaders.length;
+  if (colSpecs.length === 0) {
+    colSpecs.push({ group: 'student', header: 'الاسم الكامل', width: 30, colKey: 'name' });
+  }
 
-  const studentColStart = 0;
-  const studentColEnd = studentHeaders.length - 1;
-  const evalColStart = studentHeaders.length;
-  const evalColEnd = evalColStart + evaluatorHeaders.length - 1;
-  const summaryColStart = evalColEnd + 1;
-  const summaryColEnd = colCount - 1;
+  const allHeaders = colSpecs.map(c => c.header);
+  const colCount = colSpecs.length;
+
+  const studentIndices = colSpecs
+    .map((c, i) => (c.group === 'student' ? i : -1))
+    .filter(i => i >= 0);
+  const evalIndices = colSpecs
+    .map((c, i) => (c.group === 'eval' ? i : -1))
+    .filter(i => i >= 0);
+  const summaryIndices = colSpecs
+    .map((c, i) => (c.group === 'summary' ? i : -1))
+    .filter(i => i >= 0);
+
+  const studentColStart = studentIndices.length > 0 ? studentIndices[0] : -1;
+  const studentColEnd = studentIndices.length > 0 ? studentIndices[studentIndices.length - 1] : -1;
+  const evalColStart = evalIndices.length > 0 ? evalIndices[0] : -1;
+  const evalColEnd = evalIndices.length > 0 ? evalIndices[evalIndices.length - 1] : -1;
+  const summaryColStart = summaryIndices.length > 0 ? summaryIndices[0] : -1;
+  const summaryColEnd = summaryIndices.length > 0 ? summaryIndices[summaryIndices.length - 1] : -1;
+
+  const hasEvalGroup = evalIndices.length > 0;
 
   const aoa: any[][] = [];
   const merges: any[] = [];
@@ -509,18 +602,28 @@ export function createComprehensiveMergedSheet(
   merges.push({ s: { r: 1, c: 0 }, e: { r: 1, c: colCount - 1 } });
   rowHeights.push({ hpt: 24 });
 
-  // 3. صف عناوين المجموعات الثلاث الرئيسية
+  // 3. صف عناوين المجموعات الرئيسية
   const groupHeaderRowIdx = 2;
   const groupRow = new Array(colCount).fill('');
-  groupRow[studentColStart] = 'أولاً: بيانات المتسابق الأساسية والمستوى (خلايا مدمجة لكل متسابق)';
-  groupRow[evalColStart] = 'ثانياً: بيانات التقييم التفصيلية لكل مقيم (خلايا مقسمة — كل مقيم في صف مستقل)';
-  groupRow[summaryColStart] = 'ثالثاً: خلاصة المتوسطات والدرجة النهائية المعتمدة (خلايا مدمجة لكل متسابق)';
+  if (studentColStart >= 0) {
+    groupRow[studentColStart] = 'أولاً: بيانات المتسابق الأساسية والمستوى (خلايا مدمجة لكل متسابق)';
+    if (studentColEnd > studentColStart) {
+      merges.push({ s: { r: groupHeaderRowIdx, c: studentColStart }, e: { r: groupHeaderRowIdx, c: studentColEnd } });
+    }
+  }
+  if (evalColStart >= 0) {
+    groupRow[evalColStart] = 'ثانياً: بيانات التقييم التفصيلية لكل مقيم (خلايا مقسمة — كل مقيم في صف مستقل)';
+    if (evalColEnd > evalColStart) {
+      merges.push({ s: { r: groupHeaderRowIdx, c: evalColStart }, e: { r: groupHeaderRowIdx, c: evalColEnd } });
+    }
+  }
+  if (summaryColStart >= 0) {
+    groupRow[summaryColStart] = 'ثالثاً: خلاصة المتوسطات والدرجة النهائية المعتمدة (خلايا مدمجة لكل متسابق)';
+    if (summaryColEnd > summaryColStart) {
+      merges.push({ s: { r: groupHeaderRowIdx, c: summaryColStart }, e: { r: groupHeaderRowIdx, c: summaryColEnd } });
+    }
+  }
   aoa.push(groupRow);
-  merges.push(
-    { s: { r: groupHeaderRowIdx, c: studentColStart }, e: { r: groupHeaderRowIdx, c: studentColEnd } },
-    { s: { r: groupHeaderRowIdx, c: evalColStart }, e: { r: groupHeaderRowIdx, c: evalColEnd } },
-    { s: { r: groupHeaderRowIdx, c: summaryColStart }, e: { r: groupHeaderRowIdx, c: summaryColEnd } }
-  );
   rowHeights.push({ hpt: 26 });
 
   // 4. صف عناوين الأعمدة الفرعية
@@ -528,7 +631,6 @@ export function createComprehensiveMergedSheet(
   aoa.push(allHeaders);
   rowHeights.push({ hpt: 28 });
 
-  // تتبع نطاق صفوف كل متسابق لتلوينها ورسم الحدود الفاصلة بين كل متسابق والذي يليه
   interface StudentRowBlockMeta {
     startRow: number;
     endRow: number;
@@ -541,143 +643,154 @@ export function createComprehensiveMergedSheet(
 
   if (results.length === 0) {
     const emptyRow = new Array(colCount).fill('-');
-    emptyRow[4] = 'لا يوجد متسابقون مطابقون للتصفية الحالية';
+    emptyRow[0] = 'لا يوجد متسابقون مطابقون للتصفية الحالية';
+    if (colCount > 1) {
+      merges.push({ s: { r: aoa.length, c: 0 }, e: { r: aoa.length, c: colCount - 1 } });
+    }
     aoa.push(emptyRow);
     rowHeights.push({ hpt: 26 });
   } else {
     results.forEach((r, sIdx) => {
-      const evals = Array.isArray(r.evaluations) ? r.evaluations : [];
-      const spanCount = Math.max(1, evals.length);
+      const evals = hasEvalGroup && Array.isArray(r.evaluations) ? r.evaluations : [];
+      const spanCount = hasEvalGroup ? Math.max(1, evals.length) : 1;
       const startRow = aoa.length;
       const endRow = startRow + spanCount - 1;
 
-      const studentCommonValues = [
-        sIdx + 1,
-        r.isUnmemorized
-          ? 'غير حافظ'
-          : r.rankInLevel !== null
-          ? r.rankInLevel
-          : '-',
-        r.isUnmemorized
-          ? 'غير حافظ'
-          : r.overallRank !== null
-          ? r.overallRank
-          : '-',
-        r.participant?.requestNumber || '-',
-        r.participant?.name || '-',
-        r.participant?.civilId || '-',
-        r.participant?.phone || '-',
-        r.participant?.gender || '-',
-        r.participant?.wilayat || '-',
-        r.level?.name || '-',
-        options.formatJuzsDisplay(
-          r.participant?.juzsOrSurahs || r.level?.juzsOrSurahs || ''
-        ),
-        r.participant?.registrationDate || '-',
-        r.maxScore ?? 100,
-      ];
+      const getStudentOrSummaryVal = (spec: MergedColSpec): any => {
+        switch (spec.colKey) {
+          case 'serial':
+            return sIdx + 1;
+          case 'rankInLevel':
+            return r.isUnmemorized
+              ? 'غير حافظ'
+              : r.rankInLevel !== null
+              ? r.rankInLevel
+              : '-';
+          case 'overallRank':
+            return r.isUnmemorized
+              ? 'غير حافظ'
+              : r.overallRank !== null
+              ? r.overallRank
+              : '-';
+          case 'requestNumber':
+            return r.participant?.requestNumber || '-';
+          case 'name':
+            return r.participant?.name || '-';
+          case 'civilId':
+            return r.participant?.civilId || '-';
+          case 'phone':
+            return r.participant?.phone || '-';
+          case 'gender':
+            return r.participant?.gender || '-';
+          case 'wilayat':
+            return r.participant?.wilayat || '-';
+          case 'level':
+            return r.level?.name || '-';
+          case 'juzsOrSurahs':
+            return options.formatJuzsDisplay(
+              r.participant?.juzsOrSurahs || r.level?.juzsOrSurahs || ''
+            );
+          case 'registrationDate':
+            return r.participant?.registrationDate || '-';
+          case 'maxScore':
+            return r.maxScore ?? 100;
+          case 'avgSeg': {
+            const segIdx = spec.segIdx ?? 0;
+            if (segIdx >= (r.segmentsCount || maxSegments)) return '—';
+            if (r.isUnmemorized) return 0;
+            const val = r.segmentAverages?.[segIdx];
+            return val !== null && val !== undefined ? val : '-';
+          }
+          case 'evaluatorsCount':
+            return r.evaluationsCount ?? 0;
+          case 'highestEvalScore':
+            return r.highestEvalScore !== null && r.highestEvalScore !== undefined
+              ? r.highestEvalScore
+              : '-';
+          case 'lowestEvalScore':
+            return r.lowestEvalScore !== null && r.lowestEvalScore !== undefined
+              ? r.lowestEvalScore
+              : '-';
+          case 'evalSpread':
+            return r.evaluationsCount > 1 ? r.evalSpread : '-';
+          case 'totalDeductions':
+            return r.isUnmemorized
+              ? r.maxScore
+              : r.totalDeductions !== null && r.totalDeductions !== undefined
+              ? r.totalDeductions
+              : '-';
+          case 'averageScore':
+            return r.isUnmemorized
+              ? 'غير حافظ (0)'
+              : r.averageScore !== null && r.averageScore !== undefined
+              ? r.averageScore
+              : 'لم يقيم';
+          case 'percentage':
+            return r.percentage !== null && r.percentage !== undefined && !r.isUnmemorized
+              ? `${r.percentage}%`
+              : '-';
+          case 'grade':
+            return r.gradeInfo?.label || '-';
+          default:
+            return '-';
+        }
+      };
 
-      const summaryCommonValues = [
-        ...Array.from({ length: maxSegments }, (_, segIdx) => {
-          if (segIdx >= (r.segmentsCount || maxSegments)) return '—';
-          if (r.isUnmemorized) return 0;
-          const val = r.segmentAverages?.[segIdx];
-          return val !== null && val !== undefined ? val : '-';
-        }),
-        r.evaluationsCount ?? 0,
-        r.highestEvalScore !== null && r.highestEvalScore !== undefined
-          ? r.highestEvalScore
-          : '-',
-        r.lowestEvalScore !== null && r.lowestEvalScore !== undefined
-          ? r.lowestEvalScore
-          : '-',
-        r.evaluationsCount > 1 ? r.evalSpread : '-',
-        r.isUnmemorized
+      const getEvalCellVal = (spec: MergedColSpec, ev: any): any => {
+        if (!ev) {
+          if (spec.colKey === 'evName') return 'بانتظار التقييم';
+          if (spec.colKey === 'evScore') return 'لم يقيم';
+          return '-';
+        }
+        const evScore = ev.isUnmemorized ? 0 : Number(ev.totalScore ?? 0);
+        const evDeduction = ev.isUnmemorized
           ? r.maxScore
-          : r.totalDeductions !== null && r.totalDeductions !== undefined
-          ? r.totalDeductions
-          : '-',
-        r.isUnmemorized
-          ? 'غير حافظ (0)'
-          : r.averageScore !== null && r.averageScore !== undefined
-          ? r.averageScore
-          : 'لم يقيم',
-        r.percentage !== null && r.percentage !== undefined && !r.isUnmemorized
-          ? `${r.percentage}%`
-          : '-',
-        r.gradeInfo?.label || '-',
-      ];
-
-      for (let k = 0; k < spanCount; k++) {
-        const ev = evals[k];
-        let evaluatorValues: any[];
-
-        if (ev) {
-          const evName = options.getEvaluatorName(
-            ev.evaluatorId,
-            ev.evaluatorName
-          );
-          const segCells = Array.from({ length: maxSegments }, (_, segIdx) => {
+          : Math.max(0, Number(((r.maxScore || 100) - evScore).toFixed(2)));
+        switch (spec.colKey) {
+          case 'evName':
+            return options.getEvaluatorName(ev.evaluatorId, ev.evaluatorName);
+          case 'evDate':
+            return formatEvalDateForExcel(ev.timestamp);
+          case 'evSeg': {
+            const segIdx = spec.segIdx ?? 0;
             if (segIdx >= (r.segmentsCount || maxSegments)) return '—';
             if (ev.isUnmemorized) return '0 (غير حافظ)';
             const foundSeg = (ev.segments || []).find(
-              (s: any, i: number) =>
-                Number(s.segmentNumber || i + 1) === segIdx + 1
+              (s: any, i: number) => Number(s.segmentNumber || i + 1) === segIdx + 1
             );
             if (!foundSeg) return '-';
             return foundSeg.isUnmemorized ? 0 : Number(foundSeg.score ?? 0);
-          });
-          const evScore = ev.isUnmemorized ? 0 : Number(ev.totalScore ?? 0);
-          const evDeduction = ev.isUnmemorized
-            ? r.maxScore
-            : Math.max(0, Number(((r.maxScore || 100) - evScore).toFixed(2)));
-          evaluatorValues = [
-            evName,
-            formatEvalDateForExcel(ev.timestamp),
-            ...segCells,
-            evDeduction,
-            ev.isUnmemorized ? 'غير حافظ (0)' : evScore,
-            ev.notes ? String(ev.notes).trim() : '-',
-          ];
-        } else {
-          evaluatorValues = [
-            'بانتظار التقييم',
-            '-',
-            ...Array.from({ length: maxSegments }, () => '-'),
-            '-',
-            'لم يقيم',
-            '-',
-          ];
+          }
+          case 'evDeduction':
+            return evDeduction;
+          case 'evScore':
+            return ev.isUnmemorized ? 'غير حافظ (0)' : evScore;
+          case 'evNotes':
+            return ev.notes ? String(ev.notes).trim() : '-';
+          default:
+            return '-';
         }
+      };
 
-        const rowCells = [
-          ...(k === 0
-            ? studentCommonValues
-            : new Array(studentHeaders.length).fill('')),
-          ...evaluatorValues,
-          ...(k === 0
-            ? summaryCommonValues
-            : new Array(summaryHeaders.length).fill('')),
-        ];
-
+      for (let k = 0; k < spanCount; k++) {
+        const ev = evals[k];
+        const rowCells = colSpecs.map(spec => {
+          if (spec.group === 'eval') {
+            return getEvalCellVal(spec, ev);
+          }
+          return k === 0 ? getStudentOrSummaryVal(spec) : '';
+        });
         aoa.push(rowCells);
         rowHeights.push({ hpt: 24 });
       }
 
-      // دمج خلايا بيانات المتسابق وخلايا المتوسطات والنتيجة النهائية عمودياً إذا كان للمتسابق أكثر من مقيم
       if (spanCount > 1) {
-        for (let c = studentColStart; c <= studentColEnd; c++) {
-          merges.push({
-            s: { r: startRow, c },
-            e: { r: endRow, c },
-          });
-        }
-        for (let c = summaryColStart; c <= summaryColEnd; c++) {
-          merges.push({
-            s: { r: startRow, c },
-            e: { r: endRow, c },
-          });
-        }
+        studentIndices.forEach(c => {
+          merges.push({ s: { r: startRow, c }, e: { r: endRow, c } });
+        });
+        summaryIndices.forEach(c => {
+          merges.push({ s: { r: startRow, c }, e: { r: endRow, c } });
+        });
       }
 
       studentBlocks.push({
@@ -696,28 +809,8 @@ export function createComprehensiveMergedSheet(
   ws['!merges'] = merges;
   ws['!rows'] = rowHeights;
 
-  // ضبط عرض الأعمدة بعناية
-  ws['!cols'] = allHeaders.map((h, cIdx) => {
-    if (cIdx === 0) return { wch: 6 }; // م
-    if (cIdx === 1 || cIdx === 2) return { wch: 13 }; // المركز والترتيب
-    if (cIdx === 3) return { wch: 14 }; // رقم الطلب
-    if (cIdx === 4) return { wch: 30 }; // الاسم الكامل
-    if (cIdx === 5 || cIdx === 6) return { wch: 15 }; // الرقم المدني والهاتف
-    if (cIdx === 7) return { wch: 10 }; // الجنس
-    if (cIdx === 8) return { wch: 16 }; // الولاية
-    if (cIdx === 9) return { wch: 24 }; // مستوى المشاركة
-    if (cIdx === 10) return { wch: 26 }; // المقرر / الأجزاء
-    if (cIdx === 11) return { wch: 18 }; // تاريخ التسجيل
-    if (cIdx === 12) return { wch: 12 }; // الدرجة العظمى
-    if (cIdx === evalColStart) return { wch: 24 }; // المقيم المعتمد
-    if (cIdx === evalColStart + 1) return { wch: 15 }; // تاريخ التقييم
-    if (cIdx === evalColEnd) return { wch: 26 }; // ملاحظات المقيم
-    if (h.includes('الدرجة النهائية')) return { wch: 20 };
-    if (h.includes('التقدير')) return { wch: 22 };
-    return { wch: Math.max(12, h.length + 4) };
-  });
+  ws['!cols'] = colSpecs.map(spec => ({ wch: spec.width }));
 
-  // خريطة لمعرفة ब्लॉक كل صف
   const rowToBlockMap = new Map<number, StudentRowBlockMeta>();
   studentBlocks.forEach(b => {
     for (let r = b.startRow; r <= b.endRow; r++) {
@@ -725,7 +818,6 @@ export function createComprehensiveMergedSheet(
     }
   });
 
-  // تنسيق كافة الخلايا بألوان واضحة وحدود فاصلة سميكة بين كل متسابق وآخر
   for (let r = 0; r < aoa.length; r++) {
     for (let c = 0; c < colCount; c++) {
       const cellRef = XLSXStyle.utils.encode_cell({ r, c });
@@ -733,8 +825,8 @@ export function createComprehensiveMergedSheet(
         ws[cellRef] = { t: 's', v: '' };
       }
       const cell = ws[cellRef];
+      const spec = colSpecs[c];
 
-      // 1. العنوان الرئيسي
       if (r === 0) {
         cell.s = {
           fill: { fgColor: { rgb: '09152C' } },
@@ -745,7 +837,6 @@ export function createComprehensiveMergedSheet(
         continue;
       }
 
-      // 2. العنوان الفرعي
       if (r === 1) {
         cell.s = {
           fill: { fgColor: { rgb: 'FEF3C7' } },
@@ -756,12 +847,11 @@ export function createComprehensiveMergedSheet(
         continue;
       }
 
-      // 3. صف المجموعات الثلاث
       if (r === groupHeaderRowIdx) {
         const groupBg =
-          c <= studentColEnd
+          spec.group === 'student'
             ? '0F172A'
-            : c <= evalColEnd
+            : spec.group === 'eval'
             ? '1E3A8A'
             : '064E3B';
         cell.s = {
@@ -773,12 +863,11 @@ export function createComprehensiveMergedSheet(
         continue;
       }
 
-      // 4. صف عناوين الأعمدة
       if (r === subHeaderRowIdx) {
         const subHeaderBg =
-          c <= studentColEnd
+          spec.group === 'student'
             ? '1E293B'
-            : c <= evalColEnd
+            : spec.group === 'eval'
             ? '1D4ED8'
             : '047857';
         cell.s = {
@@ -790,19 +879,16 @@ export function createComprehensiveMergedSheet(
         continue;
       }
 
-      // 5. صفوف بيانات المتسابقين
       const block = rowToBlockMap.get(r);
       const isStudentEven = block ? block.studentIndex % 2 === 0 : r % 2 === 0;
       const evalSubRowIdx = block ? r - block.startRow : 0;
       const isBlockTop = block ? r === block.startRow : true;
       const isBlockBottom = block ? r === block.endRow : true;
 
-      const colName = allHeaders[c] || '';
+      const colName = spec.header;
       const masterRow = block ? block.startRow : r;
       const effectiveVal =
-        c <= studentColEnd || c >= summaryColStart
-          ? aoa[masterRow]?.[c]
-          : cell.v;
+        spec.group !== 'eval' ? aoa[masterRow]?.[c] : cell.v;
       const strVal = String(effectiveVal ?? '').trim();
 
       let bgRgb = isStudentEven ? 'FFFFFF' : 'F8FAFC';
@@ -810,22 +896,21 @@ export function createComprehensiveMergedSheet(
       let isBold = false;
       let hAlign: 'center' | 'right' | 'left' = 'center';
 
-      if (c <= studentColEnd) {
-        // تنسيق خلايا بيانات المتسابق المدمجة
+      if (spec.group === 'student') {
         if (block?.isUnmemorized) {
           bgRgb = 'FFF1F2';
         } else if (block?.isTop3) {
           bgRgb = 'FFFBEB';
         }
         if (
-          colName === 'الاسم الكامل' ||
-          colName === 'مستوى المشاركة' ||
-          colName === 'المقرر / الأجزاء'
+          spec.colKey === 'name' ||
+          spec.colKey === 'level' ||
+          spec.colKey === 'juzsOrSurahs'
         ) {
           hAlign = 'right';
           isBold = true;
         }
-        if (colName === 'المركز بالمستوى' || colName === 'الترتيب العام') {
+        if (spec.colKey === 'rankInLevel' || spec.colKey === 'overallRank') {
           isBold = true;
           if (effectiveVal === 1 || strVal === '1') {
             bgRgb = 'FEF08A';
@@ -838,35 +923,33 @@ export function createComprehensiveMergedSheet(
             fgRgb = '7C2D12';
           }
         }
-      } else if (c >= evalColStart && c <= evalColEnd) {
-        // تنسيق خلايا المقيمين المقسمة (كل مقيم بلون متناوب واضح داخل سجل الطالب)
+      } else if (spec.group === 'eval') {
         bgRgb = evalSubRowIdx % 2 === 0 ? 'EFF6FF' : 'DBEAFE';
         fgRgb = '1E3A8A';
-        if (colName === 'المقيم المعتمد' || colName === 'ملاحظات المقيم') {
+        if (spec.colKey === 'evName' || spec.colKey === 'evNotes') {
           hAlign = 'right';
-          isBold = colName === 'المقيم المعتمد';
+          isBold = spec.colKey === 'evName';
         }
-        if (colName === 'درجة المقيم') {
+        if (spec.colKey === 'evScore') {
           isBold = true;
           bgRgb = evalSubRowIdx % 2 === 0 ? 'E0F2FE' : 'BAE6FD';
           fgRgb = '0C4A6E';
         }
-        if (colName === 'خصم المقيم' && strVal !== '-' && Number(effectiveVal) > 0) {
+        if (spec.colKey === 'evDeduction' && strVal !== '-' && Number(effectiveVal) > 0) {
           fgRgb = 'BE123C';
           isBold = true;
         }
       } else {
-        // تنسيق خلايا المتوسطات والدرجة النهائية المدمجة
         bgRgb = isStudentEven ? 'F0FDF4' : 'DCFCE7';
         fgRgb = '065F46';
         isBold = true;
-        if (colName === 'الدرجة النهائية المعتمدة') {
+        if (spec.colKey === 'averageScore') {
           bgRgb = block?.isUnmemorized ? 'FFE4E6' : 'FEF3C7';
           fgRgb = block?.isUnmemorized ? '9F1239' : '78350F';
-        } else if (colName === 'متوسط الخصم' && strVal !== '-' && Number(effectiveVal) > 0) {
+        } else if (spec.colKey === 'totalDeductions' && strVal !== '-' && Number(effectiveVal) > 0) {
           bgRgb = 'FFF1F2';
           fgRgb = 'BE123C';
-        } else if (colName === 'التقدير العام') {
+        } else if (spec.colKey === 'grade') {
           if (strVal.includes('ممتاز')) {
             bgRgb = 'A7F3D0';
             fgRgb = '064E3B';
@@ -883,7 +966,6 @@ export function createComprehensiveMergedSheet(
         }
       }
 
-      // حدود فاصلة سميكة أعلى وأسفل كل متسابق لتمييز سجله المدمج بوضوح
       const cellBorder = {
         top: isBlockTop
           ? { style: 'medium', color: { rgb: '334155' } }

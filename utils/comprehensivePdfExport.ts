@@ -15,12 +15,16 @@ import {
   OfficialCrestDataUrls,
 } from './fastPdfExport';
 
+export type ComprehensivePdfPageBreakMode = 'separate_per_level' | 'fit_multiple';
+
 export interface ComprehensivePdfOptions {
   comp: Competition;
   allResults: any[];
   filteredResults: any[];
   baseFilteredResults: any[];
   levelSectionsOverride?: { level: CompetitionLevel; results: any[] }[];
+  visibleColumns?: string[];
+  pageBreakMode?: ComprehensivePdfPageBreakMode;
   wilayatOptions: { value: string; label: string; count: number }[];
   genderOptions: { value: string; label: string; count: number }[];
   getEvaluatorName: (evaluatorId: number, fallbackName?: string) => string;
@@ -118,14 +122,20 @@ function formatEvalDateShort(ts?: number | string | null): string {
 /**
  * تقسيم المتسابقين إلى دفعات صفحات بحيث لا ينقسم سجل أي متسابق (مهما كان عدد مقيميه) بين صفحتين أبداً
  */
-function chunkResultsBySubRows(results: any[], maxSubRowsPerPage = 18): any[][] {
+function chunkResultsBySubRows(
+  results: any[],
+  maxSubRowsPerPage = 18,
+  expandEvaluations = true
+): any[][] {
   if (!results || results.length === 0) return [[]];
   const pages: any[][] = [];
   let currentPage: any[] = [];
   let currentSubRowCount = 0;
 
   for (const r of results) {
-    const spanCount = Math.max(1, Array.isArray(r.evaluations) ? r.evaluations.length : 1);
+    const spanCount = expandEvaluations
+      ? Math.max(1, Array.isArray(r.evaluations) ? r.evaluations.length : 1)
+      : 1;
     if (
       currentPage.length > 0 &&
       currentSubRowCount + spanCount > maxSubRowsPerPage
@@ -144,44 +154,195 @@ function chunkResultsBySubRows(results: any[], maxSubRowsPerPage = 18): any[][] 
   return pages;
 }
 
-function computeMergedColumnWidths(maxSegments: number): number[] {
-  const TARGET_INNER_WIDTH = 1632; // 1680px sheet - 44px horizontal padding - 4px table outer borders
+interface PdfColSpec {
+  group: 'student' | 'eval' | 'summary';
+  colKey: string;
+  labelHtml: string;
+  baseWeight: number;
+  isFlex?: boolean;
+  align?: 'center' | 'right';
+  fontSize?: string;
+  segIdx?: number;
+}
+
+const DEFAULT_ALL_VISIBLE_COLUMNS = [
+  'rankInLevel',
+  'overallRank',
+  'requestNumber',
+  'name',
+  'civilId',
+  'phone',
+  'wilayat',
+  'gender',
+  'level',
+  'juzsOrSurahs',
+  'registrationDate',
+  'evaluatorsCount',
+  'evaluatorScores',
+  'segmentAverages',
+  'evalDate',
+  'maxScore',
+  'deductions',
+  'averageScore',
+  'percentage',
+  'grade',
+];
+
+function buildMergedColSpecs(
+  maxSegments: number,
+  visibleColumns?: string[]
+): {
+  specs: PdfColSpec[];
+  widths: number[];
+  hasEvalGroup: boolean;
+} {
+  const TARGET_INNER_WIDTH = 1632; // 1680px sheet - 44px horizontal padding - 4px borders
+  const hasFilter = Array.isArray(visibleColumns);
+  const visibleSet = new Set(
+    hasFilter && visibleColumns!.length > 0
+      ? visibleColumns!
+      : DEFAULT_ALL_VISIBLE_COLUMNS
+  );
+  const isCol = (k: string) => visibleSet.has(k);
+
   const evSegW = maxSegments <= 5 ? 27 : 24;
   const avgSegW = maxSegments <= 5 ? 34 : 29;
 
-  // أعمدة بيانات المتسابق (13): م، المركز، الترتيب العام، رقم الطلب، الاسم(مرن)، المدني، الهاتف، الجنس، الولاية، المستوى(مرن)، المقرر(مرن)، تاريخ التسجيل، العظمى
-  const fixedG1 = [24, 46, 38, 78, 0, 54, 54, 28, 42, 0, 0, 60, 42];
-  // أعمدة التقييم التفصيلية (5 + maxSegments): المقيم(مرن)، تاريخ التقييم، م1..مN، خصم، درجة، ملاحظات(مرن)
-  const fixedG2 = [0, 60, ...Array(maxSegments).fill(evSegW), 38, 44, 0];
-  // أعمدة الخلاصة (8 + maxSegments): متوسط م1..مN، عدد، أعلى، أدنى، الفارق، متوسط الخصم، النهائية، النسبة، التقدير
-  const fixedG3 = [...Array(maxSegments).fill(avgSegW), 36, 36, 36, 32, 38, 52, 42, 58];
+  const specs: PdfColSpec[] = [];
 
-  const fixedSum = [...fixedG1, ...fixedG2, ...fixedG3].reduce((a, b) => a + b, 0);
-  const flexRemaining = Math.max(200, TARGET_INNER_WIDTH - fixedSum);
-  const flexWeights = [132, 92, 82, 90, 76]; // الاسم الكامل، مستوى المشاركة، المقرر/الأجزاء، المقيم المعتمد، ملاحظات المقيم
-  const weightSum = flexWeights.reduce((a, b) => a + b, 0);
-  const flexWidths = flexWeights.map(w => Math.floor((flexRemaining * w) / weightSum));
-  let diff = flexRemaining - flexWidths.reduce((a, b) => a + b, 0);
-  for (let i = 0; diff > 0; i = (i + 1) % flexWidths.length) {
-    flexWidths[i]++;
-    diff--;
+  // المجموعة 1: بيانات المتسابق الأساسية
+  const g1Defs: PdfColSpec[] = [
+    { group: 'student', colKey: 'rankInLevel', labelHtml: 'المركز بالمستوى', baseWeight: 46, align: 'center', fontSize: '9px' },
+    { group: 'student', colKey: 'overallRank', labelHtml: 'الترتيب العام', baseWeight: 38, align: 'center', fontSize: '9px' },
+    { group: 'student', colKey: 'requestNumber', labelHtml: 'رقم الطلب', baseWeight: 78, align: 'center' },
+    { group: 'student', colKey: 'name', labelHtml: 'الاسم الكامل', baseWeight: 132, isFlex: true, align: 'right' },
+    { group: 'student', colKey: 'civilId', labelHtml: 'الرقم المدني', baseWeight: 54, align: 'center' },
+    { group: 'student', colKey: 'phone', labelHtml: 'رقم الهاتف', baseWeight: 54, align: 'center' },
+    { group: 'student', colKey: 'gender', labelHtml: 'الجنس', baseWeight: 28, align: 'center' },
+    { group: 'student', colKey: 'wilayat', labelHtml: 'الولاية', baseWeight: 42, align: 'center' },
+    { group: 'student', colKey: 'level', labelHtml: 'مستوى المشاركة', baseWeight: 92, isFlex: true, align: 'right' },
+    { group: 'student', colKey: 'juzsOrSurahs', labelHtml: 'المقرر / الأجزاء', baseWeight: 82, isFlex: true, align: 'right' },
+    { group: 'student', colKey: 'registrationDate', labelHtml: 'تاريخ التسجيل', baseWeight: 60, align: 'center' },
+    { group: 'student', colKey: 'maxScore', labelHtml: 'الدرجة العظمى', baseWeight: 42, align: 'center', fontSize: '9px' },
+  ];
+
+  const activeG1 = g1Defs.filter(d => isCol(d.colKey));
+  if (activeG1.length > 0) {
+    specs.push({ group: 'student', colKey: 'serial', labelHtml: 'م', baseWeight: 24, align: 'center' });
+    specs.push(...activeG1);
   }
 
-  fixedG1[4] = flexWidths[0];
-  fixedG1[9] = flexWidths[1];
-  fixedG1[10] = flexWidths[2];
-  fixedG2[0] = flexWidths[3];
-  fixedG2[fixedG2.length - 1] = flexWidths[4];
+  // المجموعة 2: بيانات التقييم التفصيلية لكل مقيم
+  const showEvalScores = isCol('evaluatorScores');
+  const showEvalDate = isCol('evalDate');
+  if (showEvalScores) {
+    specs.push({ group: 'eval', colKey: 'evName', labelHtml: 'المقيم المعتمد', baseWeight: 90, isFlex: true, align: 'right' });
+  }
+  if (showEvalDate) {
+    specs.push({ group: 'eval', colKey: 'evDate', labelHtml: 'تاريخ التقييم', baseWeight: 60, align: 'center', fontSize: '9px' });
+  }
+  if (showEvalScores) {
+    for (let i = 0; i < maxSegments; i++) {
+      specs.push({
+        group: 'eval',
+        colKey: 'evSeg',
+        labelHtml: `م${i + 1}`,
+        baseWeight: evSegW,
+        align: 'center',
+        fontSize: '9.5px',
+        segIdx: i,
+      });
+    }
+    specs.push({ group: 'eval', colKey: 'evDeduction', labelHtml: 'خصم المقيم', baseWeight: 38, align: 'center', fontSize: '9px' });
+    specs.push({ group: 'eval', colKey: 'evScore', labelHtml: 'درجة المقيم', baseWeight: 44, align: 'center', fontSize: '9px' });
+    specs.push({ group: 'eval', colKey: 'evNotes', labelHtml: 'ملاحظات المقيم', baseWeight: 76, isFlex: true, align: 'right' });
+  }
 
-  return [...fixedG1, ...fixedG2, ...fixedG3];
+  // المجموعة 3: خلاصة المتوسطات والدرجة النهائية
+  if (isCol('segmentAverages')) {
+    for (let i = 0; i < maxSegments; i++) {
+      specs.push({
+        group: 'summary',
+        colKey: 'avgSeg',
+        labelHtml: `متوسط<br/>م${i + 1}`,
+        baseWeight: avgSegW,
+        align: 'center',
+        fontSize: '8.5px',
+        segIdx: i,
+      });
+    }
+  }
+  if (isCol('evaluatorsCount')) {
+    specs.push({ group: 'summary', colKey: 'evaluatorsCount', labelHtml: 'عدد المقيمين', baseWeight: 36, align: 'center', fontSize: '9px' });
+  }
+  if (isCol('evaluatorsCount') || showEvalScores) {
+    specs.push({ group: 'summary', colKey: 'highestEvalScore', labelHtml: 'أعلى تقييم', baseWeight: 36, align: 'center', fontSize: '9px' });
+    specs.push({ group: 'summary', colKey: 'lowestEvalScore', labelHtml: 'أدنى تقييم', baseWeight: 36, align: 'center', fontSize: '9px' });
+    specs.push({ group: 'summary', colKey: 'evalSpread', labelHtml: 'الفارق', baseWeight: 32, align: 'center', fontSize: '9px' });
+  }
+  if (isCol('deductions')) {
+    specs.push({ group: 'summary', colKey: 'totalDeductions', labelHtml: 'متوسط الخصم', baseWeight: 38, align: 'center', fontSize: '9px' });
+  }
+  if (isCol('averageScore')) {
+    specs.push({ group: 'summary', colKey: 'averageScore', labelHtml: 'الدرجة النهائية المعتمدة', baseWeight: 52, isFlex: true, align: 'center', fontSize: '9px' });
+  }
+  if (isCol('percentage')) {
+    specs.push({ group: 'summary', colKey: 'percentage', labelHtml: 'النسبة المئوية', baseWeight: 42, align: 'center', fontSize: '9px' });
+  }
+  if (isCol('grade')) {
+    specs.push({ group: 'summary', colKey: 'grade', labelHtml: 'التقدير العام', baseWeight: 58, isFlex: true, align: 'center', fontSize: '9.5px' });
+  }
+
+  if (specs.length === 0) {
+    specs.push({ group: 'student', colKey: 'name', labelHtml: 'الاسم الكامل', baseWeight: 160, isFlex: true, align: 'right' });
+  }
+
+  const fixedSpecs = specs.filter(s => !s.isFlex);
+  const flexSpecs = specs.filter(s => s.isFlex);
+  const fixedSum = fixedSpecs.reduce((a, s) => a + s.baseWeight, 0);
+
+  const widths = new Array<number>(specs.length).fill(0);
+
+  if (flexSpecs.length > 0 && fixedSum < TARGET_INNER_WIDTH - 120) {
+    const flexRemaining = TARGET_INNER_WIDTH - fixedSum;
+    const flexWeightSum = flexSpecs.reduce((a, s) => a + s.baseWeight, 0);
+    specs.forEach((s, idx) => {
+      widths[idx] = s.isFlex
+        ? Math.max(54, Math.floor((flexRemaining * s.baseWeight) / Math.max(1, flexWeightSum)))
+        : s.baseWeight;
+    });
+  } else {
+    const totalWeight = specs.reduce((a, s) => a + s.baseWeight, 0);
+    specs.forEach((s, idx) => {
+      widths[idx] = Math.max(26, Math.floor((TARGET_INNER_WIDTH * s.baseWeight) / Math.max(1, totalWeight)));
+    });
+  }
+
+  // ضبط أي فرق بمقدار 1px ليطابق إجمالي العرض 1632px بدقة
+  let diff = TARGET_INNER_WIDTH - widths.reduce((a, b) => a + b, 0);
+  const adjustIndices = flexSpecs.length > 0
+    ? specs.map((s, i) => (s.isFlex ? i : -1)).filter(i => i >= 0)
+    : specs.map((_, i) => i);
+  let cursor = 0;
+  while (diff !== 0 && adjustIndices.length > 0) {
+    const targetIdx = adjustIndices[cursor % adjustIndices.length];
+    if (diff > 0) {
+      widths[targetIdx]++;
+      diff--;
+    } else if (widths[targetIdx] > 26) {
+      widths[targetIdx]--;
+      diff++;
+    } else {
+      break;
+    }
+    cursor++;
+  }
+
+  const hasEvalGroup = specs.some(s => s.group === 'eval');
+  return { specs, widths, hasEvalGroup };
 }
 
-/**
- * بناء HTML لصفحة واحدة أفقية (Landscape) من الجدول الشامل المدمج المطابق لتنسيق الإكسل
- */
-function buildMergedTablePageHtml(params: {
-  compName: string;
-  seasonText?: string;
+interface MergedTableBlock {
   sectionTitle: string;
   sectionSubtitle: string;
   pageResults: any[];
@@ -190,54 +351,107 @@ function buildMergedTablePageHtml(params: {
   palette: LevelPalette;
   pageNumberInSection: number;
   totalPagesInSection: number;
-  globalPageNumber: number;
   isLastPageOfSection: boolean;
-  crestBannerHtml: string;
+}
+
+function buildMergedTableBlockHtml(params: {
+  block: MergedTableBlock;
+  visibleColumns?: string[];
   getEvaluatorName: (evaluatorId: number, fallbackName?: string) => string;
   formatJuzsDisplay: (raw?: string) => string;
 }): string {
+  const { block, visibleColumns, getEvaluatorName, formatJuzsDisplay } = params;
   const {
-    compName,
-    seasonText,
     sectionTitle,
     sectionSubtitle,
     pageResults,
     startIndex,
     maxSegments,
     palette,
-    pageNumberInSection,
-    totalPagesInSection,
-    globalPageNumber,
-    isLastPageOfSection,
-    crestBannerHtml,
-    getEvaluatorName,
-    formatJuzsDisplay,
-  } = params;
+  } = block;
 
-  const colWidths = computeMergedColumnWidths(maxSegments);
-  const colgroupHtml = `<colgroup>${colWidths
+  const { specs, widths, hasEvalGroup } = buildMergedColSpecs(
+    maxSegments,
+    visibleColumns
+  );
+  const colgroupHtml = `<colgroup>${widths
     .map(w => `<col style="width:${w}px;" />`)
     .join('')}</colgroup>`;
 
-  const evalSegHeadersHtml = Array.from(
-    { length: maxSegments },
-    (_, i) =>
-      `<th style="padding:5px 2px;text-align:center;background:#1E40AF;color:#FFFFFF;border-left:1px solid #93C5FD;border-bottom:2px solid #0F172A;font-size:9.5px;box-sizing:border-box;">م${i + 1}</th>`
-  ).join('');
+  const studentSpecs = specs.filter(s => s.group === 'student');
+  const evalSpecs = specs.filter(s => s.group === 'eval');
+  const summarySpecs = specs.filter(s => s.group === 'summary');
 
-  const avgSegHeadersHtml = Array.from(
-    { length: maxSegments },
-    (_, i) =>
-      `<th style="padding:4px 1px;text-align:center;background:#047857;color:#FFFFFF;border-left:1px solid #6EE7B7;border-bottom:2px solid #0F172A;font-size:8.5px;line-height:1.15;box-sizing:border-box;">متوسط<br/>م${i + 1}</th>`
-  ).join('');
+  const groupRowHtml = `
+    <tr>
+      ${
+        studentSpecs.length > 0
+          ? `<th colspan="${studentSpecs.length}" style="padding:6px 8px;text-align:center;background:${palette.studentHeaderBg};color:#FDE68A;font-size:11px;font-weight:900;border-left:${
+              evalSpecs.length > 0 || summarySpecs.length > 0
+                ? '2px solid #F59E0B'
+                : 'none'
+            };border-bottom:1px solid #334155;box-sizing:border-box;">
+              أولاً: بيانات المتسابق الأساسية والمستوى (خلايا مدمجة لكل متسابق)
+            </th>`
+          : ''
+      }
+      ${
+        evalSpecs.length > 0
+          ? `<th colspan="${evalSpecs.length}" style="padding:6px 8px;text-align:center;background:${palette.evalHeaderBg};color:#FFFFFF;font-size:11px;font-weight:900;border-left:${
+              summarySpecs.length > 0 ? '2px solid #F59E0B' : 'none'
+            };border-bottom:1px solid #334155;box-sizing:border-box;">
+              ثانياً: بيانات التقييم التفصيلية لكل مقيم (خلايا مقسمة — كل مقيم في صف مستقل)
+            </th>`
+          : ''
+      }
+      ${
+        summarySpecs.length > 0
+          ? `<th colspan="${summarySpecs.length}" style="padding:6px 8px;text-align:center;background:${palette.summaryHeaderBg};color:#FEF3C7;font-size:11px;font-weight:900;border-left:none;border-bottom:1px solid #334155;box-sizing:border-box;">
+              ثالثاً: خلاصة المتوسطات والدرجة النهائية المعتمدة (خلايا مدمجة لكل متسابق)
+            </th>`
+          : ''
+      }
+    </tr>
+  `;
+
+  const subHeadersHtml = specs
+    .map((spec, idx) => {
+      const isLastCol = idx === specs.length - 1;
+      const nextGroup = !isLastCol ? specs[idx + 1].group : null;
+      const isGroupBoundary = !isLastCol && nextGroup !== spec.group;
+      const leftBorder = isLastCol
+        ? 'none'
+        : isGroupBoundary
+        ? '2px solid #F59E0B'
+        : spec.group === 'eval'
+        ? '1px solid #93C5FD'
+        : spec.group === 'summary'
+        ? '1px solid #6EE7B7'
+        : '1px solid #475569';
+
+      let bg = '#1E293B';
+      let color = '#FFFFFF';
+      if (spec.group === 'eval') {
+        bg = spec.colKey === 'evScore' ? '#1E3A8A' : spec.colKey === 'evSeg' ? '#1E40AF' : '#1D4ED8';
+        if (spec.colKey === 'evName' || spec.colKey === 'evScore') color = '#FEF08A';
+      } else if (spec.group === 'summary') {
+        bg = spec.colKey === 'averageScore' ? '#065F46' : '#047857';
+        if (spec.colKey === 'averageScore') color = '#FDE68A';
+      }
+
+      const align = spec.align || 'center';
+      const pad = align === 'right' ? '5px 4px' : '5px 2px';
+      const fs = spec.fontSize || '9.5px';
+      return `<th style="padding:${pad};text-align:${align};background:${bg};color:${color};border-left:${leftBorder};border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:${fs};line-height:1.2;">${spec.labelHtml}</th>`;
+    })
+    .join('');
 
   let rowsHtml = '';
 
   if (pageResults.length === 0) {
-    const totalCols = 13 + (5 + maxSegments) + (8 + maxSegments);
     rowsHtml = `
       <tr>
-        <td colspan="${totalCols}" style="padding:24px;text-align:center;font-weight:800;font-size:13px;color:#64748B;background:#F8FAFC;border:1px solid #CBD5E1;">
+        <td colspan="${specs.length}" style="padding:22px;text-align:center;font-weight:800;font-size:13px;color:#64748B;background:#F8FAFC;border:1px solid #CBD5E1;">
           لا يوجد متسابقون مسجلون في هذا القسم حالياً
         </td>
       </tr>
@@ -246,7 +460,7 @@ function buildMergedTablePageHtml(params: {
     pageResults.forEach((r, idxOnPage) => {
       const sIdx = startIndex + idxOnPage;
       const evals =
-        Array.isArray(r.evaluations) && r.evaluations.length > 0
+        hasEvalGroup && Array.isArray(r.evaluations) && r.evaluations.length > 0
           ? r.evaluations
           : [null];
       const spanCount = evals.length;
@@ -321,13 +535,17 @@ function buildMergedTablePageHtml(params: {
         gradeFg = '#881337';
       }
 
+      const regDateShort = r.participant?.registrationDate
+        ? String(r.participant.registrationDate).split(' ')[0]
+        : '-';
+
       evals.forEach((ev: any, evIdx: number) => {
         const isFirstSubRow = evIdx === 0;
         const isLastSubRow = evIdx === spanCount - 1;
         const bottomBorder = isLastSubRow
           ? '2px solid #0F172A'
           : '1px solid #93C5FD';
-        const mergedCellStyle = `border-left:1px solid #CBD5E1;border-bottom:2px solid #0F172A;box-sizing:border-box;overflow:hidden;word-wrap:break-word;`;
+        const mergedCellStyle = `border-bottom:2px solid #0F172A;box-sizing:border-box;overflow:hidden;word-wrap:break-word;`;
 
         const evRowBg = evIdx % 2 === 0 ? '#EFF6FF' : '#DBEAFE';
         const evScoreBg = evIdx % 2 === 0 ? '#E0F2FE' : '#BAE6FD';
@@ -346,151 +564,200 @@ function buildMergedTablePageHtml(params: {
               ? r.maxScore
               : Math.max(0, Number(((r.maxScore || 100) - evScore).toFixed(2)))
             : '-';
-
-        const evSegCellsHtml = Array.from({ length: maxSegments }, (_, segIdx) => {
-          if (segIdx >= (r.segmentsCount || maxSegments)) {
-            return `<td style="padding:4px 2px;text-align:center;vertical-align:middle;background:${evRowBg};color:#94A3B8;border-left:1px solid #93C5FD;border-bottom:${bottomBorder};box-sizing:border-box;font-size:10px;">—</td>`;
-          }
-          const foundSeg = ev
-            ? (ev.segments || []).find(
-                (s: any, i: number) =>
-                  Number(s.segmentNumber || i + 1) === segIdx + 1
-              )
-            : null;
-          const valStr = ev
-            ? ev.isUnmemorized || foundSeg?.isUnmemorized
-              ? '0'
-              : foundSeg
-              ? String(foundSeg.score ?? 0)
-              : '-'
-            : '-';
-          return `<td style="padding:4px 2px;text-align:center;vertical-align:middle;background:${evRowBg};color:#1E3A8A;font-weight:800;border-left:1px solid #93C5FD;border-bottom:${bottomBorder};box-sizing:border-box;font-size:10px;">${escapeHtml(valStr)}</td>`;
-        }).join('');
-
-        const avgSegCellsHtml = isFirstSubRow
-          ? Array.from({ length: maxSegments }, (_, segIdx) => {
-              if (segIdx >= (r.segmentsCount || maxSegments)) {
-                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:#94A3B8;${mergedCellStyle}font-size:10px;">—</td>`;
-              }
-              const avgVal = r.isUnmemorized
-                ? 0
-                : r.segmentAverages?.[segIdx] ?? '-';
-              return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:#065F46;font-weight:800;${mergedCellStyle}font-size:10px;">${escapeHtml(avgVal)}</td>`;
-            }).join('')
-          : '';
-
-        const regDateShort = r.participant?.registrationDate
-          ? String(r.participant.registrationDate).split(' ')[0]
-          : '-';
         const evEvalDateShort = ev ? formatEvalDateShort(ev.timestamp) : '-';
 
-        rowsHtml += `
-          <tr>
-            ${
-              isFirstSubRow
-                ? `
-              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#475569;font-weight:800;${mergedCellStyle}font-size:10px;">${sIdx + 1}</td>
-              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${rankBg};color:${rankColor};font-weight:900;${mergedCellStyle}font-size:10px;">${escapeHtml(rankText)}</td>
-              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:800;${mergedCellStyle}font-size:10px;">${escapeHtml(overallRankText)}</td>
-              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:700;${mergedCellStyle}font-size:9px;white-space:nowrap;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;white-space:nowrap;">${escapeHtml(r.participant?.requestNumber || '-')}</span></td>
-              <td rowspan="${spanCount}" style="padding:4px 5px;text-align:right;vertical-align:middle;background:${studentBg};color:#0F172A;font-weight:900;${mergedCellStyle}font-size:10.5px;">${escapeHtml(r.participant?.name || '-')}</td>
-              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:700;${mergedCellStyle}font-size:9.5px;white-space:nowrap;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;">${escapeHtml(r.participant?.civilId || '-')}</span></td>
-              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:700;${mergedCellStyle}font-size:9.5px;white-space:nowrap;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;">${escapeHtml(r.participant?.phone || '-')}</span></td>
-              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:700;${mergedCellStyle}font-size:10px;">${escapeHtml(r.participant?.gender || '-')}</td>
-              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#0F172A;font-weight:800;${mergedCellStyle}font-size:10px;">${escapeHtml(r.participant?.wilayat || '-')}</td>
-              <td rowspan="${spanCount}" style="padding:4px 4px;text-align:right;vertical-align:middle;background:#EEF2FF;color:#312E81;font-weight:800;${mergedCellStyle}font-size:9.5px;">${escapeHtml(r.level?.name || '-')}</td>
-              <td rowspan="${spanCount}" style="padding:4px 4px;text-align:right;vertical-align:middle;background:#F0FDF4;color:#065F46;font-weight:800;${mergedCellStyle}font-size:9.5px;">${escapeHtml(
-                    formatJuzsDisplay(
-                      r.participant?.juzsOrSurahs || r.level?.juzsOrSurahs || ''
+        const cellsHtml = specs
+          .map((spec, colIdx) => {
+            const isLastCol = colIdx === specs.length - 1;
+            const nextGroup = !isLastCol ? specs[colIdx + 1].group : null;
+            const isGroupBoundary = !isLastCol && nextGroup !== spec.group;
+
+            if (spec.group === 'eval') {
+              const leftBorder = isLastCol
+                ? 'none'
+                : isGroupBoundary
+                ? '2px solid #0F172A'
+                : '1px solid #93C5FD';
+
+              if (spec.colKey === 'evName') {
+                return `<td style="padding:4px 4px;text-align:right;vertical-align:middle;background:${evRowBg};color:#1E3A8A;font-weight:800;border-left:${leftBorder};border-bottom:${bottomBorder};box-sizing:border-box;overflow:hidden;word-wrap:break-word;font-size:10px;">${escapeHtml(evName)}</td>`;
+              }
+              if (spec.colKey === 'evDate') {
+                return `<td style="padding:4px 2px;text-align:center;vertical-align:middle;background:${evRowBg};color:#1E3A8A;font-weight:700;border-left:${leftBorder};border-bottom:${bottomBorder};box-sizing:border-box;font-size:9px;white-space:nowrap;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;white-space:nowrap;">${escapeHtml(evEvalDateShort)}</span></td>`;
+              }
+              if (spec.colKey === 'evSeg') {
+                const segIdx = spec.segIdx ?? 0;
+                if (segIdx >= (r.segmentsCount || maxSegments)) {
+                  return `<td style="padding:4px 2px;text-align:center;vertical-align:middle;background:${evRowBg};color:#94A3B8;border-left:${leftBorder};border-bottom:${bottomBorder};box-sizing:border-box;font-size:10px;">—</td>`;
+                }
+                const foundSeg = ev
+                  ? (ev.segments || []).find(
+                      (s: any, i: number) =>
+                        Number(s.segmentNumber || i + 1) === segIdx + 1
                     )
-                  )}</td>
-              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#475569;font-weight:700;${mergedCellStyle}font-size:9px;white-space:nowrap;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;white-space:nowrap;">${escapeHtml(regDateShort)}</span></td>
-              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#0F172A;font-weight:900;border-left:2px solid #0F172A;border-bottom:2px solid #0F172A;box-sizing:border-box;overflow:hidden;font-size:10px;">${escapeHtml(r.maxScore ?? 100)}</td>
-            `
-                : ''
+                  : null;
+                const valStr = ev
+                  ? ev.isUnmemorized || foundSeg?.isUnmemorized
+                    ? '0'
+                    : foundSeg
+                    ? String(foundSeg.score ?? 0)
+                    : '-'
+                  : '-';
+                return `<td style="padding:4px 2px;text-align:center;vertical-align:middle;background:${evRowBg};color:#1E3A8A;font-weight:800;border-left:${leftBorder};border-bottom:${bottomBorder};box-sizing:border-box;font-size:10px;">${escapeHtml(valStr)}</td>`;
+              }
+              if (spec.colKey === 'evDeduction') {
+                return `<td style="padding:4px 2px;text-align:center;vertical-align:middle;background:${evRowBg};color:#BE123C;font-weight:800;border-left:${leftBorder};border-bottom:${bottomBorder};box-sizing:border-box;font-size:10px;">${escapeHtml(evDeduction)}</td>`;
+              }
+              if (spec.colKey === 'evScore') {
+                const scStr = ev
+                  ? ev.isUnmemorized
+                    ? 'غير حافظ (0)'
+                    : escapeHtml(ev.totalScore)
+                  : 'لم يقيم';
+                return `<td style="padding:4px 2px;text-align:center;vertical-align:middle;background:${evScoreBg};color:#0C4A6E;font-weight:900;border-left:${leftBorder};border-bottom:${bottomBorder};box-sizing:border-box;font-size:10px;">${scStr}</td>`;
+              }
+              return `<td style="padding:4px 4px;text-align:right;vertical-align:middle;background:${evRowBg};color:#334155;font-weight:700;border-left:${leftBorder};border-bottom:${bottomBorder};box-sizing:border-box;overflow:hidden;word-wrap:break-word;font-size:9.5px;">${escapeHtml(ev?.notes ? String(ev.notes).trim() : '-')}</td>`;
             }
 
-            <td style="padding:4px 4px;text-align:right;vertical-align:middle;background:${evRowBg};color:#1E3A8A;font-weight:800;border-left:1px solid #93C5FD;border-bottom:${bottomBorder};box-sizing:border-box;overflow:hidden;word-wrap:break-word;font-size:10px;">${escapeHtml(evName)}</td>
-            <td style="padding:4px 2px;text-align:center;vertical-align:middle;background:${evRowBg};color:#1E3A8A;font-weight:700;border-left:1px solid #93C5FD;border-bottom:${bottomBorder};box-sizing:border-box;font-size:9px;white-space:nowrap;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;white-space:nowrap;">${escapeHtml(evEvalDateShort)}</span></td>
-            ${evSegCellsHtml}
-            <td style="padding:4px 2px;text-align:center;vertical-align:middle;background:${evRowBg};color:#BE123C;font-weight:800;border-left:1px solid #93C5FD;border-bottom:${bottomBorder};box-sizing:border-box;font-size:10px;">${escapeHtml(evDeduction)}</td>
-            <td style="padding:4px 2px;text-align:center;vertical-align:middle;background:${evScoreBg};color:#0C4A6E;font-weight:900;border-left:1px solid #93C5FD;border-bottom:${bottomBorder};box-sizing:border-box;font-size:10px;">${
-          ev
-            ? ev.isUnmemorized
-              ? 'غير حافظ (0)'
-              : escapeHtml(ev.totalScore)
-            : 'لم يقيم'
-        }</td>
-            <td style="padding:4px 4px;text-align:right;vertical-align:middle;background:${evRowBg};color:#334155;font-weight:700;border-left:2px solid #0F172A;border-bottom:${bottomBorder};box-sizing:border-box;overflow:hidden;word-wrap:break-word;font-size:9.5px;">${escapeHtml(
-          ev?.notes ? String(ev.notes).trim() : '-'
-        )}</td>
+            if (!isFirstSubRow) return '';
 
-            ${
-              isFirstSubRow
-                ? `
-              ${avgSegCellsHtml}
-              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:#065F46;font-weight:800;${mergedCellStyle}font-size:10px;">${escapeHtml(r.evaluationsCount ?? 0)}</td>
-              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:#065F46;font-weight:800;${mergedCellStyle}font-size:10px;">${escapeHtml(
-                    r.highestEvalScore !== null && r.highestEvalScore !== undefined
-                      ? r.highestEvalScore
-                      : '-'
-                  )}</td>
-              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:#78350F;font-weight:800;${mergedCellStyle}font-size:10px;">${escapeHtml(
-                    r.lowestEvalScore !== null && r.lowestEvalScore !== undefined
-                      ? r.lowestEvalScore
-                      : '-'
-                  )}</td>
-              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:${
-                    r.evalSpread > 5 ? '#BE123C' : '#065F46'
-                  };font-weight:800;${mergedCellStyle}font-size:10px;">${escapeHtml(
-                    r.evaluationsCount > 1 ? r.evalSpread : '-'
-                  )}</td>
-              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${
-                    r.totalDeductions > 0 ? '#FFF1F2' : summaryBg
-                  };color:#BE123C;font-weight:800;${mergedCellStyle}font-size:10px;">${escapeHtml(
-                    r.isUnmemorized
-                      ? r.maxScore
-                      : r.totalDeductions !== null && r.totalDeductions !== undefined
-                      ? r.totalDeductions
-                      : '-'
-                  )}</td>
-              <td rowspan="${spanCount}" style="padding:4px 3px;text-align:center;vertical-align:middle;background:${
-                    r.isUnmemorized ? '#FFE4E6' : '#FEF3C7'
-                  };color:${
-                    r.isUnmemorized ? '#9F1239' : '#78350F'
-                  };font-weight:900;${mergedCellStyle}font-size:10.5px;">${escapeHtml(
-                    r.isUnmemorized
-                      ? 'غير حافظ (0)'
-                      : r.averageScore !== null && r.averageScore !== undefined
-                      ? r.averageScore
-                      : 'لم يقيم'
-                  )}</td>
-              <td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:#065F46;font-weight:900;${mergedCellStyle}font-size:10px;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;">${escapeHtml(
-                    r.percentage !== null &&
-                      r.percentage !== undefined &&
-                      !r.isUnmemorized
-                      ? `${r.percentage}%`
-                      : '-'
-                  )}</span></td>
-              <td rowspan="${spanCount}" style="padding:4px 3px;text-align:center;vertical-align:middle;background:${gradeBg};color:${gradeFg};font-weight:900;border-left:none;border-bottom:2px solid #0F172A;box-sizing:border-box;overflow:hidden;word-wrap:break-word;font-size:9.5px;">${escapeHtml(
-                    gradeLabel
-                  )}</td>
-            `
-                : ''
+            const leftBorder = isLastCol
+              ? 'none'
+              : isGroupBoundary
+              ? '2px solid #0F172A'
+              : '1px solid #CBD5E1';
+
+            switch (spec.colKey) {
+              case 'serial':
+                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#475569;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:10px;">${sIdx + 1}</td>`;
+              case 'rankInLevel':
+                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${rankBg};color:${rankColor};font-weight:900;border-left:${leftBorder};${mergedCellStyle}font-size:10px;">${escapeHtml(rankText)}</td>`;
+              case 'overallRank':
+                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:10px;">${escapeHtml(overallRankText)}</td>`;
+              case 'requestNumber':
+                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:700;border-left:${leftBorder};${mergedCellStyle}font-size:9px;white-space:nowrap;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;white-space:nowrap;">${escapeHtml(r.participant?.requestNumber || '-')}</span></td>`;
+              case 'name':
+                return `<td rowspan="${spanCount}" style="padding:4px 5px;text-align:right;vertical-align:middle;background:${studentBg};color:#0F172A;font-weight:900;border-left:${leftBorder};${mergedCellStyle}font-size:10.5px;">${escapeHtml(r.participant?.name || '-')}</td>`;
+              case 'civilId':
+                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:700;border-left:${leftBorder};${mergedCellStyle}font-size:9.5px;white-space:nowrap;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;">${escapeHtml(r.participant?.civilId || '-')}</span></td>`;
+              case 'phone':
+                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:700;border-left:${leftBorder};${mergedCellStyle}font-size:9.5px;white-space:nowrap;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;">${escapeHtml(r.participant?.phone || '-')}</span></td>`;
+              case 'gender':
+                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:700;border-left:${leftBorder};${mergedCellStyle}font-size:10px;">${escapeHtml(r.participant?.gender || '-')}</td>`;
+              case 'wilayat':
+                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#0F172A;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:10px;">${escapeHtml(r.participant?.wilayat || '-')}</td>`;
+              case 'level':
+                return `<td rowspan="${spanCount}" style="padding:4px 4px;text-align:right;vertical-align:middle;background:#EEF2FF;color:#312E81;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:9.5px;">${escapeHtml(r.level?.name || '-')}</td>`;
+              case 'juzsOrSurahs':
+                return `<td rowspan="${spanCount}" style="padding:4px 4px;text-align:right;vertical-align:middle;background:#F0FDF4;color:#065F46;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:9.5px;">${escapeHtml(formatJuzsDisplay(r.participant?.juzsOrSurahs || r.level?.juzsOrSurahs || ''))}</td>`;
+              case 'registrationDate':
+                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#475569;font-weight:700;border-left:${leftBorder};${mergedCellStyle}font-size:9px;white-space:nowrap;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;white-space:nowrap;">${escapeHtml(regDateShort)}</span></td>`;
+              case 'maxScore':
+                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${studentBg};color:#0F172A;font-weight:900;border-left:${leftBorder};${mergedCellStyle}font-size:10px;">${escapeHtml(r.maxScore ?? 100)}</td>`;
+              case 'avgSeg': {
+                const segIdx = spec.segIdx ?? 0;
+                if (segIdx >= (r.segmentsCount || maxSegments)) {
+                  return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:#94A3B8;border-left:${leftBorder};${mergedCellStyle}font-size:10px;">—</td>`;
+                }
+                const avgVal = r.isUnmemorized ? 0 : r.segmentAverages?.[segIdx] ?? '-';
+                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:#065F46;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:10px;">${escapeHtml(avgVal)}</td>`;
+              }
+              case 'evaluatorsCount':
+                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:#065F46;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:10px;">${escapeHtml(r.evaluationsCount ?? 0)}</td>`;
+              case 'highestEvalScore':
+                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:#065F46;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:10px;">${escapeHtml(r.highestEvalScore !== null && r.highestEvalScore !== undefined ? r.highestEvalScore : '-')}</td>`;
+              case 'lowestEvalScore':
+                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:#78350F;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:10px;">${escapeHtml(r.lowestEvalScore !== null && r.lowestEvalScore !== undefined ? r.lowestEvalScore : '-')}</td>`;
+              case 'evalSpread':
+                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:${r.evalSpread > 5 ? '#BE123C' : '#065F46'};font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:10px;">${escapeHtml(r.evaluationsCount > 1 ? r.evalSpread : '-')}</td>`;
+              case 'totalDeductions':
+                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${r.totalDeductions > 0 ? '#FFF1F2' : summaryBg};color:#BE123C;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:10px;">${escapeHtml(r.isUnmemorized ? r.maxScore : r.totalDeductions !== null && r.totalDeductions !== undefined ? r.totalDeductions : '-')}</td>`;
+              case 'averageScore':
+                return `<td rowspan="${spanCount}" style="padding:4px 3px;text-align:center;vertical-align:middle;background:${r.isUnmemorized ? '#FFE4E6' : '#FEF3C7'};color:${r.isUnmemorized ? '#9F1239' : '#78350F'};font-weight:900;border-left:${leftBorder};${mergedCellStyle}font-size:10.5px;">${escapeHtml(r.isUnmemorized ? 'غير حافظ (0)' : r.averageScore !== null && r.averageScore !== undefined ? r.averageScore : 'لم يقيم')}</td>`;
+              case 'percentage':
+                return `<td rowspan="${spanCount}" style="padding:4px 2px;text-align:center;vertical-align:middle;background:${summaryBg};color:#065F46;font-weight:900;border-left:${leftBorder};${mergedCellStyle}font-size:10px;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;">${escapeHtml(r.percentage !== null && r.percentage !== undefined && !r.isUnmemorized ? `${r.percentage}%` : '-')}</span></td>`;
+              case 'grade':
+              default:
+                return `<td rowspan="${spanCount}" style="padding:4px 3px;text-align:center;vertical-align:middle;background:${gradeBg};color:${gradeFg};font-weight:900;border-left:${leftBorder};${mergedCellStyle}font-size:9.5px;">${escapeHtml(gradeLabel)}</td>`;
             }
-          </tr>
-        `;
+          })
+          .join('');
+
+        rowsHtml += `<tr>${cellsHtml}</tr>`;
       });
     });
   }
 
   return `
+    <div style="margin-bottom:10px;">
+      <div style="background:${palette.bannerBg};color:${palette.bannerText};padding:8px 14px;text-align:center;font-size:14.5px;font-weight:900;border:2px solid #0F172A;border-bottom:none;border-radius:10px 10px 0 0;">
+        ${escapeHtml(sectionTitle)}
+      </div>
+      <div style="background:${palette.subBannerBg};color:${palette.subBannerText};padding:5px 14px;text-align:center;font-size:11px;font-weight:800;border:2px solid #0F172A;border-bottom:none;">
+        ${escapeHtml(sectionSubtitle)}
+      </div>
+      <table style="width:1636px;border-collapse:separate;border-spacing:0;table-layout:fixed;direction:rtl;border:2px solid #0F172A;box-sizing:border-box;">
+        ${colgroupHtml}
+        <thead>
+          ${groupRowHtml}
+          <tr style="background:#1E293B;color:#FFFFFF;font-weight:900;font-size:9.5px;line-height:1.25;">
+            ${subHeadersHtml}
+          </tr>
+        </thead>
+        <tbody>
+          ${rowsHtml}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+/**
+ * بناء HTML لصفحة واحدة أفقية (Landscape) من الجدول الشامل المدمج — تدعم عرض قسم واحد أو تجميع أكثر من مستوى في نفس الصفحة
+ */
+function buildMergedTableSheetHtml(params: {
+  compName: string;
+  seasonText?: string;
+  headerRightLabel: string;
+  blocks: MergedTableBlock[];
+  visibleColumns?: string[];
+  globalPageNumber: number;
+  showSignatures: boolean;
+  crestBannerHtml: string;
+  getEvaluatorName: (evaluatorId: number, fallbackName?: string) => string;
+  formatJuzsDisplay: (raw?: string) => string;
+}): string {
+  const {
+    compName,
+    seasonText,
+    headerRightLabel,
+    blocks,
+    visibleColumns,
+    globalPageNumber,
+    showSignatures,
+    crestBannerHtml,
+    getEvaluatorName,
+    formatJuzsDisplay,
+  } = params;
+
+  const blocksHtml = blocks
+    .map(block =>
+      buildMergedTableBlockHtml({
+        block,
+        visibleColumns,
+        getEvaluatorName,
+        formatJuzsDisplay,
+      })
+    )
+    .join('');
+
+  return `
     <div class="pdf-landscape-sheet" style="width:1680px;min-height:1140px;background:#FFFFFF;padding:14px 22px;box-sizing:border-box;direction:rtl;font-family:'Tajawal','Cairo',sans-serif;display:flex;flex-direction:column;justify-content:space-between;page-break-after:always;break-after:page;">
       <div>
-        <!-- الترويسة الرسمية بالشعارات الثلاثة (محافظة الظاهرة • المسابقة • وزارة الأوقاف) -->
+        <!-- الترويسة الرسمية بالشعارات الثلاثة -->
         ${crestBannerHtml}
 
-        <!-- شريط معلومات المسابقة والموسم ورقم الصفحة -->
+        <!-- شريط معلومات المسابقة والموسم -->
         <div style="display:flex;align-items:center;justify-content:space-between;background:#09152C;color:#FFFFFF;padding:5px 14px;margin-bottom:6px;border-bottom:2px solid #D97706;">
           <div style="display:flex;align-items:center;gap:10px;">
             <span style="font-size:12.5px;font-weight:900;color:#FDE68A;">${escapeHtml(compName)}</span>
@@ -501,76 +768,17 @@ function buildMergedTablePageHtml(params: {
             }
           </div>
           <div style="font-size:11px;font-weight:800;color:#E2E8F0;">
-            قسم: ${escapeHtml(sectionTitle)} — (صفحة ${pageNumberInSection} من ${totalPagesInSection})
+            ${escapeHtml(headerRightLabel)}
           </div>
         </div>
 
-        <!-- الشريط العلوي المطابق لورقة الإكسل (Title Banner + Subtitle Banner) -->
-        <div style="background:${palette.bannerBg};color:${palette.bannerText};padding:9px 14px;text-align:center;font-size:15px;font-weight:900;border:2px solid #0F172A;border-bottom:none;border-radius:10px 10px 0 0;">
-          ${escapeHtml(sectionTitle)}
-        </div>
-        <div style="background:${palette.subBannerBg};color:${palette.subBannerText};padding:6px 14px;text-align:center;font-size:11.5px;font-weight:800;border:2px solid #0F172A;border-bottom:none;">
-          ${escapeHtml(sectionSubtitle)}
-        </div>
-
-        <!-- الجدول الشامل المدمج المطابق للإكسل -->
-        <table style="width:1636px;border-collapse:separate;border-spacing:0;table-layout:fixed;direction:rtl;border:2px solid #0F172A;box-sizing:border-box;">
-          ${colgroupHtml}
-          <thead>
-            <tr>
-              <th colspan="13" style="padding:6px 8px;text-align:center;background:${palette.studentHeaderBg};color:#FDE68A;font-size:11px;font-weight:900;border-left:2px solid #F59E0B;border-bottom:1px solid #334155;box-sizing:border-box;">
-                أولاً: بيانات المتسابق الأساسية والمستوى (خلايا مدمجة لكل متسابق)
-              </th>
-              <th colspan="${5 + maxSegments}" style="padding:6px 8px;text-align:center;background:${palette.evalHeaderBg};color:#FFFFFF;font-size:11px;font-weight:900;border-left:2px solid #F59E0B;border-bottom:1px solid #334155;box-sizing:border-box;">
-                ثانياً: بيانات التقييم التفصيلية لكل مقيم (خلايا مقسمة — كل مقيم في صف مستقل)
-              </th>
-              <th colspan="${8 + maxSegments}" style="padding:6px 8px;text-align:center;background:${palette.summaryHeaderBg};color:#FEF3C7;font-size:11px;font-weight:900;border-left:none;border-bottom:1px solid #334155;box-sizing:border-box;">
-                ثالثاً: خلاصة المتوسطات والدرجة النهائية المعتمدة (خلايا مدمجة لكل متسابق)
-              </th>
-            </tr>
-            <tr style="background:#1E293B;color:#FFFFFF;font-weight:900;font-size:9.5px;line-height:1.25;">
-              <th style="padding:5px 2px;text-align:center;background:#1E293B;border-left:1px solid #475569;border-bottom:2px solid #0F172A;box-sizing:border-box;">م</th>
-              <th style="padding:5px 2px;text-align:center;background:#1E293B;border-left:1px solid #475569;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9px;">المركز بالمستوى</th>
-              <th style="padding:5px 2px;text-align:center;background:#1E293B;border-left:1px solid #475569;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9px;">الترتيب العام</th>
-              <th style="padding:5px 2px;text-align:center;background:#1E293B;border-left:1px solid #475569;border-bottom:2px solid #0F172A;box-sizing:border-box;">رقم الطلب</th>
-              <th style="padding:5px 5px;text-align:right;background:#1E293B;border-left:1px solid #475569;border-bottom:2px solid #0F172A;box-sizing:border-box;">الاسم الكامل</th>
-              <th style="padding:5px 2px;text-align:center;background:#1E293B;border-left:1px solid #475569;border-bottom:2px solid #0F172A;box-sizing:border-box;">الرقم المدني</th>
-              <th style="padding:5px 2px;text-align:center;background:#1E293B;border-left:1px solid #475569;border-bottom:2px solid #0F172A;box-sizing:border-box;">رقم الهاتف</th>
-              <th style="padding:5px 2px;text-align:center;background:#1E293B;border-left:1px solid #475569;border-bottom:2px solid #0F172A;box-sizing:border-box;">الجنس</th>
-              <th style="padding:5px 2px;text-align:center;background:#1E293B;border-left:1px solid #475569;border-bottom:2px solid #0F172A;box-sizing:border-box;">الولاية</th>
-              <th style="padding:5px 4px;text-align:right;background:#1E293B;border-left:1px solid #475569;border-bottom:2px solid #0F172A;box-sizing:border-box;">مستوى المشاركة</th>
-              <th style="padding:5px 4px;text-align:right;background:#1E293B;border-left:1px solid #475569;border-bottom:2px solid #0F172A;box-sizing:border-box;">المقرر / الأجزاء</th>
-              <th style="padding:5px 2px;text-align:center;background:#1E293B;border-left:1px solid #475569;border-bottom:2px solid #0F172A;box-sizing:border-box;">تاريخ التسجيل</th>
-              <th style="padding:5px 2px;text-align:center;background:#1E293B;border-left:2px solid #F59E0B;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9px;">الدرجة العظمى</th>
-
-              <th style="padding:5px 4px;text-align:right;background:#1D4ED8;color:#FEF08A;border-left:1px solid #93C5FD;border-bottom:2px solid #0F172A;box-sizing:border-box;">المقيم المعتمد</th>
-              <th style="padding:5px 2px;text-align:center;background:#1D4ED8;border-left:1px solid #93C5FD;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9px;">تاريخ التقييم</th>
-              ${evalSegHeadersHtml}
-              <th style="padding:5px 2px;text-align:center;background:#1D4ED8;border-left:1px solid #93C5FD;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9px;">خصم المقيم</th>
-              <th style="padding:5px 2px;text-align:center;background:#1E3A8A;color:#FEF08A;border-left:1px solid #93C5FD;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9px;">درجة المقيم</th>
-              <th style="padding:5px 4px;text-align:right;background:#1D4ED8;border-left:2px solid #F59E0B;border-bottom:2px solid #0F172A;box-sizing:border-box;">ملاحظات المقيم</th>
-
-              ${avgSegHeadersHtml}
-              <th style="padding:5px 2px;text-align:center;background:#047857;border-left:1px solid #6EE7B7;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9px;">عدد المقيمين</th>
-              <th style="padding:5px 2px;text-align:center;background:#047857;border-left:1px solid #6EE7B7;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9px;">أعلى تقييم</th>
-              <th style="padding:5px 2px;text-align:center;background:#047857;border-left:1px solid #6EE7B7;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9px;">أدنى تقييم</th>
-              <th style="padding:5px 2px;text-align:center;background:#047857;border-left:1px solid #6EE7B7;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9px;">الفارق</th>
-              <th style="padding:5px 2px;text-align:center;background:#047857;border-left:1px solid #6EE7B7;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9px;">متوسط الخصم</th>
-              <th style="padding:5px 2px;text-align:center;background:#065F46;color:#FDE68A;border-left:1px solid #6EE7B7;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9px;">الدرجة النهائية المعتمدة</th>
-              <th style="padding:5px 2px;text-align:center;background:#047857;border-left:1px solid #6EE7B7;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9px;">النسبة المئوية</th>
-              <th style="padding:5px 2px;text-align:center;background:#047857;border-left:none;border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:9.5px;">التقدير العام</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${rowsHtml}
-          </tbody>
-        </table>
+        ${blocksHtml}
       </div>
 
-      <!-- تذييل الصفحة والتوقيعات الرسمية في نهاية القسم -->
-      <div style="margin-top:10px;">
+      <!-- تذييل الصفحة والتوقيعات الرسمية -->
+      <div style="margin-top:8px;">
         ${
-          isLastPageOfSection
+          showSignatures
             ? `
           <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-bottom:8px;padding-top:8px;border-top:2px solid #F59E0B;text-align:center;font-size:11px;font-weight:900;color:#0F172A;">
             <div style="padding:6px;background:#F8FAFC;border:1px solid #CBD5E1;border-radius:8px;">
@@ -590,7 +798,7 @@ function buildMergedTablePageHtml(params: {
             : ''
         }
         <div style="display:flex;align-items:center;justify-content:space-between;font-size:10px;font-weight:800;color:#64748B;padding-top:4px;border-top:1px solid #E2E8F0;">
-          <span>${escapeHtml(compName)} — ${escapeHtml(sectionTitle)}</span>
+          <span>${escapeHtml(compName)} — ${escapeHtml(headerRightLabel)}</span>
           <span>تاريخ الإصدار: ${new Date().toLocaleDateString('ar-OM')}</span>
           <span>صفحة (${globalPageNumber})</span>
         </div>
@@ -699,9 +907,8 @@ function buildSummarySheetPageHtml(params: {
 
 /**
  * تصدير ملف PDF واحد شامل بصفحات أفقية (Landscape) مرتب تماماً بنفس ترتيب ورقات ملف الإكسل:
- * - كل مستوى من مستويات المسابقة في صفحات أفقية خاصة به (مع ترويسة الجدول في كل صفحة وعدم انقطاع أي متسابق).
- * - يليه قسم الجدول الشامل المدمج العام (جميع المستويات) في صفحات أفقية خاصة به.
- * - يليه قسم الإحصائيات التفصيلية للمستويات والولايات والجنس في صفحة أفقية خاصة به.
+ * - كل مستوى في صفحات مستقلة افتراضياً (أو مدمجة إذا اتسعت الصفحة عند تفعيل الخيار الثاني).
+ * - يدعم إظهار/إخفاء الأعمدة المحددة من شريط تحديد الأعمدة.
  */
 export async function exportComprehensiveWorkbookStylePdf(
   options: ComprehensivePdfOptions,
@@ -713,6 +920,8 @@ export async function exportComprehensiveWorkbookStylePdf(
     filteredResults,
     baseFilteredResults,
     levelSectionsOverride,
+    visibleColumns,
+    pageBreakMode = 'separate_per_level',
     wilayatOptions,
     genderOptions,
     getEvaluatorName,
@@ -728,7 +937,9 @@ export async function exportComprehensiveWorkbookStylePdf(
   const pageHtmlList: string[] = [];
   let globalPageNumber = 1;
 
-  // 1. أقسام المستويات (كل مستوى في صفحات أفقية خاصة به، بنفس ترتيب ورقات الإكسل مع احترام الترتيب وعدد الأوائل)
+  const { hasEvalGroup } = buildMergedColSpecs(3, visibleColumns);
+
+  // 1. أقسام المستويات (مع احترام الترتيب وعدد الأوائل)
   const levels: CompetitionLevel[] = comp.levels || [];
   const sectionsToRender: { level: CompetitionLevel; lvlIdx: number; levelResults: any[] }[] =
     levelSectionsOverride && levelSectionsOverride.length > 0
@@ -757,8 +968,7 @@ export async function exportComprehensiveWorkbookStylePdf(
             }),
         }));
 
-  sectionsToRender.forEach(({ level: lvl, lvlIdx, levelResults }) => {
-
+  const preparedSections = sectionsToRender.map(({ level: lvl, lvlIdx, levelResults }) => {
     const lvlMemorizedCount = levelResults.filter(
       (r: any) => r.averageScore !== null && !r.isUnmemorized
     ).length;
@@ -771,35 +981,154 @@ export async function exportComprehensiveWorkbookStylePdf(
 
     const sectionTitle = `${comp.name} — نتائج ${lvl.name} (${formatJuzsDisplay(lvl.juzsOrSurahs)})`;
     const sectionSubtitle = `إجمالي المسجلين بالمستوى: ${levelResults.length} | الحافظون المقيمون: ${lvlMemorizedCount} | غير حافظين: ${lvlUnmemorizedCount} | بانتظار التقييم: ${lvlPendingCount} | الدرجة العظمى: ${lvl.maxScore}`;
-
-    const chunks = chunkResultsBySubRows(levelResults, 14);
+    const totalSubRows = levelResults.reduce(
+      (sum: number, r: any) =>
+        sum + (hasEvalGroup ? Math.max(1, Array.isArray(r.evaluations) ? r.evaluations.length : 1) : 1),
+      0
+    );
     const maxSegsForLevel = Math.max(1, Number(lvl.segmentsCount || 3));
     const palette = LEVEL_PALETTES[lvlIdx % LEVEL_PALETTES.length];
+    return {
+      level: lvl,
+      levelResults,
+      sectionTitle,
+      sectionSubtitle,
+      totalSubRows: Math.max(1, totalSubRows),
+      maxSegsForLevel,
+      palette,
+    };
+  });
 
-    let runningIdx = 0;
-    chunks.forEach((chunk, chunkIdx) => {
+  if (pageBreakMode === 'fit_multiple') {
+    let packedBlocks: MergedTableBlock[] = [];
+    let packedNames: string[] = [];
+    let packedWeight = 0;
+
+    const flushPackedSheet = () => {
+      if (packedBlocks.length === 0) return;
       pageHtmlList.push(
-        buildMergedTablePageHtml({
+        buildMergedTableSheetHtml({
           compName: comp.name,
           seasonText: comp.seasonText,
-          sectionTitle,
-          sectionSubtitle,
-          pageResults: chunk,
-          startIndex: runningIdx,
-          maxSegments: maxSegsForLevel,
-          palette,
-          pageNumberInSection: chunkIdx + 1,
-          totalPagesInSection: chunks.length,
+          headerRightLabel: packedNames.join(' • '),
+          blocks: packedBlocks,
+          visibleColumns,
           globalPageNumber: globalPageNumber++,
-          isLastPageOfSection: chunkIdx === chunks.length - 1,
+          showSignatures: true,
           crestBannerHtml: landscapeCrestBannerHtml,
           getEvaluatorName,
           formatJuzsDisplay,
         })
       );
-      runningIdx += chunk.length;
+      packedBlocks = [];
+      packedNames = [];
+      packedWeight = 0;
+    };
+
+    preparedSections.forEach(sec => {
+      const weightCost = 4 + sec.totalSubRows;
+      if (sec.totalSubRows <= 13 && packedWeight + weightCost <= 17) {
+        packedBlocks.push({
+          sectionTitle: sec.sectionTitle,
+          sectionSubtitle: sec.sectionSubtitle,
+          pageResults: sec.levelResults,
+          startIndex: 0,
+          maxSegments: sec.maxSegsForLevel,
+          palette: sec.palette,
+          pageNumberInSection: 1,
+          totalPagesInSection: 1,
+          isLastPageOfSection: true,
+        });
+        packedNames.push(sec.level.name);
+        packedWeight += weightCost;
+      } else if (sec.totalSubRows <= 13) {
+        flushPackedSheet();
+        packedBlocks.push({
+          sectionTitle: sec.sectionTitle,
+          sectionSubtitle: sec.sectionSubtitle,
+          pageResults: sec.levelResults,
+          startIndex: 0,
+          maxSegments: sec.maxSegsForLevel,
+          palette: sec.palette,
+          pageNumberInSection: 1,
+          totalPagesInSection: 1,
+          isLastPageOfSection: true,
+        });
+        packedNames.push(sec.level.name);
+        packedWeight = weightCost;
+      } else {
+        flushPackedSheet();
+        const chunks = chunkResultsBySubRows(sec.levelResults, 14, hasEvalGroup);
+        let runningIdx = 0;
+        chunks.forEach((chunk, chunkIdx) => {
+          pageHtmlList.push(
+            buildMergedTableSheetHtml({
+              compName: comp.name,
+              seasonText: comp.seasonText,
+              headerRightLabel: `قسم: ${sec.level.name} — (صفحة ${chunkIdx + 1} من ${chunks.length})`,
+              blocks: [
+                {
+                  sectionTitle: sec.sectionTitle,
+                  sectionSubtitle: sec.sectionSubtitle,
+                  pageResults: chunk,
+                  startIndex: runningIdx,
+                  maxSegments: sec.maxSegsForLevel,
+                  palette: sec.palette,
+                  pageNumberInSection: chunkIdx + 1,
+                  totalPagesInSection: chunks.length,
+                  isLastPageOfSection: chunkIdx === chunks.length - 1,
+                },
+              ],
+              visibleColumns,
+              globalPageNumber: globalPageNumber++,
+              showSignatures: chunkIdx === chunks.length - 1,
+              crestBannerHtml: landscapeCrestBannerHtml,
+              getEvaluatorName,
+              formatJuzsDisplay,
+            })
+          );
+          runningIdx += chunk.length;
+        });
+      }
     });
-  });
+
+    flushPackedSheet();
+  } else {
+    // الافتراضي: كل مستوى يبدأ في صفحة مستقلة (أو أكثر إذا تعددت أسماؤه) مع الترويسة الرسمية
+    preparedSections.forEach(sec => {
+      const chunks = chunkResultsBySubRows(sec.levelResults, 14, hasEvalGroup);
+      let runningIdx = 0;
+      chunks.forEach((chunk, chunkIdx) => {
+        pageHtmlList.push(
+          buildMergedTableSheetHtml({
+            compName: comp.name,
+            seasonText: comp.seasonText,
+            headerRightLabel: `قسم: ${sec.level.name} — (صفحة ${chunkIdx + 1} من ${chunks.length})`,
+            blocks: [
+              {
+                sectionTitle: sec.sectionTitle,
+                sectionSubtitle: sec.sectionSubtitle,
+                pageResults: chunk,
+                startIndex: runningIdx,
+                maxSegments: sec.maxSegsForLevel,
+                palette: sec.palette,
+                pageNumberInSection: chunkIdx + 1,
+                totalPagesInSection: chunks.length,
+                isLastPageOfSection: chunkIdx === chunks.length - 1,
+              },
+            ],
+            visibleColumns,
+            globalPageNumber: globalPageNumber++,
+            showSignatures: chunkIdx === chunks.length - 1,
+            crestBannerHtml: landscapeCrestBannerHtml,
+            getEvaluatorName,
+            formatJuzsDisplay,
+          })
+        );
+        runningIdx += chunk.length;
+      });
+    });
+  }
 
   // 2. قسم الجدول الشامل المدمج العام (جميع المستويات معاً) في صفحات أفقية خاصة به
   const maxSegsOverall = Math.max(
@@ -807,34 +1136,41 @@ export async function exportComprehensiveWorkbookStylePdf(
     ...(comp.levels || []).map(l => Number(l.segmentsCount || 3)),
     ...filteredResults.map((r: any) => Number(r.segmentsCount || 3))
   );
-  const allChunks = chunkResultsBySubRows(filteredResults, 14);
+  const allChunks = chunkResultsBySubRows(filteredResults, 14, hasEvalGroup);
   const overallTitle = `${comp.name} — الكشف الشامل المدمج العام (جميع المستويات)`;
   const overallSubtitle = `إجمالي المتسابقين بالكشف الشامل: ${filteredResults.length} | كل متسابق في سجل موحد (بيانات المتسابق مدمجة + تقييم كل مقيم في صف مستقل + المتوسطات والدرجة النهائية مدمجة)`;
 
   let overallRunningIdx = 0;
   allChunks.forEach((chunk, chunkIdx) => {
     pageHtmlList.push(
-      buildMergedTablePageHtml({
+      buildMergedTableSheetHtml({
         compName: comp.name,
         seasonText: comp.seasonText,
-        sectionTitle: overallTitle,
-        sectionSubtitle: overallSubtitle,
-        pageResults: chunk,
-        startIndex: overallRunningIdx,
-        maxSegments: maxSegsOverall,
-        palette: {
-          bannerBg: '#09152C',
-          bannerText: '#FDE68A',
-          subBannerBg: '#FEF3C7',
-          subBannerText: '#78350F',
-          studentHeaderBg: '#0F172A',
-          evalHeaderBg: '#1E3A8A',
-          summaryHeaderBg: '#065F46',
-        },
-        pageNumberInSection: chunkIdx + 1,
-        totalPagesInSection: allChunks.length,
+        headerRightLabel: `قسم: الكشف الشامل المدمج العام — (صفحة ${chunkIdx + 1} من ${allChunks.length})`,
+        blocks: [
+          {
+            sectionTitle: overallTitle,
+            sectionSubtitle: overallSubtitle,
+            pageResults: chunk,
+            startIndex: overallRunningIdx,
+            maxSegments: maxSegsOverall,
+            palette: {
+              bannerBg: '#09152C',
+              bannerText: '#FDE68A',
+              subBannerBg: '#FEF3C7',
+              subBannerText: '#78350F',
+              studentHeaderBg: '#0F172A',
+              evalHeaderBg: '#1E3A8A',
+              summaryHeaderBg: '#065F46',
+            },
+            pageNumberInSection: chunkIdx + 1,
+            totalPagesInSection: allChunks.length,
+            isLastPageOfSection: chunkIdx === allChunks.length - 1,
+          },
+        ],
+        visibleColumns,
         globalPageNumber: globalPageNumber++,
-        isLastPageOfSection: chunkIdx === allChunks.length - 1,
+        showSignatures: chunkIdx === allChunks.length - 1,
         crestBannerHtml: landscapeCrestBannerHtml,
         getEvaluatorName,
         formatJuzsDisplay,

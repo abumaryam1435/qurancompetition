@@ -608,6 +608,13 @@ export async function appendDomElementToJsPdf({
       }
     });
 
+    const forcedBreakYs = Array.from(
+      clone.querySelectorAll('.pdf-level-break-before, [data-pdf-page-break="before"]')
+    )
+      .map(node => Math.floor((node as HTMLElement).getBoundingClientRect().top - cloneRect.top))
+      .filter(y => y > 4 && y < totalCssHeight - 4)
+      .sort((a, b) => a - b);
+
     const atomicNodes = Array.from(
       clone.querySelectorAll(`${atomicSelector}, thead`)
     ) as HTMLElement[];
@@ -658,7 +665,15 @@ export async function appendDomElementToJsPdf({
 
       let nextY = Math.min(totalCssHeight, cursorY + availableBodyCss);
 
-      if (nextY < totalCssHeight) {
+      // احترام فواصل بداية المستويات الإجبارية ليبدأ كل مستوى من أول الصفحة الجديدة مع ترويسته
+      const forcedBreakInRange = forcedBreakYs.find(
+        by => by > cursorY + 4 && by <= nextY
+      );
+      if (forcedBreakInRange !== undefined) {
+        nextY = forcedBreakInRange;
+      }
+
+      if (nextY < totalCssHeight && forcedBreakInRange === undefined) {
         // منع انقطاع أي صف جدول أو كتلة بين صفحتين
         const crossing = domBlocks.filter(
           b =>

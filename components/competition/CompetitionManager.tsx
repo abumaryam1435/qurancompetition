@@ -10449,6 +10449,9 @@ function CompetitionReports({
   const [visibleTableColumns, setVisibleTableColumns] = useState<
     ReportTableColumnKey[]
   >(() => [...ALL_REPORT_TABLE_COLUMNS]);
+  const [levelPageBreakMode, setLevelPageBreakMode] = useState<
+    'separate_per_level' | 'fit_multiple'
+  >('separate_per_level');
   const [showTopPerformersExportModal, setShowTopPerformersExportModal] =
     useState(false);
   const [topModalPresetSource, setTopModalPresetSource] = useState<
@@ -11379,6 +11382,7 @@ function CompetitionReports({
     thead { display: table-header-group !important; }
     tfoot { display: table-footer-group !important; page-break-inside: avoid !important; break-inside: avoid !important; }
     tr, tbody.pdf-avoid-break, .pdf-avoid-break { page-break-inside: avoid !important; break-inside: avoid !important; }
+    .pdf-level-break-before { page-break-before: always !important; break-before: page !important; }
     h1, h2, h3, h4, h5 { page-break-after: avoid !important; break-after: avoid !important; }
   </style>
 </head>
@@ -11481,6 +11485,8 @@ function CompetitionReports({
           filteredResults,
           baseFilteredResults: analyticsResults,
           levelSectionsOverride,
+          visibleColumns: visibleTableColumns,
+          pageBreakMode: levelPageBreakMode,
           wilayatOptions: filterOptionsMap.wilayats,
           genderOptions: filterOptionsMap.genders,
           getEvaluatorName,
@@ -11515,6 +11521,7 @@ function CompetitionReports({
         titleBanner: `${comp.name} — الجدول الشامل المدمج لـ ${lvl.name} (${formatJuzsOrSurahsDisplay(lvl.juzsOrSurahs)})`,
         subtitleBanner: `عدد المتسابقين في المستوى: ${levelResults.length} | عدد المقاطع: ${lvl.segmentsCount} | الدرجة العظمى: ${lvl.maxScore}`,
         maxSegmentsCount: Number(lvl.segmentsCount || 3),
+        visibleColumns: visibleTableColumns,
         getEvaluatorName,
         formatJuzsDisplay: formatJuzsOrSurahsDisplay,
       });
@@ -11532,6 +11539,7 @@ function CompetitionReports({
       compName: comp.name,
       titleBanner: `${comp.name} — الجدول الشامل المدمج العام لجميع المتسابقين وتفاصيل التقييمات والمتوسطات`,
       subtitleBanner: `إجمالي المتسابقين: ${filteredResults.length} | كل متسابق في سجل موحد (خلايا مدمجة لبيانات المتسابق + صفوف مقسمة لكل مقيم + خلايا مدمجة للمتوسطات والدرجة النهائية)`,
+      visibleColumns: visibleTableColumns,
       getEvaluatorName,
       formatJuzsDisplay: formatJuzsOrSurahsDisplay,
     });
@@ -11648,69 +11656,124 @@ function CompetitionReports({
   const exportExcel = () => {
     const evaluatorsList = activeEvaluatorsList;
 
+    const visibleExcelColsSet = new Set<ReportTableColumnKey>(
+      visibleTableColumns.length > 0 ? visibleTableColumns : ALL_REPORT_TABLE_COLUMNS
+    );
+    const isExcelCol = (k: ReportTableColumnKey) => visibleExcelColsSet.has(k);
+
     const buildParticipantResultRow = (
       r: (typeof filteredResults)[number],
       evalsForColumns: CompetitionEvaluator[]
     ) => {
-      const row: Record<string, any> = {
-        'المركز في المستوى':
+      const row: Record<string, any> = {};
+      if (isExcelCol('rankInLevel')) {
+        row['المركز في المستوى'] =
           r.rankInLevel !== null
             ? r.rankInLevel
             : r.isUnmemorized
             ? 'غير حافظ'
-            : '-',
-        'الترتيب العام':
+            : '-';
+      }
+      if (isExcelCol('overallRank')) {
+        row['الترتيب العام'] =
           r.overallRank !== null
             ? r.overallRank
             : r.isUnmemorized
             ? 'غير حافظ'
-            : '-',
-        'رقم الطلب': r.participant.requestNumber || '-',
-        'الاسم الكامل': r.participant.name,
-        'الرقم المدني': r.participant.civilId || '-',
-        'رقم الهاتف': r.participant.phone || '-',
-        الجنس: r.participant.gender || '-',
-        الولاية: r.participant.wilayat || '-',
-        'مستوى المشاركة': r.level?.name || '',
-        'المقرر / الأجزاء': formatJuzsOrSurahsDisplay(
+            : '-';
+      }
+      if (isExcelCol('requestNumber')) {
+        row['رقم الطلب'] = r.participant.requestNumber || '-';
+      }
+      if (isExcelCol('name')) {
+        row['الاسم الكامل'] = r.participant.name;
+      }
+      if (isExcelCol('civilId')) {
+        row['الرقم المدني'] = r.participant.civilId || '-';
+      }
+      if (isExcelCol('phone')) {
+        row['رقم الهاتف'] = r.participant.phone || '-';
+      }
+      if (isExcelCol('gender')) {
+        row['الجنس'] = r.participant.gender || '-';
+      }
+      if (isExcelCol('wilayat')) {
+        row['الولاية'] = r.participant.wilayat || '-';
+      }
+      if (isExcelCol('level')) {
+        row['مستوى المشاركة'] = r.level?.name || '';
+      }
+      if (isExcelCol('juzsOrSurahs')) {
+        row['المقرر / الأجزاء'] = formatJuzsOrSurahsDisplay(
           r.participant.juzsOrSurahs || r.level?.juzsOrSurahs || ''
-        ),
-        'حالة الحفظ': r.isUnmemorized
+        );
+      }
+      if (isExcelCol('grade')) {
+        row['حالة الحفظ'] = r.isUnmemorized
           ? 'غير حافظ'
           : r.evaluationsCount > 0
           ? 'حافظ'
-          : 'بانتظار التقييم',
-        'الدرجة العظمى': r.maxScore,
-        'عدد المقيمين': r.evaluationsCount,
-      };
-
-      evalsForColumns.forEach(evaluatorItem => {
-        const evRecord = r.evaluations.find(
-          e => Number(e.evaluatorId) === Number(evaluatorItem.id)
-        );
-        row[`تقييم: ${evaluatorItem.name}`] = evRecord
-          ? evRecord.isUnmemorized
-            ? 'غير حافظ (0)'
-            : evRecord.totalScore
-          : '-';
-      });
-
-      row['أعلى تقييم'] = r.highestEvalScore !== null ? r.highestEvalScore : '-';
-      row['أدنى تقييم'] = r.lowestEvalScore !== null ? r.lowestEvalScore : '-';
-      row['فارق التقييمين'] = r.evaluationsCount > 1 ? r.evalSpread : '-';
-      row['إجمالي الخصم'] =
-        r.totalDeductions !== null && !r.isUnmemorized ? r.totalDeductions : '-';
-      row['المتوسط بين المقيمين'] =
-        r.averageScore !== null
-          ? r.isUnmemorized
-            ? 'غير حافظ (0)'
-            : r.averageScore
-          : 'لم يقيم';
-      row['النسبة المئوية'] =
-        r.percentage !== null && !r.isUnmemorized ? `${r.percentage}%` : '-';
-      row['التقدير العام'] = r.gradeInfo.label;
-      row['تاريخ التقييم'] = r.evaluationDateDisplay || '-';
-      row['وقت وتاريخ التسجيل'] = r.participant.registrationDate || '-';
+          : 'بانتظار التقييم';
+      }
+      if (isExcelCol('maxScore')) {
+        row['الدرجة العظمى'] = r.maxScore;
+      }
+      if (isExcelCol('evaluatorsCount')) {
+        row['عدد المقيمين'] = r.evaluationsCount;
+      }
+      if (isExcelCol('evaluatorScores')) {
+        evalsForColumns.forEach(evaluatorItem => {
+          const evRecord = r.evaluations.find(
+            e => Number(e.evaluatorId) === Number(evaluatorItem.id)
+          );
+          row[`تقييم: ${evaluatorItem.name}`] = evRecord
+            ? evRecord.isUnmemorized
+              ? 'غير حافظ (0)'
+              : evRecord.totalScore
+            : '-';
+        });
+      }
+      if (isExcelCol('segmentAverages')) {
+        const segCount = Math.max(1, Number(r.segmentsCount || 3));
+        for (let i = 0; i < segCount; i++) {
+          row[`متوسط م${i + 1}`] = r.isUnmemorized
+            ? 0
+            : r.segmentAverages?.[i] ?? '-';
+        }
+      }
+      if (isExcelCol('evaluatorsCount') || isExcelCol('evaluatorScores')) {
+        row['أعلى تقييم'] = r.highestEvalScore !== null ? r.highestEvalScore : '-';
+        row['أدنى تقييم'] = r.lowestEvalScore !== null ? r.lowestEvalScore : '-';
+        row['فارق التقييمين'] = r.evaluationsCount > 1 ? r.evalSpread : '-';
+      }
+      if (isExcelCol('deductions')) {
+        row['إجمالي الخصم'] =
+          r.totalDeductions !== null && !r.isUnmemorized ? r.totalDeductions : '-';
+      }
+      if (isExcelCol('averageScore')) {
+        row['المتوسط بين المقيمين'] =
+          r.averageScore !== null
+            ? r.isUnmemorized
+              ? 'غير حافظ (0)'
+              : r.averageScore
+            : 'لم يقيم';
+      }
+      if (isExcelCol('percentage')) {
+        row['النسبة المئوية'] =
+          r.percentage !== null && !r.isUnmemorized ? `${r.percentage}%` : '-';
+      }
+      if (isExcelCol('grade')) {
+        row['التقدير العام'] = r.gradeInfo.label;
+      }
+      if (isExcelCol('evalDate')) {
+        row['تاريخ التقييم'] = r.evaluationDateDisplay || '-';
+      }
+      if (isExcelCol('registrationDate')) {
+        row['وقت وتاريخ التسجيل'] = r.participant.registrationDate || '-';
+      }
+      if (Object.keys(row).length === 0) {
+        row['الاسم الكامل'] = r.participant.name;
+      }
 
       return row;
     };
@@ -11723,6 +11786,7 @@ function CompetitionReports({
       compName: comp.name,
       titleBanner: `${comp.name} — الجدول الشامل المدمج لجميع المتسابقين وتفاصيل التقييمات والمتوسطات`,
       subtitleBanner: `إجمالي المتسابقين: ${filteredResults.length} | كل متسابق في سجل موحد (خلايا مدمجة لبيانات المتسابق + صفوف مقسمة لكل مقيم + خلايا مدمجة للمتوسطات والدرجة النهائية)`,
+      visibleColumns: visibleTableColumns,
       getEvaluatorName,
       formatJuzsDisplay: formatJuzsOrSurahsDisplay,
     });
@@ -12783,9 +12847,9 @@ function CompetitionReports({
         </div>
       </div>
 
-      {/* شريط الفرز والترتيب وتحديد عدد الأوائل والبحث السريع (مشترك ومتاح في جميع أنواع التقارير) */}
+      {/* شريط الفرز والترتيب وتحديد الأعمدة وعدد الأوائل وفصل المستويات والبحث السريع (مشترك ومتاح في جميع أنواع التقارير) */}
       <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-[#09152C]/15 dark:border-slate-800 shadow-sm space-y-3 no-print">
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
           <div>
             <label className="block text-[11px] font-black text-slate-600 dark:text-slate-300 mb-1.5">
               بحث سريع (بالاسم، الطلب، المدني، الهاتف، الولاية)
@@ -12810,6 +12874,22 @@ function CompetitionReports({
               طريقة الفرز والترتيب (يطبق على جميع التقارير)
             </label>
             <TableSortDropdown value={sortOrder} onChange={setSortOrder} />
+          </div>
+
+          <div className="md:col-span-2 lg:col-span-1">
+            <label className="block text-[11px] font-black text-slate-600 dark:text-slate-300 mb-1.5">
+              تحديد الأعمدة الظاهرة (يطبق على جميع التقارير)
+            </label>
+            <TableColumnSelector
+              visibleColumns={visibleTableColumns}
+              onChange={setVisibleTableColumns}
+              onMinimumWarning={() =>
+                context?.showToast(
+                  'تم إخفاء جميع الأعمدة — اختر الأعمدة المطلوب عرضها',
+                  'info'
+                )
+              }
+            />
           </div>
         </div>
 
@@ -12915,6 +12995,38 @@ function CompetitionReports({
             >
               <Crown size={14} className="shrink-0" />
               <span>تصدير الأوائل (Excel / PDF)</span>
+            </button>
+          </div>
+        </div>
+
+        {/* خيار فصل المستويات في صفحات مستقلة مع الترويسة بداية كل مستوى */}
+        <div className="p-3 rounded-2xl bg-slate-50/90 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 text-xs font-black text-[#09152C] dark:text-amber-300">
+            <FileText size={15} className="text-emerald-700 dark:text-amber-300 shrink-0" />
+            <span>فصل صفحات المستويات وإظهار الترويسة (PDF والطباعة):</span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full lg:w-auto">
+            <button
+              type="button"
+              onClick={() => setLevelPageBreakMode('separate_per_level')}
+              className={`min-h-[42px] sm:min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-black border text-center transition cursor-pointer flex items-center justify-center gap-1.5 ${
+                levelPageBreakMode === 'separate_per_level'
+                  ? 'bg-[#09152C] text-amber-300 border-amber-400 shadow-2xs'
+                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:border-amber-400'
+              }`}
+            >
+              <span>كل مستوى في صفحة مستقلة + الترويسة (افتراضي)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setLevelPageBreakMode('fit_multiple')}
+              className={`min-h-[42px] sm:min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-black border text-center transition cursor-pointer flex items-center justify-center gap-1.5 ${
+                levelPageBreakMode === 'fit_multiple'
+                  ? 'bg-[#09152C] text-amber-300 border-amber-400 shadow-2xs'
+                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:border-amber-400'
+              }`}
+            >
+              <span>عرض أكثر من مستوى بالصفحة إذا اتسعت</span>
             </button>
           </div>
         </div>
@@ -13067,7 +13179,47 @@ function CompetitionReports({
                 );
               }
 
-              return levelsToRender.map(lvl => {
+              if (visibleTableColumns.length === 0) {
+                return (
+                  <div className="p-8 rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 text-center space-y-3">
+                    <p className="text-sm font-black text-slate-700 dark:text-slate-200">
+                      تم إخفاء جميع الأعمدة حالياً — اضغط على «إظهار الكل» أو اختر الأعمدة المطلوبة من زر تحديد الأعمدة أعلاه
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setVisibleTableColumns([...ALL_REPORT_TABLE_COLUMNS])}
+                      className="min-h-[42px] px-5 py-2 rounded-xl bg-[#09152C] text-amber-300 font-black text-xs cursor-pointer shadow-xs"
+                    >
+                      إظهار كافة الأعمدة ({ALL_REPORT_TABLE_COLUMNS.length})
+                    </button>
+                  </div>
+                );
+              }
+
+              const visibleSet = new Set<ReportTableColumnKey>(visibleTableColumns);
+              const isCol = (k: ReportTableColumnKey) => visibleSet.has(k);
+              const gParticipantCount = (
+                [
+                  'requestNumber',
+                  'name',
+                  'civilId',
+                  'phone',
+                  'wilayat',
+                  'gender',
+                  'juzsOrSurahs',
+                ] as ReportTableColumnKey[]
+              ).filter(isCol).length;
+              const gSummaryCount = (
+                [
+                  'maxScore',
+                  'deductions',
+                  'averageScore',
+                  'percentage',
+                  'grade',
+                ] as ReportTableColumnKey[]
+              ).filter(isCol).length;
+
+              return levelsToRender.map((lvl, lvlIdx) => {
                 const levelSegmentsCount = Math.max(
                   1,
                   Number(lvl.segmentsCount || 5)
@@ -13102,6 +13254,13 @@ function CompetitionReports({
                     : rowsSortedByScore;
                 const rowsToShow = sortReportRowsByOrder(rowsPicked, sortOrder);
 
+                const gEvalCount =
+                  (isCol('segmentAverages') ? levelSegmentsCount : 0) +
+                  (isCol('evaluatorScores') ? 1 : 0) +
+                  (isCol('evalDate') ? 1 : 0);
+                const footerPrefixColSpan =
+                  (isCol('rankInLevel') ? 1 : 0) + gParticipantCount + gEvalCount;
+
                 const avgLevelScore =
                   levelWinners.length > 0
                     ? Number(
@@ -13126,483 +13285,595 @@ function CompetitionReports({
                       )
                     : null;
 
+                const shouldStartNewPage =
+                  levelPageBreakMode === 'separate_per_level' && lvlIdx > 0;
+
                 return (
                   <div
                     key={lvl.id}
-                    className="rounded-3xl overflow-hidden border-2 border-[#163363]/30 dark:border-slate-700 bg-white dark:bg-slate-800/60 shadow-md"
+                    data-pdf-page-break={shouldStartNewPage ? 'before' : undefined}
+                    className={
+                      shouldStartNewPage
+                        ? 'pdf-level-break-before space-y-5 pt-2'
+                        : 'space-y-5'
+                    }
                   >
-                    {/* رأس بطاقة المستوى الرسمي */}
-                    <div className="bg-gradient-to-l from-[#09152C] via-[#163363] to-[#09152C] text-white px-4 py-3.5 sm:px-6 sm:py-4 flex flex-wrap items-center justify-between gap-3 border-b-2 border-amber-400">
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-9 h-9 rounded-xl bg-amber-400/20 border border-amber-300/40 flex items-center justify-center text-amber-300 shrink-0">
-                          <Medal size={20} />
+                    {shouldStartNewPage && (
+                      <OfficialReportHeader
+                        seasonText={comp.seasonText}
+                        compName={comp.name}
+                        reportTitle={`التقرير الرسمي للنتائج وترتيب الأوائل — ${lvl.name}`}
+                        reportSubtitle={`بيان رسمي بنتائج المتسابقين المرصودة وتفصيل درجات المقاطع ومراكز التفوق المعتمدة لـ ${lvl.name}`}
+                        metaStats={[
+                          { label: 'المستوى', value: lvl.name },
+                          {
+                            label: 'النتائج المتوفرة',
+                            value: `${levelAvailableResults.length} من ${levelAllParticipants.length}`,
+                          },
+                          {
+                            label: 'متوسط المستوى',
+                            value:
+                              avgLevelScore !== null
+                                ? `${avgLevelScore} (${avgLevelPercent}%)`
+                                : '-',
+                          },
+                        ]}
+                      />
+                    )}
+                    <div className="rounded-3xl overflow-hidden border-2 border-[#163363]/30 dark:border-slate-700 bg-white dark:bg-slate-800/60 shadow-md">
+                      {/* رأس بطاقة المستوى الرسمي */}
+                      <div className="bg-gradient-to-l from-[#09152C] via-[#163363] to-[#09152C] text-white px-4 py-3.5 sm:px-6 sm:py-4 flex flex-wrap items-center justify-between gap-3 border-b-2 border-amber-400">
+                        <div className="flex items-center gap-2.5">
+                          <div className="w-9 h-9 rounded-xl bg-amber-400/20 border border-amber-300/40 flex items-center justify-center text-amber-300 shrink-0">
+                            <Medal size={20} />
+                          </div>
+                          <div>
+                            <h4 className="font-black text-base sm:text-lg text-amber-300">
+                              {lvl.name}
+                            </h4>
+                            <p className="text-[11px] sm:text-xs font-bold text-blue-100/90">
+                              المقرر المعتمد: {lvl.juzsOrSurahs} • عدد المقاطع:{' '}
+                              {levelSegmentsCount} • الدرجة العظمى: {lvl.maxScore}{' '}
+                              درجة
+                            </p>
+                          </div>
                         </div>
-                        <div>
-                          <h4 className="font-black text-base sm:text-lg text-amber-300">
-                            {lvl.name}
-                          </h4>
-                          <p className="text-[11px] sm:text-xs font-bold text-blue-100/90">
-                            المقرر المعتمد: {lvl.juzsOrSurahs} • عدد المقاطع:{' '}
-                            {levelSegmentsCount} • الدرجة العظمى: {lvl.maxScore}{' '}
-                            درجة
-                          </p>
-                        </div>
-                      </div>
 
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="px-3 py-1 rounded-xl bg-white/10 border border-white/20 text-xs font-black text-amber-200">
-                          النتائج المتوفرة: {levelAvailableResults.length} من{' '}
-                          {levelAllParticipants.length}
-                        </span>
-                        {avgLevelScore !== null && (
-                          <span className="px-3 py-1 rounded-xl bg-amber-400 text-[#09152C] text-xs font-black">
-                            متوسط المستوى: {avgLevelScore} / {lvl.maxScore} (
-                            {avgLevelPercent}%)
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="px-3 py-1 rounded-xl bg-white/10 border border-white/20 text-xs font-black text-amber-200">
+                            النتائج المتوفرة: {levelAvailableResults.length} من{' '}
+                            {levelAllParticipants.length}
                           </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="p-4 sm:p-5 space-y-5">
-                      {/* منصة تتويج المراكز الثلاثة الأولى في المستوى (إن توفرت نتائج) */}
-                      {levelWinners.length > 0 && (
-                        <div>
-                          <div className="flex items-center gap-2 mb-3">
-                            <Trophy size={16} className="text-amber-500" />
-                            <h5 className="text-xs sm:text-sm font-black text-slate-800 dark:text-slate-200">
-                              لوحة شرف المراكز الأولى في {lvl.name}
-                            </h5>
-                          </div>
-                          <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-                            {levelWinners.slice(0, 3).map((w, wIdx) => {
-                              const cardStyles =
-                                wIdx === 0
-                                  ? 'bg-gradient-to-br from-amber-50 via-amber-100/70 to-amber-50 border-amber-400 text-slate-900 shadow-sm'
-                                  : wIdx === 1
-                                  ? 'bg-gradient-to-br from-slate-50 via-slate-100 to-white border-slate-300 text-slate-900'
-                                  : 'bg-gradient-to-br from-orange-50/70 via-amber-50/50 to-white border-amber-700/40 text-slate-900';
-
-                              const rankBadgeStyles =
-                                wIdx === 0
-                                  ? 'bg-[#09152C] text-amber-300 border border-amber-400'
-                                  : wIdx === 1
-                                  ? 'bg-slate-700 text-white'
-                                  : 'bg-amber-800 text-amber-100';
-
-                              const medalTitle =
-                                wIdx === 0
-                                  ? 'المركز الأول 🥇'
-                                  : wIdx === 1
-                                  ? 'المركز الثاني 🥈'
-                                  : 'المركز الثالث 🥉';
-
-                              return (
-                                <div
-                                  key={w.participant.id}
-                                  className={`p-4 rounded-2xl border-2 ${cardStyles} flex flex-col justify-between space-y-3`}
-                                >
-                                  <div className="flex items-center justify-between gap-2">
-                                    <span
-                                      className={`px-3 py-1 rounded-xl font-black text-xs ${rankBadgeStyles}`}
-                                    >
-                                      {medalTitle}
-                                    </span>
-                                    <span
-                                      className={`px-2.5 py-0.5 rounded-lg border text-[11px] font-black ${w.gradeInfo.badgeClass}`}
-                                    >
-                                      {w.gradeInfo.label}
-                                    </span>
-                                  </div>
-
-                                  <div>
-                                    <div className="font-black text-base sm:text-lg text-[#09152C]">
-                                      {w.participant.name}
-                                    </div>
-                                    <div className="flex flex-wrap gap-1.5 mt-1 text-[11px] font-bold text-slate-600">
-                                      {w.participant.wilayat && (
-                                        <span className="px-2 py-0.5 rounded-md bg-white/80 border border-slate-200">
-                                          الولاية: {w.participant.wilayat}
-                                        </span>
-                                      )}
-                                      {w.participant.gender && (
-                                        <span className="px-2 py-0.5 rounded-md bg-white/80 border border-slate-200">
-                                          {w.participant.gender}
-                                        </span>
-                                      )}
-                                      {w.participant.requestNumber && (
-                                        <span className="px-2 py-0.5 rounded-md bg-white/80 border border-slate-200">
-                                          طلب #{w.participant.requestNumber}
-                                        </span>
-                                      )}
-                                    </div>
-                                    <div className="text-xs font-bold text-slate-600 mt-1">
-                                      المقرر:{' '}
-                                      {w.participant.juzsOrSurahs ||
-                                        lvl.juzsOrSurahs}
-                                    </div>
-                                  </div>
-
-                                  <div className="pt-2.5 border-t border-amber-900/15 flex items-center justify-between">
-                                    <div>
-                                      <span className="text-[11px] font-bold text-slate-500 block">
-                                        المتوسط النهائي
-                                      </span>
-                                      <span className="text-sm sm:text-base font-black text-[#09152C]">
-                                        {w.averageScore} من {w.maxScore}
-                                      </span>
-                                    </div>
-                                    <div className="text-left">
-                                      <span className="text-[11px] font-bold text-slate-500 block">
-                                        النسبة المئوية
-                                      </span>
-                                      <span className="text-base sm:text-lg font-black text-amber-700">
-                                        {w.percentage}%
-                                      </span>
-                                    </div>
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
+                          {avgLevelScore !== null && (
+                            <span className="px-3 py-1 rounded-xl bg-amber-400 text-[#09152C] text-xs font-black">
+                              متوسط المستوى: {avgLevelScore} / {lvl.maxScore} (
+                              {avgLevelPercent}%)
+                            </span>
+                          )}
                         </div>
-                      )}
+                      </div>
 
-                      {/* جدول المستوى الرسمي ذو الحقول والعناوين المتعددة */}
-                      {rowsToShow.length > 0 ? (
-                        <div className="space-y-2">
-                          <div className="flex items-center justify-between">
-                            <h5 className="text-xs sm:text-sm font-black text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                              <FileText size={15} className="text-emerald-700" />
-                              <span>
-                                جدول النتائج الرسمي التفصيلي - {lvl.name} (
-                                {tableTopNMode === 'custom'
-                                  ? `أوائل ${rowsToShow.length} من أصل ${rowsPool.length} متسابق`
-                                  : `${rowsToShow.length} متسابق`}
-                                )
-                              </span>
-                            </h5>
-                          </div>
+                      <div className="p-4 sm:p-5 space-y-5">
+                        {/* منصة تتويج المراكز الثلاثة الأولى في المستوى (إن توفرت نتائج) */}
+                        {levelWinners.length > 0 && (
+                          <div>
+                            <div className="flex items-center gap-2 mb-3">
+                              <Trophy size={16} className="text-amber-500" />
+                              <h5 className="text-xs sm:text-sm font-black text-slate-800 dark:text-slate-200">
+                                لوحة شرف المراكز الأولى في {lvl.name}
+                              </h5>
+                            </div>
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+                              {levelWinners.slice(0, 3).map((w, wIdx) => {
+                                const cardStyles =
+                                  wIdx === 0
+                                    ? 'bg-gradient-to-br from-amber-50 via-amber-100/70 to-amber-50 border-amber-400 text-slate-900 shadow-sm'
+                                    : wIdx === 1
+                                    ? 'bg-gradient-to-br from-slate-50 via-slate-100 to-white border-slate-300 text-slate-900'
+                                    : 'bg-gradient-to-br from-orange-50/70 via-amber-50/50 to-white border-amber-700/40 text-slate-900';
 
-                          <div className="overflow-x-auto border-2 border-[#09152C]/25 dark:border-slate-700 rounded-2xl bg-white dark:bg-slate-900 shadow-2xs">
-                            <table className="w-full text-right text-xs border-collapse">
-                              <thead>
-                                {/* الصف الأول من عناوين الحقول المجمعة */}
-                                <tr className="bg-[#09152C] text-amber-300 font-black border-b border-amber-400/50 text-[11px] sm:text-xs">
-                                  <th
-                                    rowSpan={2}
-                                    className="p-2.5 w-16 text-center border-l border-white/15 bg-[#071022]"
+                                const rankBadgeStyles =
+                                  wIdx === 0
+                                    ? 'bg-[#09152C] text-amber-300 border border-amber-400'
+                                    : wIdx === 1
+                                    ? 'bg-slate-700 text-white'
+                                    : 'bg-amber-800 text-amber-100';
+
+                                const medalTitle =
+                                  wIdx === 0
+                                    ? 'المركز الأول 🥇'
+                                    : wIdx === 1
+                                    ? 'المركز الثاني 🥈'
+                                    : 'المركز الثالث 🥉';
+
+                                return (
+                                  <div
+                                    key={w.participant.id}
+                                    className={`p-4 rounded-2xl border-2 ${cardStyles} flex flex-col justify-between space-y-3`}
                                   >
-                                    المركز
-                                  </th>
-                                  <th
-                                    colSpan={7}
-                                    className="p-2 text-center border-l border-white/15"
-                                  >
-                                    بيانات المتسابق والمقرر القرآني
-                                  </th>
-                                  <th
-                                    colSpan={levelSegmentsCount + 2}
-                                    className="p-2 text-center border-l border-white/15 bg-[#12264A]"
-                                  >
-                                    تفصيل درجات المقاطع ورصد المقيمين
-                                  </th>
-                                  <th
-                                    colSpan={5}
-                                    className="p-2 text-center bg-[#09152C]"
-                                  >
-                                    خلاصة النتيجة النهائية والتقدير العام
-                                  </th>
-                                </tr>
-                                {/* الصف الثاني من عناوين الحقول التفصيلية */}
-                                <tr className="bg-[#163363] text-white font-black border-b-2 border-amber-400 text-[11px]">
-                                  <th className="p-2 text-center border-l border-white/15 w-20">
-                                    رقم الطلب
-                                  </th>
-                                  <th className="p-2.5 border-l border-white/15 min-w-[145px]">
-                                    الاسم الكامل
-                                  </th>
-                                  <th className="p-2 text-center border-l border-white/15 w-24 whitespace-nowrap">
-                                    الرقم المدني
-                                  </th>
-                                  <th className="p-2 text-center border-l border-white/15 w-24 whitespace-nowrap">
-                                    رقم الهاتف
-                                  </th>
-                                  <th className="p-2 text-center border-l border-white/15 w-20">
-                                    الولاية
-                                  </th>
-                                  <th className="p-2 text-center border-l border-white/15 w-16">
-                                    الجنس
-                                  </th>
-                                  <th className="p-2.5 border-l border-white/15 min-w-[100px]">
-                                    المقرر / الأجزاء
-                                  </th>
-                                  {Array.from(
-                                    { length: levelSegmentsCount },
-                                    (_, sIdx) => (
-                                      <th
-                                        key={sIdx}
-                                        className="p-2 text-center border-l border-white/15 w-12 bg-[#1D3F7A]"
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span
+                                        className={`px-3 py-1 rounded-xl font-black text-xs ${rankBadgeStyles}`}
                                       >
-                                        م{sIdx + 1}
-                                      </th>
-                                    )
-                                  )}
-                                  <th className="p-2.5 border-l border-white/15 min-w-[155px] bg-[#1D3F7A]">
-                                    درجات المقيمين
-                                  </th>
-                                  <th className="p-2 text-center border-l border-white/15 w-24 bg-[#1D3F7A] whitespace-nowrap">
-                                    تاريخ التقييم
-                                  </th>
-                                  <th className="p-2 text-center border-l border-white/15 w-16">
-                                    العظمى
-                                  </th>
-                                  <th className="p-2 text-center border-l border-white/15 w-16">
-                                    الخصم
-                                  </th>
-                                  <th className="p-2 text-center border-l border-white/15 w-24 bg-amber-500/20 text-amber-200">
-                                    المتوسط النهائي
-                                  </th>
-                                  <th className="p-2 text-center border-l border-white/15 w-20">
-                                    النسبة
-                                  </th>
-                                  <th className="p-2 text-center w-32">
-                                    التقدير العام
-                                  </th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-slate-200 dark:divide-slate-800 font-bold">
-                                {rowsToShow.map((w, rIdx) => {
-                                  const isTop3 =
-                                    w.rankInLevel !== null && w.rankInLevel <= 3;
-                                  return (
-                                    <tr
-                                      key={w.participant.id}
-                                      className={
-                                        isTop3
-                                          ? 'bg-amber-50/45 dark:bg-amber-950/15'
-                                          : rIdx % 2 === 1
-                                          ? 'bg-slate-50/80 dark:bg-slate-800/30'
-                                          : 'bg-white dark:bg-slate-900'
-                                      }
-                                    >
-                                      <td className="p-2.5 text-center font-black border-l border-slate-200 dark:border-slate-800">
-                                        {w.isUnmemorized ? (
-                                          <span className="px-2 py-0.5 rounded-lg bg-red-100 text-red-700 text-[10px]">
-                                            غير حافظ
-                                          </span>
-                                        ) : w.rankInLevel !== null ? (
-                                          <span
-                                            className={`inline-flex items-center justify-center min-w-[32px] px-2 py-0.5 rounded-xl text-xs font-black ${
-                                              w.rankInLevel === 1
-                                                ? 'bg-amber-400 text-[#09152C] shadow-2xs'
-                                                : w.rankInLevel === 2
-                                                ? 'bg-slate-300 text-slate-900'
-                                                : w.rankInLevel === 3
-                                                ? 'bg-amber-700 text-white'
-                                                : 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200'
-                                            }`}
-                                          >
-                                            {w.rankInLevel === 1
-                                              ? 'الأول 🥇'
-                                              : w.rankInLevel === 2
-                                              ? 'الثاني 🥈'
-                                              : w.rankInLevel === 3
-                                              ? 'الثالث 🥉'
-                                              : w.rankInLevel}
-                                          </span>
-                                        ) : (
-                                          <span className="text-slate-400">-</span>
-                                        )}
-                                      </td>
+                                        {medalTitle}
+                                      </span>
+                                      <span
+                                        className={`px-2.5 py-0.5 rounded-lg border text-[11px] font-black ${w.gradeInfo.badgeClass}`}
+                                      >
+                                        {w.gradeInfo.label}
+                                      </span>
+                                    </div>
 
-                                      <td className="p-2 text-center font-mono text-[11px] text-slate-600 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800">
-                                        {w.participant.requestNumber || '-'}
-                                      </td>
-
-                                      <td className="p-2.5 font-black text-slate-900 dark:text-white text-xs sm:text-sm border-l border-slate-200 dark:border-slate-800">
+                                    <div>
+                                      <div className="font-black text-base sm:text-lg text-[#09152C]">
                                         {w.participant.name}
-                                      </td>
-
-                                      <td className="p-2 text-center font-mono text-[11px] text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800 whitespace-nowrap">
-                                        <span dir="ltr" className="tabular-nums">
-                                          {w.participant.civilId || '-'}
-                                        </span>
-                                      </td>
-
-                                      <td className="p-2 text-center font-mono text-[11px] text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800 whitespace-nowrap">
-                                        <span dir="ltr" className="tabular-nums">
-                                          {w.participant.phone || '-'}
-                                        </span>
-                                      </td>
-
-                                      <td className="p-2 text-center text-xs text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800">
-                                        {w.participant.wilayat || '-'}
-                                      </td>
-
-                                      <td className="p-2 text-center text-xs text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800">
-                                        {w.participant.gender || '-'}
-                                      </td>
-
-                                      <td className="p-2.5 text-xs text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800">
+                                      </div>
+                                      <div className="flex flex-wrap gap-1.5 mt-1 text-[11px] font-bold text-slate-600">
+                                        {w.participant.wilayat && (
+                                          <span className="px-2 py-0.5 rounded-md bg-white/80 border border-slate-200">
+                                            الولاية: {w.participant.wilayat}
+                                          </span>
+                                        )}
+                                        {w.participant.gender && (
+                                          <span className="px-2 py-0.5 rounded-md bg-white/80 border border-slate-200">
+                                            {w.participant.gender}
+                                          </span>
+                                        )}
+                                        {w.participant.requestNumber && (
+                                          <span className="px-2 py-0.5 rounded-md bg-white/80 border border-slate-200">
+                                            طلب #{w.participant.requestNumber}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="text-xs font-bold text-slate-600 mt-1">
+                                        المقرر:{' '}
                                         {w.participant.juzsOrSurahs ||
                                           lvl.juzsOrSurahs}
-                                      </td>
+                                      </div>
+                                    </div>
 
-                                      {/* أعمدة درجات المقاطع م1 .. مN */}
-                                      {Array.from(
+                                    <div className="pt-2.5 border-t border-amber-900/15 flex items-center justify-between">
+                                      <div>
+                                        <span className="text-[11px] font-bold text-slate-500 block">
+                                          المتوسط النهائي
+                                        </span>
+                                        <span className="text-sm sm:text-base font-black text-[#09152C]">
+                                          {w.averageScore} من {w.maxScore}
+                                        </span>
+                                      </div>
+                                      <div className="text-left">
+                                        <span className="text-[11px] font-bold text-slate-500 block">
+                                          النسبة المئوية
+                                        </span>
+                                        <span className="text-base sm:text-lg font-black text-amber-700">
+                                          {w.percentage}%
+                                        </span>
+                                      </div>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* جدول المستوى الرسمي ذو الحقول والعناوين المتعددة */}
+                        {rowsToShow.length > 0 ? (
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between">
+                              <h5 className="text-xs sm:text-sm font-black text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                                <FileText size={15} className="text-emerald-700" />
+                                <span>
+                                  جدول النتائج الرسمي التفصيلي - {lvl.name} (
+                                  {tableTopNMode === 'custom'
+                                    ? `أوائل ${rowsToShow.length} من أصل ${rowsPool.length} متسابق`
+                                    : `${rowsToShow.length} متسابق`}
+                                  )
+                                </span>
+                              </h5>
+                            </div>
+
+                            <div className="overflow-x-auto border-2 border-[#09152C]/25 dark:border-slate-700 rounded-2xl bg-white dark:bg-slate-900 shadow-2xs">
+                              <table className="w-full text-right text-xs border-collapse">
+                                <thead>
+                                  {/* الصف الأول من عناوين الحقول المجمعة */}
+                                  <tr className="bg-[#09152C] text-amber-300 font-black border-b border-amber-400/50 text-[11px] sm:text-xs">
+                                    {isCol('rankInLevel') && (
+                                      <th
+                                        rowSpan={2}
+                                        className="p-2.5 w-16 text-center border-l border-white/15 bg-[#071022]"
+                                      >
+                                        المركز
+                                      </th>
+                                    )}
+                                    {gParticipantCount > 0 && (
+                                      <th
+                                        colSpan={gParticipantCount}
+                                        className="p-2 text-center border-l border-white/15"
+                                      >
+                                        بيانات المتسابق والمقرر القرآني
+                                      </th>
+                                    )}
+                                    {gEvalCount > 0 && (
+                                      <th
+                                        colSpan={gEvalCount}
+                                        className="p-2 text-center border-l border-white/15 bg-[#12264A]"
+                                      >
+                                        تفصيل درجات المقاطع ورصد المقيمين
+                                      </th>
+                                    )}
+                                    {gSummaryCount > 0 && (
+                                      <th
+                                        colSpan={gSummaryCount}
+                                        className="p-2 text-center bg-[#09152C]"
+                                      >
+                                        خلاصة النتيجة النهائية والتقدير العام
+                                      </th>
+                                    )}
+                                  </tr>
+                                  {/* الصف الثاني من عناوين الحقول التفصيلية */}
+                                  <tr className="bg-[#163363] text-white font-black border-b-2 border-amber-400 text-[11px]">
+                                    {isCol('requestNumber') && (
+                                      <th className="p-2 text-center border-l border-white/15 w-20">
+                                        رقم الطلب
+                                      </th>
+                                    )}
+                                    {isCol('name') && (
+                                      <th className="p-2.5 border-l border-white/15 min-w-[145px]">
+                                        الاسم الكامل
+                                      </th>
+                                    )}
+                                    {isCol('civilId') && (
+                                      <th className="p-2 text-center border-l border-white/15 w-24 whitespace-nowrap">
+                                        الرقم المدني
+                                      </th>
+                                    )}
+                                    {isCol('phone') && (
+                                      <th className="p-2 text-center border-l border-white/15 w-24 whitespace-nowrap">
+                                        رقم الهاتف
+                                      </th>
+                                    )}
+                                    {isCol('wilayat') && (
+                                      <th className="p-2 text-center border-l border-white/15 w-20">
+                                        الولاية
+                                      </th>
+                                    )}
+                                    {isCol('gender') && (
+                                      <th className="p-2 text-center border-l border-white/15 w-16">
+                                        الجنس
+                                      </th>
+                                    )}
+                                    {isCol('juzsOrSurahs') && (
+                                      <th className="p-2.5 border-l border-white/15 min-w-[100px]">
+                                        المقرر / الأجزاء
+                                      </th>
+                                    )}
+                                    {isCol('segmentAverages') &&
+                                      Array.from(
                                         { length: levelSegmentsCount },
-                                        (_, sIdx) => {
-                                          const segVal =
-                                            w.segmentAverages[sIdx] ?? null;
-                                          return (
-                                            <td
-                                              key={sIdx}
-                                              className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-black text-xs text-slate-800 dark:text-slate-200 bg-slate-50/40 dark:bg-slate-800/20"
-                                            >
-                                              {w.isUnmemorized ? (
-                                                <span className="text-red-600 text-[10px]">
-                                                  0
-                                                </span>
-                                              ) : segVal !== null ? (
-                                                segVal
-                                              ) : (
-                                                <span className="text-slate-300">
-                                                  -
-                                                </span>
-                                              )}
-                                            </td>
-                                          );
-                                        }
+                                        (_, sIdx) => (
+                                          <th
+                                            key={sIdx}
+                                            className="p-2 text-center border-l border-white/15 w-12 bg-[#1D3F7A]"
+                                          >
+                                            م{sIdx + 1}
+                                          </th>
+                                        )
                                       )}
-
-                                      {/* عمود رصد المقيمين */}
-                                      <td className="p-2 border-l border-slate-200 dark:border-slate-800">
-                                        {w.evaluations.length > 0 ? (
-                                          <div className="space-y-1">
-                                            {w.evaluations.map((ev, evIdx) => (
-                                              <div
-                                                key={ev.id || evIdx}
-                                                className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] flex items-center justify-between gap-1.5"
-                                              >
-                                                <span className="font-bold text-slate-700 dark:text-slate-300 truncate">
-                                                  {getEvaluatorName(
-                                                    ev.evaluatorId,
-                                                    ev.evaluatorName
-                                                  )}
-                                                </span>
-                                                <strong className="text-emerald-800 dark:text-amber-300 font-black shrink-0">
-                                                  {ev.isUnmemorized
-                                                    ? '0 (غير حافظ)'
-                                                    : ev.totalScore}
-                                                </strong>
-                                              </div>
-                                            ))}
-                                          </div>
-                                        ) : (
-                                          <span className="text-slate-400 text-[11px]">
-                                            بانتظار التقييم
-                                          </span>
-                                        )}
-                                      </td>
-
-                                      <td
-                                        className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-mono text-[11px] text-slate-700 dark:text-slate-300 whitespace-nowrap"
-                                        title={
-                                          w.evaluationDateTimeDisplay !== '-'
-                                            ? w.evaluationDateTimeDisplay
-                                            : undefined
+                                    {isCol('evaluatorScores') && (
+                                      <th className="p-2.5 border-l border-white/15 min-w-[155px] bg-[#1D3F7A]">
+                                        درجات المقيمين
+                                      </th>
+                                    )}
+                                    {isCol('evalDate') && (
+                                      <th className="p-2 text-center border-l border-white/15 w-24 bg-[#1D3F7A] whitespace-nowrap">
+                                        تاريخ التقييم
+                                      </th>
+                                    )}
+                                    {isCol('maxScore') && (
+                                      <th className="p-2 text-center border-l border-white/15 w-16">
+                                        العظمى
+                                      </th>
+                                    )}
+                                    {isCol('deductions') && (
+                                      <th className="p-2 text-center border-l border-white/15 w-16">
+                                        الخصم
+                                      </th>
+                                    )}
+                                    {isCol('averageScore') && (
+                                      <th className="p-2 text-center border-l border-white/15 w-24 bg-amber-500/20 text-amber-200">
+                                        المتوسط النهائي
+                                      </th>
+                                    )}
+                                    {isCol('percentage') && (
+                                      <th className="p-2 text-center border-l border-white/15 w-20">
+                                        النسبة
+                                      </th>
+                                    )}
+                                    {isCol('grade') && (
+                                      <th className="p-2 text-center w-32">
+                                        التقدير العام
+                                      </th>
+                                    )}
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-200 dark:divide-slate-800 font-bold">
+                                  {rowsToShow.map((w, rIdx) => {
+                                    const isTop3 =
+                                      w.rankInLevel !== null && w.rankInLevel <= 3;
+                                    return (
+                                      <tr
+                                        key={w.participant.id}
+                                        className={
+                                          isTop3
+                                            ? 'bg-amber-50/45 dark:bg-amber-950/15'
+                                            : rIdx % 2 === 1
+                                            ? 'bg-slate-50/80 dark:bg-slate-800/30'
+                                            : 'bg-white dark:bg-slate-900'
                                         }
                                       >
-                                        <span dir="ltr" className="inline-block tabular-nums">
-                                          {w.evaluationDateDisplay}
-                                        </span>
-                                      </td>
-
-                                      <td className="p-2 text-center border-l border-slate-200 dark:border-slate-800 text-xs font-black text-slate-600 dark:text-slate-400">
-                                        {w.maxScore}
-                                      </td>
-
-                                      <td className="p-2 text-center border-l border-slate-200 dark:border-slate-800 text-xs font-black text-red-600 dark:text-red-400">
-                                        {w.isUnmemorized
-                                          ? w.maxScore
-                                          : w.totalDeductions !== null
-                                          ? w.totalDeductions
-                                          : '-'}
-                                      </td>
-
-                                      <td className="p-2.5 text-center border-l border-slate-200 dark:border-slate-800 bg-amber-50/35 dark:bg-amber-950/10">
-                                        {w.isUnmemorized ? (
-                                          <span className="text-red-600 font-black text-xs">
-                                            0
-                                          </span>
-                                        ) : w.averageScore !== null ? (
-                                          <span className="font-black text-sm sm:text-base text-[#09152C] dark:text-amber-300">
-                                            {w.averageScore}
-                                          </span>
-                                        ) : (
-                                          <span className="text-slate-400">-</span>
+                                        {isCol('rankInLevel') && (
+                                          <td className="p-2.5 text-center font-black border-l border-slate-200 dark:border-slate-800">
+                                            {w.isUnmemorized ? (
+                                              <span className="px-2 py-0.5 rounded-lg bg-red-100 text-red-700 text-[10px]">
+                                                غير حافظ
+                                              </span>
+                                            ) : w.rankInLevel !== null ? (
+                                              <span
+                                                className={`inline-flex items-center justify-center min-w-[32px] px-2 py-0.5 rounded-xl text-xs font-black ${
+                                                  w.rankInLevel === 1
+                                                    ? 'bg-amber-400 text-[#09152C] shadow-2xs'
+                                                    : w.rankInLevel === 2
+                                                    ? 'bg-slate-300 text-slate-900'
+                                                    : w.rankInLevel === 3
+                                                    ? 'bg-amber-700 text-white'
+                                                    : 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200'
+                                                }`}
+                                              >
+                                                {w.rankInLevel === 1
+                                                  ? 'الأول 🥇'
+                                                  : w.rankInLevel === 2
+                                                  ? 'الثاني 🥈'
+                                                  : w.rankInLevel === 3
+                                                  ? 'الثالث 🥉'
+                                                  : w.rankInLevel}
+                                              </span>
+                                            ) : (
+                                              <span className="text-slate-400">-</span>
+                                            )}
+                                          </td>
                                         )}
-                                      </td>
 
-                                      <td className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-black text-emerald-800 dark:text-emerald-300">
-                                        {w.percentage !== null && !w.isUnmemorized
-                                          ? `${w.percentage}%`
-                                          : '-'}
-                                      </td>
+                                        {isCol('requestNumber') && (
+                                          <td className="p-2 text-center font-mono text-[11px] text-slate-600 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800">
+                                            {w.participant.requestNumber || '-'}
+                                          </td>
+                                        )}
 
-                                      <td className="p-2 text-center">
-                                        <span
-                                          className={`inline-block px-2 py-0.5 rounded-xl border text-[11px] font-black ${w.gradeInfo.badgeClass}`}
+                                        {isCol('name') && (
+                                          <td className="p-2.5 font-black text-slate-900 dark:text-white text-xs sm:text-sm border-l border-slate-200 dark:border-slate-800">
+                                            {w.participant.name}
+                                          </td>
+                                        )}
+
+                                        {isCol('civilId') && (
+                                          <td className="p-2 text-center font-mono text-[11px] text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800 whitespace-nowrap">
+                                            <span dir="ltr" className="tabular-nums">
+                                              {w.participant.civilId || '-'}
+                                            </span>
+                                          </td>
+                                        )}
+
+                                        {isCol('phone') && (
+                                          <td className="p-2 text-center font-mono text-[11px] text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800 whitespace-nowrap">
+                                            <span dir="ltr" className="tabular-nums">
+                                              {w.participant.phone || '-'}
+                                            </span>
+                                          </td>
+                                        )}
+
+                                        {isCol('wilayat') && (
+                                          <td className="p-2 text-center text-xs text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800">
+                                            {w.participant.wilayat || '-'}
+                                          </td>
+                                        )}
+
+                                        {isCol('gender') && (
+                                          <td className="p-2 text-center text-xs text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800">
+                                            {w.participant.gender || '-'}
+                                          </td>
+                                        )}
+
+                                        {isCol('juzsOrSurahs') && (
+                                          <td className="p-2.5 text-xs text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800">
+                                            {w.participant.juzsOrSurahs ||
+                                              lvl.juzsOrSurahs}
+                                          </td>
+                                        )}
+
+                                        {/* أعمدة درجات المقاطع م1 .. مN */}
+                                        {isCol('segmentAverages') &&
+                                          Array.from(
+                                            { length: levelSegmentsCount },
+                                            (_, sIdx) => {
+                                              const segVal =
+                                                w.segmentAverages[sIdx] ?? null;
+                                              return (
+                                                <td
+                                                  key={sIdx}
+                                                  className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-black text-xs text-slate-800 dark:text-slate-200 bg-slate-50/40 dark:bg-slate-800/20"
+                                                >
+                                                  {w.isUnmemorized ? (
+                                                    <span className="text-red-600 text-[10px]">
+                                                      0
+                                                    </span>
+                                                  ) : segVal !== null ? (
+                                                    segVal
+                                                  ) : (
+                                                    <span className="text-slate-300">
+                                                      -
+                                                    </span>
+                                                  )}
+                                                </td>
+                                              );
+                                            }
+                                          )}
+
+                                        {/* عمود رصد المقيمين */}
+                                        {isCol('evaluatorScores') && (
+                                          <td className="p-2 border-l border-slate-200 dark:border-slate-800">
+                                            {w.evaluations.length > 0 ? (
+                                              <div className="space-y-1">
+                                                {w.evaluations.map((ev, evIdx) => (
+                                                  <div
+                                                    key={ev.id || evIdx}
+                                                    className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] flex items-center justify-between gap-1.5"
+                                                  >
+                                                    <span className="font-bold text-slate-700 dark:text-slate-300 truncate">
+                                                      {getEvaluatorName(
+                                                        ev.evaluatorId,
+                                                        ev.evaluatorName
+                                                      )}
+                                                    </span>
+                                                    <strong className="text-emerald-800 dark:text-amber-300 font-black shrink-0">
+                                                      {ev.isUnmemorized
+                                                        ? '0 (غير حافظ)'
+                                                        : ev.totalScore}
+                                                    </strong>
+                                                  </div>
+                                                ))}
+                                              </div>
+                                            ) : (
+                                              <span className="text-slate-400 text-[11px]">
+                                                بانتظار التقييم
+                                              </span>
+                                            )}
+                                          </td>
+                                        )}
+
+                                        {isCol('evalDate') && (
+                                          <td
+                                            className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-mono text-[11px] text-slate-700 dark:text-slate-300 whitespace-nowrap"
+                                            title={
+                                              w.evaluationDateTimeDisplay !== '-'
+                                                ? w.evaluationDateTimeDisplay
+                                                : undefined
+                                            }
+                                          >
+                                            <span dir="ltr" className="inline-block tabular-nums">
+                                              {w.evaluationDateDisplay}
+                                            </span>
+                                          </td>
+                                        )}
+
+                                        {isCol('maxScore') && (
+                                          <td className="p-2 text-center border-l border-slate-200 dark:border-slate-800 text-xs font-black text-slate-600 dark:text-slate-400">
+                                            {w.maxScore}
+                                          </td>
+                                        )}
+
+                                        {isCol('deductions') && (
+                                          <td className="p-2 text-center border-l border-slate-200 dark:border-slate-800 text-xs font-black text-red-600 dark:text-red-400">
+                                            {w.isUnmemorized
+                                              ? w.maxScore
+                                              : w.totalDeductions !== null
+                                              ? w.totalDeductions
+                                              : '-'}
+                                          </td>
+                                        )}
+
+                                        {isCol('averageScore') && (
+                                          <td className="p-2.5 text-center border-l border-slate-200 dark:border-slate-800 bg-amber-50/35 dark:bg-amber-950/10">
+                                            {w.isUnmemorized ? (
+                                              <span className="text-red-600 font-black text-xs">
+                                                0
+                                              </span>
+                                            ) : w.averageScore !== null ? (
+                                              <span className="font-black text-sm sm:text-base text-[#09152C] dark:text-amber-300">
+                                                {w.averageScore}
+                                              </span>
+                                            ) : (
+                                              <span className="text-slate-400">-</span>
+                                            )}
+                                          </td>
+                                        )}
+
+                                        {isCol('percentage') && (
+                                          <td className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-black text-emerald-800 dark:text-emerald-300">
+                                            {w.percentage !== null && !w.isUnmemorized
+                                              ? `${w.percentage}%`
+                                              : '-'}
+                                          </td>
+                                        )}
+
+                                        {isCol('grade') && (
+                                          <td className="p-2 text-center">
+                                            <span
+                                              className={`inline-block px-2 py-0.5 rounded-xl border text-[11px] font-black ${w.gradeInfo.badgeClass}`}
+                                            >
+                                              {w.gradeInfo.label}
+                                            </span>
+                                          </td>
+                                        )}
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                                {levelWinners.length > 0 && gSummaryCount > 0 && (
+                                  <tfoot>
+                                    <tr className="bg-slate-100 dark:bg-slate-800/90 border-t-2 border-[#09152C]/30 font-black text-xs text-slate-900 dark:text-amber-200">
+                                      {footerPrefixColSpan > 0 && (
+                                        <td
+                                          colSpan={footerPrefixColSpan}
+                                          className="p-2.5 text-left border-l border-slate-300 dark:border-slate-700"
                                         >
-                                          {w.gradeInfo.label}
-                                        </span>
-                                      </td>
+                                          خلاصة متوسط أداء الحافظين في {lvl.name} (
+                                          {levelWinners.length} متسابق):
+                                        </td>
+                                      )}
+                                      {isCol('maxScore') && (
+                                        <td className="p-2.5 text-center border-l border-slate-300 dark:border-slate-700">
+                                          {lvl.maxScore}
+                                        </td>
+                                      )}
+                                      {isCol('deductions') && (
+                                        <td className="p-2.5 text-center border-l border-slate-300 dark:border-slate-700 text-red-700 dark:text-red-400">
+                                          {avgLevelScore !== null
+                                            ? Number(
+                                                (lvl.maxScore - avgLevelScore).toFixed(
+                                                  2
+                                                )
+                                              )
+                                            : '-'}
+                                        </td>
+                                      )}
+                                      {isCol('averageScore') && (
+                                        <td className="p-2.5 text-center border-l border-slate-300 dark:border-slate-700 bg-amber-100/70 dark:bg-amber-950/30 text-[#09152C] dark:text-amber-300 text-sm">
+                                          {avgLevelScore}
+                                        </td>
+                                      )}
+                                      {isCol('percentage') && (
+                                        <td className="p-2.5 text-center border-l border-slate-300 dark:border-slate-700 text-emerald-800 dark:text-emerald-300">
+                                          {avgLevelPercent}%
+                                        </td>
+                                      )}
+                                      {isCol('grade') && (
+                                        <td className="p-2.5 text-center">
+                                          متوسط المستوى
+                                        </td>
+                                      )}
                                     </tr>
-                                  );
-                                })}
-                              </tbody>
-                              {levelWinners.length > 0 && (
-                                <tfoot>
-                                  <tr className="bg-slate-100 dark:bg-slate-800/90 border-t-2 border-[#09152C]/30 font-black text-xs text-slate-900 dark:text-amber-200">
-                                    <td
-                                      colSpan={8 + levelSegmentsCount + 2}
-                                      className="p-2.5 text-left border-l border-slate-300 dark:border-slate-700"
-                                    >
-                                      خلاصة متوسط أداء الحافظين في {lvl.name} (
-                                      {levelWinners.length} متسابق):
-                                    </td>
-                                    <td className="p-2.5 text-center border-l border-slate-300 dark:border-slate-700">
-                                      {lvl.maxScore}
-                                    </td>
-                                    <td className="p-2.5 text-center border-l border-slate-300 dark:border-slate-700 text-red-700 dark:text-red-400">
-                                      {avgLevelScore !== null
-                                        ? Number(
-                                            (lvl.maxScore - avgLevelScore).toFixed(
-                                              2
-                                            )
-                                          )
-                                        : '-'}
-                                    </td>
-                                    <td className="p-2.5 text-center border-l border-slate-300 dark:border-slate-700 bg-amber-100/70 dark:bg-amber-950/30 text-[#09152C] dark:text-amber-300 text-sm">
-                                      {avgLevelScore}
-                                    </td>
-                                    <td className="p-2.5 text-center border-l border-slate-300 dark:border-slate-700 text-emerald-800 dark:text-emerald-300">
-                                      {avgLevelPercent}%
-                                    </td>
-                                    <td className="p-2.5 text-center">
-                                      متوسط المستوى
-                                    </td>
-                                  </tr>
-                                </tfoot>
-                              )}
-                            </table>
+                                  </tfoot>
+                                )}
+                              </table>
+                            </div>
                           </div>
-                        </div>
-                      ) : (
-                        <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700 text-center text-xs font-bold text-slate-500">
-                          لا يوجد متسابقون مقيمون في {lvl.name} حتى الآن.
-                        </div>
-                      )}
+                        ) : (
+                          <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700 text-center text-xs font-bold text-slate-500">
+                            لا يوجد متسابقون مقيمون في {lvl.name} حتى الآن.
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
                 );
@@ -13742,565 +14013,842 @@ function CompetitionReports({
 
           {/* الجدول الشامل المدمج */}
           {(() => {
-            const maxSegs = Math.max(
-              1,
-              ...(comp.levels || []).map(l => Number(l.segmentsCount || 3)),
-              ...filteredResults.map(r => Number(r.segmentsCount || 3))
-            );
+            if (visibleTableColumns.length === 0) {
+              return (
+                <div className="p-8 rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 text-center space-y-3">
+                  <p className="text-sm font-black text-slate-700 dark:text-slate-200">
+                    تم إخفاء جميع الأعمدة حالياً — اضغط على «إظهار الكل» أو اختر الأعمدة المطلوبة من زر تحديد الأعمدة أعلاه
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setVisibleTableColumns([...ALL_REPORT_TABLE_COLUMNS])}
+                    className="min-h-[42px] px-5 py-2 rounded-xl bg-[#09152C] text-amber-300 font-black text-xs cursor-pointer shadow-xs"
+                  >
+                    إظهار كافة الأعمدة ({ALL_REPORT_TABLE_COLUMNS.length})
+                  </button>
+                </div>
+              );
+            }
+
+            const visibleSet = new Set<ReportTableColumnKey>(visibleTableColumns);
+            const isCol = (k: ReportTableColumnKey) => visibleSet.has(k);
+            const showEvalScoresGroup = isCol('evaluatorScores');
+            const showEvalDateCol = isCol('evalDate');
+            const hasEvalGroup = showEvalScoresGroup || showEvalDateCol;
+
+            const studentColKeys: ReportTableColumnKey[] = [
+              'rankInLevel',
+              'overallRank',
+              'requestNumber',
+              'name',
+              'civilId',
+              'phone',
+              'gender',
+              'wilayat',
+              'level',
+              'juzsOrSurahs',
+              'registrationDate',
+              'maxScore',
+            ];
+            const activeStudentCols = studentColKeys.filter(isCol);
+            const hasStudentGroup = activeStudentCols.length > 0;
+            const g1Count = hasStudentGroup ? 1 + activeStudentCols.length : 0;
+
+            const showSpreadGroup = isCol('evaluatorsCount') || isCol('evaluatorScores');
+
+            const buildSections = () => {
+              if (levelPageBreakMode !== 'separate_per_level' || filteredResults.length === 0) {
+                return [
+                  {
+                    levelId: 'all' as string | number,
+                    levelName: '',
+                    maxScore: Math.max(100, ...(comp.levels || []).map(l => Number(l.maxScore || 100))),
+                    rows: filteredResults,
+                    isSingleLevel: false,
+                  },
+                ];
+              }
+              const orderedLevels = [...(comp.levels || [])];
+              const knownIds = new Set(orderedLevels.map(l => Number(l.id)));
+              const groupedMap = new Map<number, typeof filteredResults>();
+              filteredResults.forEach(r => {
+                const lid = Number(r.effectiveLevelId);
+                const list = groupedMap.get(lid) || [];
+                list.push(r);
+                groupedMap.set(lid, list);
+              });
+              const out: {
+                levelId: number;
+                levelName: string;
+                maxScore: number;
+                rows: typeof filteredResults;
+                isSingleLevel: boolean;
+              }[] = [];
+              orderedLevels.forEach(lvl => {
+                const rows = groupedMap.get(Number(lvl.id)) || [];
+                if (rows.length > 0) {
+                  out.push({
+                    levelId: Number(lvl.id),
+                    levelName: lvl.name,
+                    maxScore: lvl.maxScore || 100,
+                    rows,
+                    isSingleLevel: true,
+                  });
+                }
+              });
+              groupedMap.forEach((rows, lid) => {
+                if (!knownIds.has(lid) && rows.length > 0) {
+                  out.push({
+                    levelId: lid,
+                    levelName: rows[0]?.level?.name || `المستوى #${lid}`,
+                    maxScore: rows[0]?.maxScore || 100,
+                    rows,
+                    isSingleLevel: true,
+                  });
+                }
+              });
+              return out;
+            };
+
+            const sections = buildSections();
 
             return (
-              <div className="border-2 border-[#09152C]/40 dark:border-slate-700 rounded-2xl overflow-hidden bg-white dark:bg-slate-900 shadow-md">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-right text-[11px] border-collapse">
-                    <thead>
-                      {/* الصف الأول: المجموعات الثلاث */}
-                      <tr className="text-white font-black text-xs border-b border-amber-400">
-                        <th
-                          colSpan={13}
-                          className="p-2.5 text-center bg-[#09152C] text-amber-300 border-l-2 border-amber-400"
-                        >
-                          أولاً: بيانات المتسابق الأساسية والمقرر القرآني (خلايا مدمجة لكل متسابق)
-                        </th>
-                        <th
-                          colSpan={5 + maxSegs}
-                          className="p-2.5 text-center bg-[#1D4ED8] text-white border-l-2 border-amber-400"
-                        >
-                          ثانياً: بيانات التقييم التفصيلية لكل مقيم (خلايا مقسمة — كل مقيم في صف مستقل)
-                        </th>
-                        <th
-                          colSpan={6 + maxSegs}
-                          className="p-2.5 text-center bg-[#064E3B] text-amber-200"
-                        >
-                          ثالثاً: خلاصة المتوسطات والدرجة النهائية المعتمدة (خلايا مدمجة لكل متسابق)
-                        </th>
-                      </tr>
+              <div className="space-y-6">
+                {sections.map((sec, secIdx) => {
+                  const maxSegs = Math.max(
+                    1,
+                    ...(sec.isSingleLevel
+                      ? sec.rows.map(r => Number(r.segmentsCount || 3))
+                      : [
+                          ...(comp.levels || []).map(l => Number(l.segmentsCount || 3)),
+                          ...sec.rows.map(r => Number(r.segmentsCount || 3)),
+                        ])
+                  );
+                  const g2Count =
+                    (showEvalScoresGroup ? maxSegs + 4 : 0) + (showEvalDateCol ? 1 : 0);
+                  const g3Count =
+                    (isCol('segmentAverages') ? maxSegs : 0) +
+                    (isCol('evaluatorsCount') ? 1 : 0) +
+                    (showSpreadGroup ? 2 : 0) +
+                    (isCol('deductions') ? 1 : 0) +
+                    (isCol('averageScore') ? 1 : 0) +
+                    (isCol('percentage') ? 1 : 0) +
+                    (isCol('grade') ? 1 : 0);
+                  const totalCols = Math.max(1, g1Count + g2Count + g3Count);
+                  const shouldStartNewPage =
+                    levelPageBreakMode === 'separate_per_level' && secIdx > 0;
 
-                      {/* الصف الثاني: أسماء الأعمدة */}
-                      <tr className="font-black text-[10px] sm:text-[11px] text-white border-b-2 border-[#09152C]">
-                        {/* أعمدة بيانات المتسابق (13 عموداً) */}
-                        <th className="p-2 text-center bg-[#1E293B] border-l border-white/15 w-9">
-                          م
-                        </th>
-                        <th className="p-2 text-center bg-[#1E293B] border-l border-white/15 w-14">
-                          المركز
-                        </th>
-                        <th className="p-2 text-center bg-[#1E293B] border-l border-white/15 w-12">
-                          العام
-                        </th>
-                        <th className="p-2 text-center bg-[#1E293B] border-l border-white/15 w-16">
-                          رقم الطلب
-                        </th>
-                        <th className="p-2 text-right bg-[#1E293B] border-l border-white/15 min-w-[140px]">
-                          الاسم الكامل
-                        </th>
-                        <th className="p-2 text-center bg-[#1E293B] border-l border-white/15 w-20">
-                          الرقم المدني
-                        </th>
-                        <th className="p-2 text-center bg-[#1E293B] border-l border-white/15 w-20">
-                          رقم الهاتف
-                        </th>
-                        <th className="p-2 text-center bg-[#1E293B] border-l border-white/15 w-12">
-                          الجنس
-                        </th>
-                        <th className="p-2 text-center bg-[#1E293B] border-l border-white/15 w-16">
-                          الولاية
-                        </th>
-                        <th className="p-2 text-right bg-[#1E293B] border-l border-white/15 min-w-[105px]">
-                          مستوى المشاركة
-                        </th>
-                        <th className="p-2 text-right bg-[#1E293B] border-l border-white/15 min-w-[110px]">
-                          المقرر / الأجزاء
-                        </th>
-                        <th className="p-2 text-center bg-[#1E293B] border-l border-white/15 w-20">
-                          تاريخ التسجيل
-                        </th>
-                        <th className="p-2 text-center bg-[#1E293B] border-l-2 border-amber-400 w-12">
-                          العظمى
-                        </th>
+                  return (
+                    <div
+                      key={String(sec.levelId)}
+                      data-pdf-page-break={shouldStartNewPage ? 'before' : undefined}
+                      className={
+                        shouldStartNewPage
+                          ? 'pdf-level-break-before space-y-4 pt-2'
+                          : 'space-y-3'
+                      }
+                    >
+                      {shouldStartNewPage && sec.isSingleLevel && (
+                        <OfficialReportHeader
+                          seasonText={comp.seasonText}
+                          compName={comp.name}
+                          reportTitle={`التقرير الجدولي الشامل المدمج — ${sec.levelName}`}
+                          reportSubtitle={`سجل شامل موحد لمتسابقي ${sec.levelName}: بيانات المتسابق (مدمجة) • تقييمات كل مقيم (مقسمة) • المتوسطات والدرجة النهائية`}
+                          metaStats={[
+                            { label: 'المستوى', value: sec.levelName },
+                            { label: 'عدد المتسابقين', value: sec.rows.length },
+                            { label: 'الدرجة العظمى', value: sec.maxScore },
+                          ]}
+                        />
+                      )}
 
-                        {/* أعمدة تقييمات كل مقيم المقسمة */}
-                        <th className="p-2 text-right bg-[#1E40AF] border-l border-white/15 min-w-[125px] text-amber-200">
-                          المقيم المعتمد
-                        </th>
-                        <th className="p-2 text-center bg-[#1E40AF] border-l border-white/15 w-20 whitespace-nowrap">
-                          تاريخ التقييم
-                        </th>
-                        {Array.from({ length: maxSegs }, (_, sIdx) => (
-                          <th
-                            key={`ev-seg-h-${sIdx}`}
-                            className="p-1.5 text-center bg-[#1E40AF] border-l border-white/15 w-11"
-                          >
-                            م{sIdx + 1}
-                          </th>
-                        ))}
-                        <th className="p-2 text-center bg-[#1E40AF] border-l border-white/15 w-14">
-                          خصم المقيم
-                        </th>
-                        <th className="p-2 text-center bg-[#1E3A8A] border-l border-white/15 w-16 text-amber-200">
-                          درجة المقيم
-                        </th>
-                        <th className="p-2 text-right bg-[#1E40AF] border-l-2 border-amber-400 min-w-[110px]">
-                          ملاحظات المقيم
-                        </th>
+                      {sec.isSingleLevel && (
+                        <div className="px-4 py-2.5 rounded-2xl bg-gradient-to-l from-[#09152C] via-[#163363] to-[#09152C] text-white border-b-2 border-amber-400 flex flex-wrap items-center justify-between gap-2 shadow-xs">
+                          <span className="font-black text-sm text-amber-300">
+                            {sec.levelName}
+                          </span>
+                          <span className="text-xs font-bold text-blue-100 tabular-nums">
+                            {sec.rows.length} متسابق • الدرجة العظمى: {sec.maxScore}
+                          </span>
+                        </div>
+                      )}
 
-                        {/* أعمدة المتوسطات والدرجة النهائية المدمجة */}
-                        {Array.from({ length: maxSegs }, (_, sIdx) => (
-                          <th
-                            key={`avg-seg-h-${sIdx}`}
-                            className="p-1.5 text-center bg-[#047857] border-l border-white/15 w-12"
-                          >
-                            متوسط م{sIdx + 1}
-                          </th>
-                        ))}
-                        <th className="p-2 text-center bg-[#047857] border-l border-white/15 w-14">
-                          أعلى/أدنى
-                        </th>
-                        <th className="p-2 text-center bg-[#047857] border-l border-white/15 w-12">
-                          الفارق
-                        </th>
-                        <th className="p-2 text-center bg-[#047857] border-l border-white/15 w-14">
-                          متوسط الخصم
-                        </th>
-                        <th className="p-2 text-center bg-[#065F46] border-l border-white/15 w-20 text-amber-300">
-                          الدرجة النهائية
-                        </th>
-                        <th className="p-2 text-center bg-[#047857] border-l border-white/15 w-16">
-                          النسبة
-                        </th>
-                        <th className="p-2 text-center bg-[#047857] w-28">
-                          التقدير العام
-                        </th>
-                      </tr>
-                    </thead>
-
-                    {filteredResults.map((r, sIdx) => {
-                      const evals = r.evaluations.length > 0 ? r.evaluations : [null];
-                      const spanCount = evals.length;
-                      const isTop3 =
-                        r.rankInLevel !== null &&
-                        r.rankInLevel <= 3 &&
-                        !r.isUnmemorized;
-
-                      const studentMergedBg = r.isUnmemorized
-                        ? 'bg-rose-50/70 dark:bg-rose-950/20'
-                        : isTop3
-                        ? 'bg-amber-50/60 dark:bg-amber-950/20'
-                        : sIdx % 2 === 0
-                        ? 'bg-white dark:bg-slate-900'
-                        : 'bg-slate-50/90 dark:bg-slate-800/40';
-
-                      const summaryMergedBg = r.isUnmemorized
-                        ? 'bg-rose-50/80 dark:bg-rose-950/30'
-                        : sIdx % 2 === 0
-                        ? 'bg-emerald-50/60 dark:bg-emerald-950/20'
-                        : 'bg-emerald-100/40 dark:bg-emerald-950/30';
-
-                      return (
-                        <tbody
-                          key={r.participant.id}
-                          className="pdf-avoid-break border-b-2 border-[#09152C] dark:border-slate-600 font-bold"
-                          style={{
-                            pageBreakInside: 'avoid',
-                            breakInside: 'avoid',
-                          }}
-                        >
-                          {evals.map((ev, evIdx) => {
-                            const evRowBg =
-                              evIdx % 2 === 0
-                                ? 'bg-sky-50/80 dark:bg-sky-950/25'
-                                : 'bg-blue-100/60 dark:bg-blue-950/40';
-
-                            const evScore = ev
-                              ? ev.isUnmemorized
-                                ? 0
-                                : Number(ev.totalScore ?? 0)
-                              : null;
-                            const evDeduction =
-                              ev && evScore !== null
-                                ? ev.isUnmemorized
-                                  ? r.maxScore
-                                  : Math.max(
-                                      0,
-                                      Number((r.maxScore - evScore).toFixed(2))
-                                    )
-                                : null;
-
-                            return (
-                              <tr
-                                key={`${r.participant.id}-ev-${evIdx}`}
-                                className="border-b border-sky-200 dark:border-slate-700"
-                              >
-                                {/* 1. خلايا بيانات المتسابق المدمجة (تظهر في الصف الأول للمتسابق وتمتد بعدد المقيمين) */}
-                                {evIdx === 0 && (
-                                  <>
-                                    <td
-                                      rowSpan={spanCount}
-                                      className={`p-2 text-center align-middle border-l border-slate-300 dark:border-slate-700 font-black text-slate-500 ${studentMergedBg}`}
-                                    >
-                                      {sIdx + 1}
-                                    </td>
-                                    <td
-                                      rowSpan={spanCount}
-                                      className={`p-2 text-center align-middle border-l border-slate-300 dark:border-slate-700 font-black ${studentMergedBg}`}
-                                    >
-                                      {r.isUnmemorized ? (
-                                        <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-700 text-[10px]">
-                                          غير حافظ
-                                        </span>
-                                      ) : r.rankInLevel !== null ? (
-                                        <span
-                                          className={`inline-flex items-center justify-center min-w-[26px] px-1.5 py-0.5 rounded-lg text-[11px] font-black ${
-                                            r.rankInLevel === 1
-                                              ? 'bg-amber-400 text-[#09152C]'
-                                              : r.rankInLevel === 2
-                                              ? 'bg-slate-300 text-slate-900'
-                                              : r.rankInLevel === 3
-                                              ? 'bg-amber-700 text-white'
-                                              : 'bg-slate-200/80 dark:bg-slate-700 text-slate-800 dark:text-slate-200'
-                                          }`}
-                                        >
-                                          {r.rankInLevel === 1
-                                            ? '1 🥇'
-                                            : r.rankInLevel === 2
-                                            ? '2 🥈'
-                                            : r.rankInLevel === 3
-                                            ? '3 🥉'
-                                            : r.rankInLevel}
-                                        </span>
-                                      ) : (
-                                        <span className="text-slate-400">-</span>
-                                      )}
-                                    </td>
-                                    <td
-                                      rowSpan={spanCount}
-                                      className={`p-2 text-center align-middle border-l border-slate-300 dark:border-slate-700 font-black text-slate-600 dark:text-slate-400 ${studentMergedBg}`}
-                                    >
-                                      {r.overallRank !== null && !r.isUnmemorized
-                                        ? r.overallRank
-                                        : '-'}
-                                    </td>
-                                    <td
-                                      rowSpan={spanCount}
-                                      className={`p-2 text-center align-middle border-l border-slate-300 dark:border-slate-700 font-mono text-[10px] text-slate-700 dark:text-slate-300 ${studentMergedBg}`}
-                                    >
-                                      {r.participant.requestNumber || '-'}
-                                    </td>
-                                    <td
-                                      rowSpan={spanCount}
-                                      className={`p-2.5 text-right align-middle border-l border-slate-300 dark:border-slate-700 font-black text-slate-900 dark:text-white text-xs ${studentMergedBg}`}
-                                    >
-                                      {r.participant.name}
-                                    </td>
-                                    <td
-                                      rowSpan={spanCount}
-                                      className={`p-2 text-center align-middle border-l border-slate-300 dark:border-slate-700 font-mono text-[10px] text-slate-700 dark:text-slate-300 ${studentMergedBg}`}
-                                    >
-                                      {r.participant.civilId || '-'}
-                                    </td>
-                                    <td
-                                      rowSpan={spanCount}
-                                      className={`p-2 text-center align-middle border-l border-slate-300 dark:border-slate-700 font-mono text-[10px] text-slate-700 dark:text-slate-300 ${studentMergedBg}`}
-                                    >
-                                      {r.participant.phone || '-'}
-                                    </td>
-                                    <td
-                                      rowSpan={spanCount}
-                                      className={`p-2 text-center align-middle border-l border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 ${studentMergedBg}`}
-                                    >
-                                      {r.participant.gender || '-'}
-                                    </td>
-                                    <td
-                                      rowSpan={spanCount}
-                                      className={`p-2 text-center align-middle border-l border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 ${studentMergedBg}`}
-                                    >
-                                      {r.participant.wilayat || '-'}
-                                    </td>
-                                    <td
-                                      rowSpan={spanCount}
-                                      className={`p-2 text-right align-middle border-l border-slate-300 dark:border-slate-700 font-black text-indigo-950 dark:text-indigo-200 ${studentMergedBg}`}
-                                    >
-                                      {r.level?.name || '-'}
-                                    </td>
-                                    <td
-                                      rowSpan={spanCount}
-                                      className={`p-2 text-right align-middle border-l border-slate-300 dark:border-slate-700 font-bold text-emerald-800 dark:text-emerald-300 text-[10px] ${studentMergedBg}`}
-                                    >
-                                      {formatJuzsOrSurahsDisplay(
-                                        r.participant.juzsOrSurahs ||
-                                          r.level?.juzsOrSurahs ||
-                                          ''
-                                      )}
-                                    </td>
-                                    <td
-                                      rowSpan={spanCount}
-                                      className={`p-2 text-center align-middle border-l border-slate-300 dark:border-slate-700 text-[10px] text-slate-600 dark:text-slate-400 ${studentMergedBg}`}
-                                    >
-                                      {r.participant.registrationDate
-                                        ? r.participant.registrationDate.split(' ')[0]
-                                        : '-'}
-                                    </td>
-                                    <td
-                                      rowSpan={spanCount}
-                                      className={`p-2 text-center align-middle border-l-2 border-[#09152C] font-black text-slate-700 dark:text-slate-300 ${studentMergedBg}`}
-                                    >
-                                      {r.maxScore}
-                                    </td>
-                                  </>
+                      <div className="border-2 border-[#09152C]/40 dark:border-slate-700 rounded-2xl overflow-hidden bg-white dark:bg-slate-900 shadow-md">
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-right text-[11px] border-collapse">
+                            <thead>
+                              {/* الصف الأول: المجموعات الثلاث */}
+                              <tr className="text-white font-black text-xs border-b border-amber-400">
+                                {g1Count > 0 && (
+                                  <th
+                                    colSpan={g1Count}
+                                    className="p-2.5 text-center bg-[#09152C] text-amber-300 border-l-2 border-amber-400"
+                                  >
+                                    أولاً: بيانات المتسابق الأساسية والمقرر القرآني (خلايا مدمجة لكل متسابق)
+                                  </th>
                                 )}
-
-                                {/* 2. خلايا التقييم المقسمة لكل مقيم (كل مقيم في صف مستقل) */}
-                                <td
-                                  className={`p-2 text-right align-middle border-l border-sky-200 dark:border-slate-700 font-black text-blue-950 dark:text-sky-200 ${evRowBg}`}
-                                >
-                                  {ev ? (
-                                    <div className="flex items-center justify-between gap-1">
-                                      <span>
-                                        {getEvaluatorName(
-                                          ev.evaluatorId,
-                                          ev.evaluatorName
-                                        )}
-                                      </span>
-                                      {spanCount > 1 && (
-                                        <span className="px-1.5 py-0.2 rounded bg-blue-900/10 text-[9px] text-blue-900 dark:text-sky-300">
-                                          مقيم {evIdx + 1}
-                                        </span>
-                                      )}
-                                    </div>
-                                  ) : (
-                                    <span className="text-slate-400">
-                                      بانتظار التقييم
-                                    </span>
-                                  )}
-                                </td>
-
-                                <td
-                                  className={`p-2 text-center align-middle border-l border-sky-200 dark:border-slate-700 font-mono text-[10px] text-slate-700 dark:text-slate-300 whitespace-nowrap ${evRowBg}`}
-                                  title={
-                                    ev?.timestamp
-                                      ? formatEvaluationDateTime(ev.timestamp)
-                                      : undefined
-                                  }
-                                >
-                                  <span dir="ltr" className="inline-block tabular-nums">
-                                    {ev ? formatEvaluationDateOnly(ev.timestamp) : '-'}
-                                  </span>
-                                </td>
-
-                                {Array.from({ length: maxSegs }, (_, segIdx) => {
-                                  if (segIdx >= (r.segmentsCount || maxSegs)) {
-                                    return (
-                                      <td
-                                        key={`ev-seg-${segIdx}`}
-                                        className={`p-1.5 text-center align-middle border-l border-sky-200 dark:border-slate-700 text-slate-300 ${evRowBg}`}
-                                      >
-                                        —
-                                      </td>
-                                    );
-                                  }
-                                  const foundSeg = ev
-                                    ? (ev.segments || []).find(
-                                        (s: any, i: number) =>
-                                          Number(s.segmentNumber || i + 1) ===
-                                          segIdx + 1
-                                      )
-                                    : null;
-                                  return (
-                                    <td
-                                      key={`ev-seg-${segIdx}`}
-                                      className={`p-1.5 text-center align-middle border-l border-sky-200 dark:border-slate-700 font-black text-slate-800 dark:text-slate-100 ${evRowBg}`}
-                                    >
-                                      {ev ? (
-                                        ev.isUnmemorized ||
-                                        foundSeg?.isUnmemorized ? (
-                                          <span className="text-red-600 text-[10px]">
-                                            0
-                                          </span>
-                                        ) : foundSeg ? (
-                                          foundSeg.score
-                                        ) : (
-                                          '-'
-                                        )
-                                      ) : (
-                                        '-'
-                                      )}
-                                    </td>
-                                  );
-                                })}
-
-                                <td
-                                  className={`p-2 text-center align-middle border-l border-sky-200 dark:border-slate-700 font-black text-rose-700 dark:text-rose-400 ${evRowBg}`}
-                                >
-                                  {evDeduction !== null ? evDeduction : '-'}
-                                </td>
-
-                                <td
-                                  className={`p-2 text-center align-middle border-l border-sky-200 dark:border-slate-700 font-black text-xs bg-sky-200/50 dark:bg-sky-900/40 text-[#09152C] dark:text-amber-300`}
-                                >
-                                  {ev ? (
-                                    ev.isUnmemorized ? (
-                                      <span className="text-red-600 text-[10px]">
-                                        غير حافظ (0)
-                                      </span>
-                                    ) : (
-                                      ev.totalScore
-                                    )
-                                  ) : (
-                                    <span className="text-slate-400">-</span>
-                                  )}
-                                </td>
-
-                                <td
-                                  className={`p-2 text-right align-middle border-l-2 border-[#09152C] text-[10px] text-slate-600 dark:text-slate-300 ${evRowBg}`}
-                                >
-                                  {ev?.notes ? ev.notes : '-'}
-                                </td>
-
-                                {/* 3. خلايا المتوسطات والدرجة النهائية المدمجة (تظهر في الصف الأول للمتسابق وتمتد بعدد المقيمين) */}
-                                {evIdx === 0 && (
-                                  <>
-                                    {Array.from(
-                                      { length: maxSegs },
-                                      (_, segIdx) => {
-                                        if (
-                                          segIdx >= (r.segmentsCount || maxSegs)
-                                        ) {
-                                          return (
-                                            <td
-                                              key={`avg-seg-${segIdx}`}
-                                              rowSpan={spanCount}
-                                              className={`p-1.5 text-center align-middle border-l border-emerald-200 dark:border-slate-700 text-slate-300 ${summaryMergedBg}`}
-                                            >
-                                              —
-                                            </td>
-                                          );
-                                        }
-                                        const avgVal = r.segmentAverages[segIdx];
-                                        return (
-                                          <td
-                                            key={`avg-seg-${segIdx}`}
-                                            rowSpan={spanCount}
-                                            className={`p-1.5 text-center align-middle border-l border-emerald-200 dark:border-slate-700 font-black text-emerald-950 dark:text-emerald-200 ${summaryMergedBg}`}
-                                          >
-                                            {r.isUnmemorized
-                                              ? 0
-                                              : avgVal !== null &&
-                                                avgVal !== undefined
-                                              ? avgVal
-                                              : '-'}
-                                          </td>
-                                        );
-                                      }
-                                    )}
-
-                                    <td
-                                      rowSpan={spanCount}
-                                      className={`p-2 text-center align-middle border-l border-emerald-200 dark:border-slate-700 text-[10px] font-black ${summaryMergedBg}`}
-                                    >
-                                      {r.highestEvalScore !== null &&
-                                      r.lowestEvalScore !== null ? (
-                                        <div>
-                                          <span className="text-emerald-700 dark:text-emerald-300">
-                                            {r.highestEvalScore}
-                                          </span>
-                                          <span className="text-slate-400 mx-0.5">
-                                            /
-                                          </span>
-                                          <span className="text-amber-700 dark:text-amber-300">
-                                            {r.lowestEvalScore}
-                                          </span>
-                                        </div>
-                                      ) : (
-                                        '-'
-                                      )}
-                                    </td>
-
-                                    <td
-                                      rowSpan={spanCount}
-                                      className={`p-2 text-center align-middle border-l border-emerald-200 dark:border-slate-700 font-black ${summaryMergedBg}`}
-                                    >
-                                      {r.evaluationsCount > 1 ? (
-                                        <span
-                                          className={
-                                            r.evalSpread > 5
-                                              ? 'text-red-600'
-                                              : 'text-slate-700 dark:text-slate-300'
-                                          }
-                                        >
-                                          {r.evalSpread}
-                                        </span>
-                                      ) : (
-                                        '-'
-                                      )}
-                                    </td>
-
-                                    <td
-                                      rowSpan={spanCount}
-                                      className={`p-2 text-center align-middle border-l border-emerald-200 dark:border-slate-700 font-black text-rose-700 dark:text-rose-400 ${summaryMergedBg}`}
-                                    >
-                                      {r.isUnmemorized
-                                        ? r.maxScore
-                                        : r.totalDeductions !== null
-                                        ? r.totalDeductions
-                                        : '-'}
-                                    </td>
-
-                                    <td
-                                      rowSpan={spanCount}
-                                      className="p-2.5 text-center align-middle border-l border-emerald-300 dark:border-slate-700 bg-amber-100/80 dark:bg-amber-950/40 font-black text-sm text-[#09152C] dark:text-amber-300"
-                                    >
-                                      {r.isUnmemorized ? (
-                                        <span className="text-red-600 text-xs">
-                                          0
-                                        </span>
-                                      ) : r.averageScore !== null ? (
-                                        r.averageScore
-                                      ) : (
-                                        '-'
-                                      )}
-                                    </td>
-
-                                    <td
-                                      rowSpan={spanCount}
-                                      className={`p-2 text-center align-middle border-l border-emerald-200 dark:border-slate-700 font-black text-emerald-900 dark:text-emerald-300 ${summaryMergedBg}`}
-                                    >
-                                      {r.percentage !== null && !r.isUnmemorized
-                                        ? `${r.percentage}%`
-                                        : '-'}
-                                    </td>
-
-                                    <td
-                                      rowSpan={spanCount}
-                                      className={`p-2 text-center align-middle ${summaryMergedBg}`}
-                                    >
-                                      <span
-                                        className={`inline-block px-2 py-0.5 rounded-xl border text-[10px] font-black ${r.gradeInfo.badgeClass}`}
-                                      >
-                                        {r.gradeInfo.label}
-                                      </span>
-                                    </td>
-                                  </>
+                                {g2Count > 0 && (
+                                  <th
+                                    colSpan={g2Count}
+                                    className="p-2.5 text-center bg-[#1D4ED8] text-white border-l-2 border-amber-400"
+                                  >
+                                    ثانياً: بيانات التقييم التفصيلية لكل مقيم (خلايا مقسمة — كل مقيم في صف مستقل)
+                                  </th>
+                                )}
+                                {g3Count > 0 && (
+                                  <th
+                                    colSpan={g3Count}
+                                    className="p-2.5 text-center bg-[#064E3B] text-amber-200"
+                                  >
+                                    ثالثاً: خلاصة المتوسطات والدرجة النهائية المعتمدة (خلايا مدمجة لكل متسابق)
+                                  </th>
                                 )}
                               </tr>
-                            );
-                          })}
-                        </tbody>
-                      );
-                    })}
 
-                    {filteredResults.length === 0 && (
-                      <tbody>
-                        <tr>
-                          <td
-                            colSpan={24 + maxSegs * 2}
-                            className="p-8 text-center text-slate-500 font-black text-sm"
-                          >
-                            لا توجد بيانات مطابقة للبحث أو الفلترة الحالية
-                          </td>
-                        </tr>
-                      </tbody>
-                    )}
-                  </table>
-                </div>
+                              {/* الصف الثاني: أسماء الأعمدة */}
+                              <tr className="font-black text-[10px] sm:text-[11px] text-white border-b-2 border-[#09152C]">
+                                {hasStudentGroup && (
+                                  <th className="p-2 text-center bg-[#1E293B] border-l border-white/15 w-9">
+                                    م
+                                  </th>
+                                )}
+                                {isCol('rankInLevel') && (
+                                  <th className="p-2 text-center bg-[#1E293B] border-l border-white/15 w-14">
+                                    المركز
+                                  </th>
+                                )}
+                                {isCol('overallRank') && (
+                                  <th className="p-2 text-center bg-[#1E293B] border-l border-white/15 w-12">
+                                    العام
+                                  </th>
+                                )}
+                                {isCol('requestNumber') && (
+                                  <th className="p-2 text-center bg-[#1E293B] border-l border-white/15 w-16">
+                                    رقم الطلب
+                                  </th>
+                                )}
+                                {isCol('name') && (
+                                  <th className="p-2 text-right bg-[#1E293B] border-l border-white/15 min-w-[140px]">
+                                    الاسم الكامل
+                                  </th>
+                                )}
+                                {isCol('civilId') && (
+                                  <th className="p-2 text-center bg-[#1E293B] border-l border-white/15 w-20">
+                                    الرقم المدني
+                                  </th>
+                                )}
+                                {isCol('phone') && (
+                                  <th className="p-2 text-center bg-[#1E293B] border-l border-white/15 w-20">
+                                    رقم الهاتف
+                                  </th>
+                                )}
+                                {isCol('gender') && (
+                                  <th className="p-2 text-center bg-[#1E293B] border-l border-white/15 w-12">
+                                    الجنس
+                                  </th>
+                                )}
+                                {isCol('wilayat') && (
+                                  <th className="p-2 text-center bg-[#1E293B] border-l border-white/15 w-16">
+                                    الولاية
+                                  </th>
+                                )}
+                                {isCol('level') && (
+                                  <th className="p-2 text-right bg-[#1E293B] border-l border-white/15 min-w-[105px]">
+                                    مستوى المشاركة
+                                  </th>
+                                )}
+                                {isCol('juzsOrSurahs') && (
+                                  <th className="p-2 text-right bg-[#1E293B] border-l border-white/15 min-w-[110px]">
+                                    المقرر / الأجزاء
+                                  </th>
+                                )}
+                                {isCol('registrationDate') && (
+                                  <th className="p-2 text-center bg-[#1E293B] border-l border-white/15 w-20">
+                                    تاريخ التسجيل
+                                  </th>
+                                )}
+                                {isCol('maxScore') && (
+                                  <th className="p-2 text-center bg-[#1E293B] border-l-2 border-amber-400 w-12">
+                                    العظمى
+                                  </th>
+                                )}
+
+                                {/* أعمدة تقييمات كل مقيم المقسمة */}
+                                {showEvalScoresGroup && (
+                                  <th className="p-2 text-right bg-[#1E40AF] border-l border-white/15 min-w-[125px] text-amber-200">
+                                    المقيم المعتمد
+                                  </th>
+                                )}
+                                {showEvalDateCol && (
+                                  <th className="p-2 text-center bg-[#1E40AF] border-l border-white/15 w-20 whitespace-nowrap">
+                                    تاريخ التقييم
+                                  </th>
+                                )}
+                                {showEvalScoresGroup &&
+                                  Array.from({ length: maxSegs }, (_, sIdx) => (
+                                    <th
+                                      key={`ev-seg-h-${sIdx}`}
+                                      className="p-1.5 text-center bg-[#1E40AF] border-l border-white/15 w-11"
+                                    >
+                                      م{sIdx + 1}
+                                    </th>
+                                  ))}
+                                {showEvalScoresGroup && (
+                                  <th className="p-2 text-center bg-[#1E40AF] border-l border-white/15 w-14">
+                                    خصم المقيم
+                                  </th>
+                                )}
+                                {showEvalScoresGroup && (
+                                  <th className="p-2 text-center bg-[#1E3A8A] border-l border-white/15 w-16 text-amber-200">
+                                    درجة المقيم
+                                  </th>
+                                )}
+                                {showEvalScoresGroup && (
+                                  <th className="p-2 text-right bg-[#1E40AF] border-l-2 border-amber-400 min-w-[110px]">
+                                    ملاحظات المقيم
+                                  </th>
+                                )}
+
+                                {/* أعمدة المتوسطات والدرجة النهائية المدمجة */}
+                                {isCol('segmentAverages') &&
+                                  Array.from({ length: maxSegs }, (_, sIdx) => (
+                                    <th
+                                      key={`avg-seg-h-${sIdx}`}
+                                      className="p-1.5 text-center bg-[#047857] border-l border-white/15 w-12"
+                                    >
+                                      متوسط م{sIdx + 1}
+                                    </th>
+                                  ))}
+                                {isCol('evaluatorsCount') && (
+                                  <th className="p-2 text-center bg-[#047857] border-l border-white/15 w-14">
+                                    عدد المقيمين
+                                  </th>
+                                )}
+                                {showSpreadGroup && (
+                                  <th className="p-2 text-center bg-[#047857] border-l border-white/15 w-14">
+                                    أعلى/أدنى
+                                  </th>
+                                )}
+                                {showSpreadGroup && (
+                                  <th className="p-2 text-center bg-[#047857] border-l border-white/15 w-12">
+                                    الفارق
+                                  </th>
+                                )}
+                                {isCol('deductions') && (
+                                  <th className="p-2 text-center bg-[#047857] border-l border-white/15 w-14">
+                                    متوسط الخصم
+                                  </th>
+                                )}
+                                {isCol('averageScore') && (
+                                  <th className="p-2 text-center bg-[#065F46] border-l border-white/15 w-20 text-amber-300">
+                                    الدرجة النهائية
+                                  </th>
+                                )}
+                                {isCol('percentage') && (
+                                  <th className="p-2 text-center bg-[#047857] border-l border-white/15 w-16">
+                                    النسبة
+                                  </th>
+                                )}
+                                {isCol('grade') && (
+                                  <th className="p-2 text-center bg-[#047857] w-28">
+                                    التقدير العام
+                                  </th>
+                                )}
+                              </tr>
+                            </thead>
+
+                            {sec.rows.map((r, sIdx) => {
+                              const evals =
+                                hasEvalGroup && r.evaluations.length > 0
+                                  ? r.evaluations
+                                  : [null];
+                              const spanCount = evals.length;
+                              const isTop3 =
+                                r.rankInLevel !== null &&
+                                r.rankInLevel <= 3 &&
+                                !r.isUnmemorized;
+
+                              const studentMergedBg = r.isUnmemorized
+                                ? 'bg-rose-50/70 dark:bg-rose-950/20'
+                                : isTop3
+                                ? 'bg-amber-50/60 dark:bg-amber-950/20'
+                                : sIdx % 2 === 0
+                                ? 'bg-white dark:bg-slate-900'
+                                : 'bg-slate-50/90 dark:bg-slate-800/40';
+
+                              const summaryMergedBg = r.isUnmemorized
+                                ? 'bg-rose-50/80 dark:bg-rose-950/30'
+                                : sIdx % 2 === 0
+                                ? 'bg-emerald-50/60 dark:bg-emerald-950/20'
+                                : 'bg-emerald-100/40 dark:bg-emerald-950/30';
+
+                              return (
+                                <tbody
+                                  key={r.participant.id}
+                                  className="pdf-avoid-break border-b-2 border-[#09152C] dark:border-slate-600 font-bold"
+                                  style={{
+                                    pageBreakInside: 'avoid',
+                                    breakInside: 'avoid',
+                                  }}
+                                >
+                                  {evals.map((ev, evIdx) => {
+                                    const evRowBg =
+                                      evIdx % 2 === 0
+                                        ? 'bg-sky-50/80 dark:bg-sky-950/25'
+                                        : 'bg-blue-100/60 dark:bg-blue-950/40';
+
+                                    const evScore = ev
+                                      ? ev.isUnmemorized
+                                        ? 0
+                                        : Number(ev.totalScore ?? 0)
+                                      : null;
+                                    const evDeduction =
+                                      ev && evScore !== null
+                                        ? ev.isUnmemorized
+                                          ? r.maxScore
+                                          : Math.max(
+                                              0,
+                                              Number((r.maxScore - evScore).toFixed(2))
+                                            )
+                                        : null;
+
+                                    return (
+                                      <tr
+                                        key={`${r.participant.id}-ev-${evIdx}`}
+                                        className="border-b border-sky-200 dark:border-slate-700"
+                                      >
+                                        {/* 1. خلايا بيانات المتسابق المدمجة */}
+                                        {evIdx === 0 && hasStudentGroup && (
+                                          <>
+                                            <td
+                                              rowSpan={spanCount}
+                                              className={`p-2 text-center align-middle border-l border-slate-300 dark:border-slate-700 font-black text-slate-500 ${studentMergedBg}`}
+                                            >
+                                              {sIdx + 1}
+                                            </td>
+                                            {isCol('rankInLevel') && (
+                                              <td
+                                                rowSpan={spanCount}
+                                                className={`p-2 text-center align-middle border-l border-slate-300 dark:border-slate-700 font-black ${studentMergedBg}`}
+                                              >
+                                                {r.isUnmemorized ? (
+                                                  <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-700 text-[10px]">
+                                                    غير حافظ
+                                                  </span>
+                                                ) : r.rankInLevel !== null ? (
+                                                  <span
+                                                    className={`inline-flex items-center justify-center min-w-[26px] px-1.5 py-0.5 rounded-lg text-[11px] font-black ${
+                                                      r.rankInLevel === 1
+                                                        ? 'bg-amber-400 text-[#09152C]'
+                                                        : r.rankInLevel === 2
+                                                        ? 'bg-slate-300 text-slate-900'
+                                                        : r.rankInLevel === 3
+                                                        ? 'bg-amber-700 text-white'
+                                                        : 'bg-slate-200/80 dark:bg-slate-700 text-slate-800 dark:text-slate-200'
+                                                    }`}
+                                                  >
+                                                    {r.rankInLevel === 1
+                                                      ? '1 🥇'
+                                                      : r.rankInLevel === 2
+                                                      ? '2 🥈'
+                                                      : r.rankInLevel === 3
+                                                      ? '3 🥉'
+                                                      : r.rankInLevel}
+                                                  </span>
+                                                ) : (
+                                                  <span className="text-slate-400">-</span>
+                                                )}
+                                              </td>
+                                            )}
+                                            {isCol('overallRank') && (
+                                              <td
+                                                rowSpan={spanCount}
+                                                className={`p-2 text-center align-middle border-l border-slate-300 dark:border-slate-700 font-black text-slate-600 dark:text-slate-400 ${studentMergedBg}`}
+                                              >
+                                                {r.overallRank !== null && !r.isUnmemorized
+                                                  ? r.overallRank
+                                                  : '-'}
+                                              </td>
+                                            )}
+                                            {isCol('requestNumber') && (
+                                              <td
+                                                rowSpan={spanCount}
+                                                className={`p-2 text-center align-middle border-l border-slate-300 dark:border-slate-700 font-mono text-[10px] text-slate-700 dark:text-slate-300 ${studentMergedBg}`}
+                                              >
+                                                {r.participant.requestNumber || '-'}
+                                              </td>
+                                            )}
+                                            {isCol('name') && (
+                                              <td
+                                                rowSpan={spanCount}
+                                                className={`p-2.5 text-right align-middle border-l border-slate-300 dark:border-slate-700 font-black text-slate-900 dark:text-white text-xs ${studentMergedBg}`}
+                                              >
+                                                {r.participant.name}
+                                              </td>
+                                            )}
+                                            {isCol('civilId') && (
+                                              <td
+                                                rowSpan={spanCount}
+                                                className={`p-2 text-center align-middle border-l border-slate-300 dark:border-slate-700 font-mono text-[10px] text-slate-700 dark:text-slate-300 ${studentMergedBg}`}
+                                              >
+                                                {r.participant.civilId || '-'}
+                                              </td>
+                                            )}
+                                            {isCol('phone') && (
+                                              <td
+                                                rowSpan={spanCount}
+                                                className={`p-2 text-center align-middle border-l border-slate-300 dark:border-slate-700 font-mono text-[10px] text-slate-700 dark:text-slate-300 ${studentMergedBg}`}
+                                              >
+                                                {r.participant.phone || '-'}
+                                              </td>
+                                            )}
+                                            {isCol('gender') && (
+                                              <td
+                                                rowSpan={spanCount}
+                                                className={`p-2 text-center align-middle border-l border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 ${studentMergedBg}`}
+                                              >
+                                                {r.participant.gender || '-'}
+                                              </td>
+                                            )}
+                                            {isCol('wilayat') && (
+                                              <td
+                                                rowSpan={spanCount}
+                                                className={`p-2 text-center align-middle border-l border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 ${studentMergedBg}`}
+                                              >
+                                                {r.participant.wilayat || '-'}
+                                              </td>
+                                            )}
+                                            {isCol('level') && (
+                                              <td
+                                                rowSpan={spanCount}
+                                                className={`p-2 text-right align-middle border-l border-slate-300 dark:border-slate-700 font-black text-indigo-950 dark:text-indigo-200 ${studentMergedBg}`}
+                                              >
+                                                {r.level?.name || '-'}
+                                              </td>
+                                            )}
+                                            {isCol('juzsOrSurahs') && (
+                                              <td
+                                                rowSpan={spanCount}
+                                                className={`p-2 text-right align-middle border-l border-slate-300 dark:border-slate-700 font-bold text-emerald-800 dark:text-emerald-300 text-[10px] ${studentMergedBg}`}
+                                              >
+                                                {formatJuzsOrSurahsDisplay(
+                                                  r.participant.juzsOrSurahs ||
+                                                    r.level?.juzsOrSurahs ||
+                                                    ''
+                                                )}
+                                              </td>
+                                            )}
+                                            {isCol('registrationDate') && (
+                                              <td
+                                                rowSpan={spanCount}
+                                                className={`p-2 text-center align-middle border-l border-slate-300 dark:border-slate-700 text-[10px] text-slate-600 dark:text-slate-400 ${studentMergedBg}`}
+                                              >
+                                                {r.participant.registrationDate
+                                                  ? r.participant.registrationDate.split(' ')[0]
+                                                  : '-'}
+                                              </td>
+                                            )}
+                                            {isCol('maxScore') && (
+                                              <td
+                                                rowSpan={spanCount}
+                                                className={`p-2 text-center align-middle border-l-2 border-[#09152C] font-black text-slate-700 dark:text-slate-300 ${studentMergedBg}`}
+                                              >
+                                                {r.maxScore}
+                                              </td>
+                                            )}
+                                          </>
+                                        )}
+
+                                        {/* 2. خلايا التقييم المقسمة لكل مقيم */}
+                                        {showEvalScoresGroup && (
+                                          <td
+                                            className={`p-2 text-right align-middle border-l border-sky-200 dark:border-slate-700 font-black text-blue-950 dark:text-sky-200 ${evRowBg}`}
+                                          >
+                                            {ev ? (
+                                              <div className="flex items-center justify-between gap-1">
+                                                <span>
+                                                  {getEvaluatorName(
+                                                    ev.evaluatorId,
+                                                    ev.evaluatorName
+                                                  )}
+                                                </span>
+                                                {spanCount > 1 && (
+                                                  <span className="px-1.5 py-0.2 rounded bg-blue-900/10 text-[9px] text-blue-900 dark:text-sky-300">
+                                                    مقيم {evIdx + 1}
+                                                  </span>
+                                                )}
+                                              </div>
+                                            ) : (
+                                              <span className="text-slate-400">
+                                                بانتظار التقييم
+                                              </span>
+                                            )}
+                                          </td>
+                                        )}
+
+                                        {showEvalDateCol && (
+                                          <td
+                                            className={`p-2 text-center align-middle border-l border-sky-200 dark:border-slate-700 font-mono text-[10px] text-slate-700 dark:text-slate-300 whitespace-nowrap ${evRowBg}`}
+                                            title={
+                                              ev?.timestamp
+                                                ? formatEvaluationDateTime(ev.timestamp)
+                                                : undefined
+                                            }
+                                          >
+                                            <span dir="ltr" className="inline-block tabular-nums">
+                                              {ev ? formatEvaluationDateOnly(ev.timestamp) : '-'}
+                                            </span>
+                                          </td>
+                                        )}
+
+                                        {showEvalScoresGroup &&
+                                          Array.from({ length: maxSegs }, (_, segIdx) => {
+                                            if (segIdx >= (r.segmentsCount || maxSegs)) {
+                                              return (
+                                                <td
+                                                  key={`ev-seg-${segIdx}`}
+                                                  className={`p-1.5 text-center align-middle border-l border-sky-200 dark:border-slate-700 text-slate-300 ${evRowBg}`}
+                                                >
+                                                  —
+                                                </td>
+                                              );
+                                            }
+                                            const foundSeg = ev
+                                              ? (ev.segments || []).find(
+                                                  (s: any, i: number) =>
+                                                    Number(s.segmentNumber || i + 1) ===
+                                                    segIdx + 1
+                                                )
+                                              : null;
+                                            return (
+                                              <td
+                                                key={`ev-seg-${segIdx}`}
+                                                className={`p-1.5 text-center align-middle border-l border-sky-200 dark:border-slate-700 font-black text-slate-800 dark:text-slate-100 ${evRowBg}`}
+                                              >
+                                                {ev ? (
+                                                  ev.isUnmemorized ||
+                                                  foundSeg?.isUnmemorized ? (
+                                                    <span className="text-red-600 text-[10px]">
+                                                      0
+                                                    </span>
+                                                  ) : foundSeg ? (
+                                                    foundSeg.score
+                                                  ) : (
+                                                    '-'
+                                                  )
+                                                ) : (
+                                                  '-'
+                                                )}
+                                              </td>
+                                            );
+                                          })}
+
+                                        {showEvalScoresGroup && (
+                                          <td
+                                            className={`p-2 text-center align-middle border-l border-sky-200 dark:border-slate-700 font-black text-rose-700 dark:text-rose-400 ${evRowBg}`}
+                                          >
+                                            {evDeduction !== null ? evDeduction : '-'}
+                                          </td>
+                                        )}
+
+                                        {showEvalScoresGroup && (
+                                          <td
+                                            className={`p-2 text-center align-middle border-l border-sky-200 dark:border-slate-700 font-black text-xs bg-sky-200/50 dark:bg-sky-900/40 text-[#09152C] dark:text-amber-300`}
+                                          >
+                                            {ev ? (
+                                              ev.isUnmemorized ? (
+                                                <span className="text-red-600 text-[10px]">
+                                                  غير حافظ (0)
+                                                </span>
+                                              ) : (
+                                                ev.totalScore
+                                              )
+                                            ) : (
+                                              <span className="text-slate-400">-</span>
+                                            )}
+                                          </td>
+                                        )}
+
+                                        {showEvalScoresGroup && (
+                                          <td
+                                            className={`p-2 text-right align-middle border-l-2 border-[#09152C] text-[10px] text-slate-600 dark:text-slate-300 ${evRowBg}`}
+                                          >
+                                            {ev?.notes ? ev.notes : '-'}
+                                          </td>
+                                        )}
+
+                                        {/* 3. خلايا المتوسطات والدرجة النهائية المدمجة */}
+                                        {evIdx === 0 && g3Count > 0 && (
+                                          <>
+                                            {isCol('segmentAverages') &&
+                                              Array.from(
+                                                { length: maxSegs },
+                                                (_, segIdx) => {
+                                                  if (
+                                                    segIdx >= (r.segmentsCount || maxSegs)
+                                                  ) {
+                                                    return (
+                                                      <td
+                                                        key={`avg-seg-${segIdx}`}
+                                                        rowSpan={spanCount}
+                                                        className={`p-1.5 text-center align-middle border-l border-emerald-200 dark:border-slate-700 text-slate-300 ${summaryMergedBg}`}
+                                                      >
+                                                        —
+                                                      </td>
+                                                    );
+                                                  }
+                                                  const avgVal = r.segmentAverages[segIdx];
+                                                  return (
+                                                    <td
+                                                      key={`avg-seg-${segIdx}`}
+                                                      rowSpan={spanCount}
+                                                      className={`p-1.5 text-center align-middle border-l border-emerald-200 dark:border-slate-700 font-black text-emerald-950 dark:text-emerald-200 ${summaryMergedBg}`}
+                                                    >
+                                                      {r.isUnmemorized
+                                                        ? 0
+                                                        : avgVal !== null &&
+                                                          avgVal !== undefined
+                                                        ? avgVal
+                                                        : '-'}
+                                                    </td>
+                                                  );
+                                                }
+                                              )}
+
+                                            {isCol('evaluatorsCount') && (
+                                              <td
+                                                rowSpan={spanCount}
+                                                className={`p-2 text-center align-middle border-l border-emerald-200 dark:border-slate-700 font-black ${summaryMergedBg}`}
+                                              >
+                                                {r.evaluationsCount}
+                                              </td>
+                                            )}
+
+                                            {showSpreadGroup && (
+                                              <td
+                                                rowSpan={spanCount}
+                                                className={`p-2 text-center align-middle border-l border-emerald-200 dark:border-slate-700 text-[10px] font-black ${summaryMergedBg}`}
+                                              >
+                                                {r.highestEvalScore !== null &&
+                                                r.lowestEvalScore !== null ? (
+                                                  <div>
+                                                    <span className="text-emerald-700 dark:text-emerald-300">
+                                                      {r.highestEvalScore}
+                                                    </span>
+                                                    <span className="text-slate-400 mx-0.5">
+                                                      /
+                                                    </span>
+                                                    <span className="text-amber-700 dark:text-amber-300">
+                                                      {r.lowestEvalScore}
+                                                    </span>
+                                                  </div>
+                                                ) : (
+                                                  '-'
+                                                )}
+                                              </td>
+                                            )}
+
+                                            {showSpreadGroup && (
+                                              <td
+                                                rowSpan={spanCount}
+                                                className={`p-2 text-center align-middle border-l border-emerald-200 dark:border-slate-700 font-black ${summaryMergedBg}`}
+                                              >
+                                                {r.evaluationsCount > 1 ? (
+                                                  <span
+                                                    className={
+                                                      r.evalSpread > 5
+                                                        ? 'text-red-600'
+                                                        : 'text-slate-700 dark:text-slate-300'
+                                                    }
+                                                  >
+                                                    {r.evalSpread}
+                                                  </span>
+                                                ) : (
+                                                  '-'
+                                                )}
+                                              </td>
+                                            )}
+
+                                            {isCol('deductions') && (
+                                              <td
+                                                rowSpan={spanCount}
+                                                className={`p-2 text-center align-middle border-l border-emerald-200 dark:border-slate-700 font-black text-rose-700 dark:text-rose-400 ${summaryMergedBg}`}
+                                              >
+                                                {r.isUnmemorized
+                                                  ? r.maxScore
+                                                  : r.totalDeductions !== null
+                                                  ? r.totalDeductions
+                                                  : '-'}
+                                              </td>
+                                            )}
+
+                                            {isCol('averageScore') && (
+                                              <td
+                                                rowSpan={spanCount}
+                                                className="p-2.5 text-center align-middle border-l border-emerald-300 dark:border-slate-700 bg-amber-100/80 dark:bg-amber-950/40 font-black text-sm text-[#09152C] dark:text-amber-300"
+                                              >
+                                                {r.isUnmemorized ? (
+                                                  <span className="text-red-600 text-xs">
+                                                    0
+                                                  </span>
+                                                ) : r.averageScore !== null ? (
+                                                  r.averageScore
+                                                ) : (
+                                                  '-'
+                                                )}
+                                              </td>
+                                            )}
+
+                                            {isCol('percentage') && (
+                                              <td
+                                                rowSpan={spanCount}
+                                                className={`p-2 text-center align-middle border-l border-emerald-200 dark:border-slate-700 font-black text-emerald-900 dark:text-emerald-300 ${summaryMergedBg}`}
+                                              >
+                                                {r.percentage !== null && !r.isUnmemorized
+                                                  ? `${r.percentage}%`
+                                                  : '-'}
+                                              </td>
+                                            )}
+
+                                            {isCol('grade') && (
+                                              <td
+                                                rowSpan={spanCount}
+                                                className={`p-2 text-center align-middle ${summaryMergedBg}`}
+                                              >
+                                                <span
+                                                  className={`inline-block px-2 py-0.5 rounded-xl border text-[10px] font-black ${r.gradeInfo.badgeClass}`}
+                                                >
+                                                  {r.gradeInfo.label}
+                                                </span>
+                                              </td>
+                                            )}
+                                          </>
+                                        )}
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              );
+                            })}
+
+                            {sec.rows.length === 0 && (
+                              <tbody>
+                                <tr>
+                                  <td
+                                    colSpan={totalCols}
+                                    className="p-8 text-center text-slate-500 font-black text-sm"
+                                  >
+                                    لا توجد بيانات مطابقة للبحث أو الفلترة الحالية
+                                  </td>
+                                </tr>
+                              </tbody>
+                            )}
+                          </table>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             );
           })()}
@@ -14452,446 +15000,716 @@ function CompetitionReports({
           </div>
 
           {/* جدول مصفوفة متوسطات المقيمين ذو العناوين المتعددة */}
-          <div className="border-2 border-[#09152C]/25 dark:border-slate-700 rounded-2xl overflow-hidden bg-white dark:bg-slate-900 shadow-sm">
-            <div className="overflow-x-auto">
-              <table className="w-full text-right text-xs border-collapse">
-                <thead>
-                  {/* الصف الأول: عناوين المجموعات الرئيسية */}
-                  <tr className="bg-[#09152C] text-amber-300 font-black border-b border-amber-400/50 text-xs">
-                    <th
-                      colSpan={2}
-                      className="p-2.5 text-center border-l border-white/15 bg-[#071022]"
+          {(() => {
+            if (visibleTableColumns.length === 0) {
+              return (
+                <div className="p-8 rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 text-center space-y-3">
+                  <p className="text-sm font-black text-slate-700 dark:text-slate-200">
+                    تم إخفاء جميع الأعمدة حالياً — اضغط على «إظهار الكل» أو اختر الأعمدة المطلوبة من زر تحديد الأعمدة أعلاه
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setVisibleTableColumns([...ALL_REPORT_TABLE_COLUMNS])}
+                    className="min-h-[42px] px-5 py-2 rounded-xl bg-[#09152C] text-amber-300 font-black text-xs cursor-pointer shadow-xs"
+                  >
+                    إظهار كافة الأعمدة ({ALL_REPORT_TABLE_COLUMNS.length})
+                  </button>
+                </div>
+              );
+            }
+
+            const visibleSet = new Set<ReportTableColumnKey>(visibleTableColumns);
+            const isCol = (k: ReportTableColumnKey) => visibleSet.has(k);
+            const showEvalMatrix = isCol('evaluatorScores');
+            const showSpreadCols = isCol('evaluatorsCount') || isCol('evaluatorScores');
+            const g1Count = (['rankInLevel', 'overallRank'] as ReportTableColumnKey[]).filter(isCol).length;
+            const g2Count = (
+              [
+                'requestNumber',
+                'name',
+                'civilId',
+                'phone',
+                'wilayat',
+                'gender',
+                'level',
+                'juzsOrSurahs',
+                'maxScore',
+              ] as ReportTableColumnKey[]
+            ).filter(isCol).length;
+            const g3Count = showEvalMatrix ? Math.max(1, activeEvaluatorsList.length) : 0;
+            const g4SummaryPrefixCount =
+              (isCol('evalDate') ? 1 : 0) +
+              (isCol('evaluatorsCount') ? 1 : 0) +
+              (showSpreadCols ? 3 : 0);
+            const g4Count =
+              g4SummaryPrefixCount +
+              (isCol('averageScore') ? 1 : 0) +
+              (isCol('percentage') ? 1 : 0) +
+              (isCol('grade') ? 1 : 0);
+            const totalCols = Math.max(1, g1Count + g2Count + g3Count + g4Count);
+            const prefixFooterSpan = g1Count + g2Count;
+
+            const buildEvalAvgSections = () => {
+              if (
+                levelPageBreakMode !== 'separate_per_level' ||
+                evaluatorAverageRows.length === 0
+              ) {
+                return [
+                  {
+                    levelId: 'all' as string | number,
+                    levelName: '',
+                    maxScore: Math.max(
+                      100,
+                      ...(comp.levels || []).map(l => Number(l.maxScore || 100))
+                    ),
+                    rows: evaluatorAverageRows,
+                    isSingleLevel: false,
+                  },
+                ];
+              }
+              const orderedLevels = [...(comp.levels || [])];
+              const knownIds = new Set(orderedLevels.map(l => Number(l.id)));
+              const groupedMap = new Map<number, typeof evaluatorAverageRows>();
+              evaluatorAverageRows.forEach(r => {
+                const lid = Number(r.effectiveLevelId);
+                const list = groupedMap.get(lid) || [];
+                list.push(r);
+                groupedMap.set(lid, list);
+              });
+              const out: {
+                levelId: number;
+                levelName: string;
+                maxScore: number;
+                rows: typeof evaluatorAverageRows;
+                isSingleLevel: boolean;
+              }[] = [];
+              orderedLevels.forEach(lvl => {
+                const rows = groupedMap.get(Number(lvl.id)) || [];
+                if (rows.length > 0) {
+                  out.push({
+                    levelId: Number(lvl.id),
+                    levelName: lvl.name,
+                    maxScore: lvl.maxScore || 100,
+                    rows,
+                    isSingleLevel: true,
+                  });
+                }
+              });
+              groupedMap.forEach((rows, lid) => {
+                if (!knownIds.has(lid) && rows.length > 0) {
+                  out.push({
+                    levelId: lid,
+                    levelName: rows[0]?.level?.name || `المستوى #${lid}`,
+                    maxScore: rows[0]?.maxScore || 100,
+                    rows,
+                    isSingleLevel: true,
+                  });
+                }
+              });
+              return out;
+            };
+
+            const sections = buildEvalAvgSections();
+
+            return (
+              <div className="space-y-6">
+                {sections.map((sec, secIdx) => {
+                  const shouldStartNewPage =
+                    levelPageBreakMode === 'separate_per_level' && secIdx > 0;
+                  const sectionValidScores = sec.rows
+                    .filter(r => r.averageScore !== null && !r.isUnmemorized)
+                    .map(r => Number(r.averageScore));
+                  const sectionOverallAvg =
+                    sectionValidScores.length > 0
+                      ? Number(
+                          (
+                            sectionValidScores.reduce((a, b) => a + b, 0) /
+                            sectionValidScores.length
+                          ).toFixed(2)
+                        )
+                      : null;
+
+                  return (
+                    <div
+                      key={String(sec.levelId)}
+                      data-pdf-page-break={shouldStartNewPage ? 'before' : undefined}
+                      className={
+                        shouldStartNewPage
+                          ? 'pdf-level-break-before space-y-4 pt-2'
+                          : 'space-y-3'
+                      }
                     >
-                      المركز والترتيب
-                    </th>
-                    <th
-                      colSpan={9}
-                      className="p-2.5 text-center border-l border-white/15"
-                    >
-                      البيانات الأساسية للمتسابق والمستوى
-                    </th>
-                    <th
-                      colSpan={Math.max(1, activeEvaluatorsList.length)}
-                      className="p-2.5 text-center border-l border-white/15 bg-[#12264A]"
-                    >
-                      درجات المقيمين المرصودة لكل متسابق (مرتبة حسب كل مقيم)
-                    </th>
-                    <th
-                      colSpan={8}
-                      className="p-2.5 text-center bg-[#09152C]"
-                    >
-                      حساب المتوسط لكل متسابق بين المقيمين والتقدير النهائي
-                    </th>
-                  </tr>
-
-                  {/* الصف الثاني: عناوين الحقول الفرعية */}
-                  <tr className="bg-[#163363] text-white font-black border-b-2 border-amber-400 text-[11px]">
-                    <th className="p-2.5 text-center border-l border-white/15 w-14">
-                      بالمستوى
-                    </th>
-                    <th className="p-2.5 text-center border-l border-white/15 w-14">
-                      العام
-                    </th>
-                    <th className="p-2 text-center border-l border-white/15 w-20">
-                      رقم الطلب
-                    </th>
-                    <th className="p-2.5 border-l border-white/15 min-w-[150px]">
-                      الاسم الكامل
-                    </th>
-                    <th className="p-2 text-center border-l border-white/15 w-24 whitespace-nowrap">
-                      الرقم المدني
-                    </th>
-                    <th className="p-2 text-center border-l border-white/15 w-24 whitespace-nowrap">
-                      رقم الهاتف
-                    </th>
-                    <th className="p-2 text-center border-l border-white/15 w-20">
-                      الولاية
-                    </th>
-                    <th className="p-2 text-center border-l border-white/15 w-16">
-                      الجنس
-                    </th>
-                    <th className="p-2.5 border-l border-white/15 min-w-[115px]">
-                      مستوى المشاركة
-                    </th>
-                    <th className="p-2.5 border-l border-white/15 min-w-[115px]">
-                      المقرر / الأجزاء
-                    </th>
-                    <th className="p-2 text-center border-l border-white/15 w-16">
-                      العظمى
-                    </th>
-
-                    {activeEvaluatorsList.length > 0 ? (
-                      activeEvaluatorsList.map(evItem => (
-                        <th
-                          key={evItem.id}
-                          className="p-2.5 text-center border-l border-white/15 min-w-[120px] bg-[#1D3F7A] text-amber-200"
-                        >
-                          <div className="text-[10px] text-blue-200 font-bold">
-                            المقيم المعتمد
-                          </div>
-                          <div className="truncate">{evItem.name}</div>
-                        </th>
-                      ))
-                    ) : (
-                      <th className="p-2.5 text-center border-l border-white/15 min-w-[120px] bg-[#1D3F7A]">
-                        درجات المقيمين
-                      </th>
-                    )}
-
-                    <th className="p-2 text-center border-l border-white/15 w-24 whitespace-nowrap">
-                      تاريخ التقييم
-                    </th>
-                    <th className="p-2 text-center border-l border-white/15 w-16">
-                      عدد المقيمين
-                    </th>
-                    <th className="p-2 text-center border-l border-white/15 w-16">
-                      أعلى درجة
-                    </th>
-                    <th className="p-2 text-center border-l border-white/15 w-16">
-                      أدنى درجة
-                    </th>
-                    <th className="p-2 text-center border-l border-white/15 w-16">
-                      الفارق
-                    </th>
-                    <th className="p-2.5 text-center border-l border-white/15 w-24 bg-amber-500/25 text-amber-200">
-                      المتوسط بين المقيمين
-                    </th>
-                    <th className="p-2 text-center border-l border-white/15 w-20">
-                      النسبة المئوية
-                    </th>
-                    <th className="p-2.5 text-center w-28">
-                      التقدير العام
-                    </th>
-                  </tr>
-                </thead>
-
-                <tbody className="divide-y divide-slate-200 dark:divide-slate-800 font-bold">
-                  {evaluatorAverageRows.map((r, idx) => {
-                    const isTop3 =
-                      r.rankInLevel !== null && r.rankInLevel <= 3;
-                    return (
-                      <tr
-                        key={r.participant.id}
-                        className={
-                          isTop3
-                            ? 'bg-amber-50/40 dark:bg-amber-950/15'
-                            : idx % 2 === 1
-                            ? 'bg-slate-50/70 dark:bg-slate-800/30'
-                            : 'bg-white dark:bg-slate-900'
-                        }
-                      >
-                        <td className="p-2.5 text-center border-l border-slate-200 dark:border-slate-800 font-black">
-                          {r.isUnmemorized ? (
-                            <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-700 text-[10px]">
-                              غير حافظ
-                            </span>
-                          ) : r.rankInLevel !== null ? (
-                            <span
-                              className={`inline-flex items-center justify-center min-w-[28px] px-2 py-0.5 rounded-lg text-xs font-black ${
-                                r.rankInLevel === 1
-                                  ? 'bg-amber-400 text-[#09152C]'
-                                  : r.rankInLevel === 2
-                                  ? 'bg-slate-300 text-slate-900'
-                                  : r.rankInLevel === 3
-                                  ? 'bg-amber-700 text-white'
-                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                              }`}
-                            >
-                              {r.rankInLevel}
-                            </span>
-                          ) : (
-                            <span className="text-slate-400">-</span>
-                          )}
-                        </td>
-
-                        <td className="p-2.5 text-center border-l border-slate-200 dark:border-slate-800 font-black text-slate-600 dark:text-slate-400">
-                          {r.overallRank !== null && !r.isUnmemorized
-                            ? r.overallRank
-                            : '-'}
-                        </td>
-
-                        <td className="p-2 text-center font-mono text-[11px] text-slate-600 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800">
-                          {r.participant.requestNumber || '-'}
-                        </td>
-
-                        <td className="p-2.5 border-l border-slate-200 dark:border-slate-800 font-black text-slate-900 dark:text-white text-xs sm:text-sm">
-                          {r.participant.name}
-                        </td>
-
-                        <td className="p-2 text-center font-mono text-[11px] text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800 whitespace-nowrap">
-                          <span dir="ltr" className="tabular-nums">
-                            {r.participant.civilId || '-'}
-                          </span>
-                        </td>
-
-                        <td className="p-2 text-center font-mono text-[11px] text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800 whitespace-nowrap">
-                          <span dir="ltr" className="tabular-nums">
-                            {r.participant.phone || '-'}
-                          </span>
-                        </td>
-
-                        <td className="p-2 text-center text-xs text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800">
-                          {r.participant.wilayat || '-'}
-                        </td>
-
-                        <td className="p-2 text-center text-xs text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800">
-                          {r.participant.gender || '-'}
-                        </td>
-
-                        <td className="p-2.5 border-l border-slate-200 dark:border-slate-800 font-black text-slate-800 dark:text-slate-200 text-xs">
-                          {r.level?.name || '-'}
-                        </td>
-
-                        <td className="p-2.5 border-l border-slate-200 dark:border-slate-800 text-xs font-bold text-emerald-700 dark:text-emerald-400">
-                          {r.participant.juzsOrSurahs || r.level?.juzsOrSurahs || '-'}
-                        </td>
-
-                        <td className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-black text-slate-600 dark:text-slate-400">
-                          {r.maxScore}
-                        </td>
-
-                        {/* أعمدة درجات كل مقيم على حدة */}
-                        {activeEvaluatorsList.length > 0 ? (
-                          activeEvaluatorsList.map(evItem => {
-                            const evRecord = r.evaluations.find(
-                              e => Number(e.evaluatorId) === Number(evItem.id)
-                            );
-                            return (
-                              <td
-                                key={evItem.id}
-                                className="p-2 text-center border-l border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-800/20"
-                              >
-                                {evRecord ? (
-                                  evRecord.isUnmemorized ? (
-                                    <span className="px-2 py-0.5 rounded bg-red-100 text-red-700 font-black text-[10px]">
-                                      غير حافظ (0)
-                                    </span>
-                                  ) : (
-                                    <div className="space-y-1">
-                                      <div className="font-black text-sm text-[#09152C] dark:text-amber-300">
-                                        {evRecord.totalScore}
-                                        <span className="text-[10px] text-slate-400 font-bold">
-                                          /{r.maxScore}
-                                        </span>
-                                      </div>
-                                      {Array.isArray(evRecord.segments) &&
-                                        evRecord.segments.length > 0 && (
-                                          <div className="flex flex-wrap justify-center gap-0.5">
-                                            {evRecord.segments.map(
-                                              (seg, sIdx) => (
-                                                <span
-                                                  key={sIdx}
-                                                  className="px-1 py-0.2 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[9px] text-slate-600 dark:text-slate-300"
-                                                >
-                                                  م
-                                                  {seg.segmentNumber ||
-                                                    sIdx + 1}
-                                                  :
-                                                  {seg.isUnmemorized
-                                                    ? '0'
-                                                    : seg.score}
-                                                </span>
-                                              )
-                                            )}
-                                          </div>
-                                        )}
-                                    </div>
-                                  )
-                                ) : (
-                                  <span className="text-slate-300 dark:text-slate-600 text-xs">
-                                    —
-                                  </span>
-                                )}
-                              </td>
-                            );
-                          })
-                        ) : (
-                          <td className="p-2 text-center border-l border-slate-200 dark:border-slate-800 text-slate-400">
-                            —
-                          </td>
-                        )}
-
-                        <td
-                          className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-mono text-[11px] text-slate-700 dark:text-slate-300 whitespace-nowrap"
-                          title={
-                            r.evaluationDateTimeDisplay !== '-'
-                              ? r.evaluationDateTimeDisplay
-                              : undefined
-                          }
-                        >
-                          <span dir="ltr" className="inline-block tabular-nums">
-                            {r.evaluationDateDisplay}
-                          </span>
-                        </td>
-
-                        <td className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-black">
-                          <span
-                            className={`px-2 py-0.5 rounded-lg text-[11px] ${
-                              r.evaluationsCount > 1
-                                ? 'bg-sky-100 text-sky-900 dark:bg-sky-950 dark:text-sky-300'
-                                : r.evaluationsCount === 1
-                                ? 'bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-200'
-                                : 'text-slate-400'
-                            }`}
-                          >
-                            {r.evaluationsCount}
-                          </span>
-                        </td>
-
-                        <td className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-black text-emerald-700 dark:text-emerald-400">
-                          {r.highestEvalScore !== null
-                            ? r.highestEvalScore
-                            : '-'}
-                        </td>
-
-                        <td className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-black text-amber-800 dark:text-amber-400">
-                          {r.lowestEvalScore !== null ? r.lowestEvalScore : '-'}
-                        </td>
-
-                        <td className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-black text-slate-700 dark:text-slate-300">
-                          {r.evaluationsCount > 1 ? (
-                            <span
-                              className={
-                                r.evalSpread > 5
-                                  ? 'text-red-600 font-black'
-                                  : 'text-slate-600 dark:text-slate-300'
-                              }
-                            >
-                              {r.evalSpread}
-                            </span>
-                          ) : (
-                            <span className="text-slate-300">-</span>
-                          )}
-                        </td>
-
-                        {/* عمود المتوسط النهائي لكل متسابق بين المقيمين */}
-                        <td className="p-2.5 text-center border-l border-slate-200 dark:border-slate-800 bg-amber-50/60 dark:bg-amber-950/20">
-                          {r.isUnmemorized ? (
-                            <span className="text-red-600 font-black text-xs">
-                              0 (غير حافظ)
-                            </span>
-                          ) : r.averageScore !== null ? (
-                            <div>
-                              <span className="text-base font-black text-[#09152C] dark:text-amber-300">
-                                {r.averageScore}
-                              </span>
-                              <span className="text-[10px] text-slate-500 font-bold block">
-                                من {r.maxScore}
-                              </span>
-                            </div>
-                          ) : (
-                            <span className="text-slate-400">-</span>
-                          )}
-                        </td>
-
-                        <td className="p-2.5 text-center border-l border-slate-200 dark:border-slate-800 font-black text-emerald-800 dark:text-emerald-300 text-xs">
-                          {r.percentage !== null && !r.isUnmemorized
-                            ? `${r.percentage}%`
-                            : '-'}
-                        </td>
-
-                        <td className="p-2.5 text-center">
-                          <span
-                            className={`inline-block px-2 py-0.5 rounded-lg border text-[10px] font-black ${r.gradeInfo.badgeClass}`}
-                          >
-                            {r.gradeInfo.label}
-                          </span>
-                        </td>
-                      </tr>
-                    );
-                  })}
-
-                  {evaluatorAverageRows.length === 0 && (
-                    <tr>
-                      <td
-                        colSpan={19 + Math.max(1, activeEvaluatorsList.length)}
-                        className="p-8 text-center text-slate-500 font-black text-sm"
-                      >
-                        لا توجد بيانات مطابقة لنطاق الفلترة المختار حالياً
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-
-                {/* صف تذييل الجدول: متوسط درجات كل مقيم على حدة + المتوسط العام */}
-                {evaluatorAverageRows.length > 0 && (
-                  <tfoot>
-                    <tr className="bg-slate-100 dark:bg-slate-800 border-t-2 border-[#09152C]/40 font-black text-xs text-[#09152C] dark:text-amber-200">
-                      <td
-                        colSpan={11}
-                        className="p-3 text-left border-l border-slate-300 dark:border-slate-700"
-                      >
-                        متوسط الدرجات الممنوحة من كل مقيم (ولجميع المتسابقين):
-                      </td>
-
-                      {activeEvaluatorsList.length > 0 ? (
-                        activeEvaluatorsList.map(evItem => {
-                          const evScores = evaluatorAverageRows
-                            .map(r =>
-                              r.evaluations.find(
-                                e =>
-                                  Number(e.evaluatorId) === Number(evItem.id) &&
-                                  !e.isUnmemorized
-                              )
-                            )
-                            .filter(Boolean)
-                            .map(e => Number(e!.totalScore || 0));
-
-                          const evAvg =
-                            evScores.length > 0
-                              ? Number(
-                                  (
-                                    evScores.reduce((a, b) => a + b, 0) /
-                                    evScores.length
-                                  ).toFixed(2)
-                                )
-                              : null;
-
-                          return (
-                            <td
-                              key={evItem.id}
-                              className="p-2.5 text-center border-l border-slate-300 dark:border-slate-700 bg-slate-200/60 dark:bg-slate-700/50"
-                            >
-                              {evAvg !== null ? (
-                                <div>
-                                  <span className="text-sm font-black text-[#09152C] dark:text-amber-300">
-                                    {evAvg}
-                                  </span>
-                                  <span className="block text-[10px] text-slate-500 dark:text-slate-300">
-                                    ({evScores.length} متسابق)
-                                  </span>
-                                </div>
-                              ) : (
-                                <span className="text-slate-400">-</span>
-                              )}
-                            </td>
-                          );
-                        })
-                      ) : (
-                        <td className="p-2.5 text-center border-l border-slate-300 dark:border-slate-700">
-                          -
-                        </td>
+                      {shouldStartNewPage && sec.isSingleLevel && (
+                        <OfficialReportHeader
+                          seasonText={comp.seasonText}
+                          compName={comp.name}
+                          reportTitle={`ملخص التقارير ومتوسط درجات المتسابقين بين المقيمين — ${sec.levelName}`}
+                          reportSubtitle={`جدول رسمي مقارن لدرجات متسابقي ${sec.levelName} لدى المقيمين وحساب المتوسط النهائي المعتمد`}
+                          metaStats={[
+                            { label: 'المستوى', value: sec.levelName },
+                            { label: 'عدد المتسابقين', value: sec.rows.length },
+                            {
+                              label: 'متوسط المستوى',
+                              value: sectionOverallAvg !== null ? sectionOverallAvg : '-',
+                            },
+                          ]}
+                        />
                       )}
 
-                      <td
-                        colSpan={5}
-                        className="p-2.5 text-left border-l border-slate-300 dark:border-slate-700"
-                      >
-                        المتوسط العام المعتمد:
-                      </td>
-                      <td className="p-2.5 text-center border-l border-slate-300 dark:border-slate-700 bg-amber-200/70 dark:bg-amber-950/40 text-sm sm:text-base font-black text-[#09152C] dark:text-amber-300">
-                        {overallAverage !== null ? overallAverage : '-'}
-                      </td>
-                      <td className="p-2.5 text-center border-l border-slate-300 dark:border-slate-700 text-emerald-800 dark:text-emerald-300">
-                        -
-                      </td>
-                      <td className="p-2.5 text-center">معتمد</td>
-                    </tr>
-                  </tfoot>
-                )}
-              </table>
-            </div>
-          </div>
+                      {sec.isSingleLevel && (
+                        <div className="px-4 py-2.5 rounded-2xl bg-gradient-to-l from-[#09152C] via-[#163363] to-[#09152C] text-white border-b-2 border-amber-400 flex flex-wrap items-center justify-between gap-2 shadow-xs">
+                          <span className="font-black text-sm text-amber-300">
+                            {sec.levelName}
+                          </span>
+                          <span className="text-xs font-bold text-blue-100 tabular-nums">
+                            {sec.rows.length} متسابق • الدرجة العظمى: {sec.maxScore}
+                          </span>
+                        </div>
+                      )}
+
+                      <div className="border-2 border-[#09152C]/25 dark:border-slate-700 rounded-2xl overflow-hidden bg-white dark:bg-slate-900 shadow-sm">
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-right text-xs border-collapse">
+                            <thead>
+                              {/* الصف الأول: عناوين المجموعات الرئيسية */}
+                              <tr className="bg-[#09152C] text-amber-300 font-black border-b border-amber-400/50 text-xs">
+                                {g1Count > 0 && (
+                                  <th
+                                    colSpan={g1Count}
+                                    className="p-2.5 text-center border-l border-white/15 bg-[#071022]"
+                                  >
+                                    المركز والترتيب
+                                  </th>
+                                )}
+                                {g2Count > 0 && (
+                                  <th
+                                    colSpan={g2Count}
+                                    className="p-2.5 text-center border-l border-white/15"
+                                  >
+                                    البيانات الأساسية للمتسابق والمستوى
+                                  </th>
+                                )}
+                                {g3Count > 0 && (
+                                  <th
+                                    colSpan={g3Count}
+                                    className="p-2.5 text-center border-l border-white/15 bg-[#12264A]"
+                                  >
+                                    درجات المقيمين المرصودة لكل متسابق (مرتبة حسب كل مقيم)
+                                  </th>
+                                )}
+                                {g4Count > 0 && (
+                                  <th
+                                    colSpan={g4Count}
+                                    className="p-2.5 text-center bg-[#09152C]"
+                                  >
+                                    حساب المتوسط لكل متسابق بين المقيمين والتقدير النهائي
+                                  </th>
+                                )}
+                              </tr>
+
+                              {/* الصف الثاني: عناوين الحقول الفرعية */}
+                              <tr className="bg-[#163363] text-white font-black border-b-2 border-amber-400 text-[11px]">
+                                {isCol('rankInLevel') && (
+                                  <th className="p-2.5 text-center border-l border-white/15 w-14">
+                                    بالمستوى
+                                  </th>
+                                )}
+                                {isCol('overallRank') && (
+                                  <th className="p-2.5 text-center border-l border-white/15 w-14">
+                                    العام
+                                  </th>
+                                )}
+                                {isCol('requestNumber') && (
+                                  <th className="p-2 text-center border-l border-white/15 w-20">
+                                    رقم الطلب
+                                  </th>
+                                )}
+                                {isCol('name') && (
+                                  <th className="p-2.5 border-l border-white/15 min-w-[150px]">
+                                    الاسم الكامل
+                                  </th>
+                                )}
+                                {isCol('civilId') && (
+                                  <th className="p-2 text-center border-l border-white/15 w-24 whitespace-nowrap">
+                                    الرقم المدني
+                                  </th>
+                                )}
+                                {isCol('phone') && (
+                                  <th className="p-2 text-center border-l border-white/15 w-24 whitespace-nowrap">
+                                    رقم الهاتف
+                                  </th>
+                                )}
+                                {isCol('wilayat') && (
+                                  <th className="p-2 text-center border-l border-white/15 w-20">
+                                    الولاية
+                                  </th>
+                                )}
+                                {isCol('gender') && (
+                                  <th className="p-2 text-center border-l border-white/15 w-16">
+                                    الجنس
+                                  </th>
+                                )}
+                                {isCol('level') && (
+                                  <th className="p-2.5 border-l border-white/15 min-w-[115px]">
+                                    مستوى المشاركة
+                                  </th>
+                                )}
+                                {isCol('juzsOrSurahs') && (
+                                  <th className="p-2.5 border-l border-white/15 min-w-[115px]">
+                                    المقرر / الأجزاء
+                                  </th>
+                                )}
+                                {isCol('maxScore') && (
+                                  <th className="p-2 text-center border-l border-white/15 w-16">
+                                    العظمى
+                                  </th>
+                                )}
+
+                                {showEvalMatrix &&
+                                  (activeEvaluatorsList.length > 0 ? (
+                                    activeEvaluatorsList.map(evItem => (
+                                      <th
+                                        key={evItem.id}
+                                        className="p-2.5 text-center border-l border-white/15 min-w-[120px] bg-[#1D3F7A] text-amber-200"
+                                      >
+                                        <div className="text-[10px] text-blue-200 font-bold">
+                                          المقيم المعتمد
+                                        </div>
+                                        <div className="truncate">{evItem.name}</div>
+                                      </th>
+                                    ))
+                                  ) : (
+                                    <th className="p-2.5 text-center border-l border-white/15 min-w-[120px] bg-[#1D3F7A]">
+                                      درجات المقيمين
+                                    </th>
+                                  ))}
+
+                                {isCol('evalDate') && (
+                                  <th className="p-2 text-center border-l border-white/15 w-24 whitespace-nowrap">
+                                    تاريخ التقييم
+                                  </th>
+                                )}
+                                {isCol('evaluatorsCount') && (
+                                  <th className="p-2 text-center border-l border-white/15 w-16">
+                                    عدد المقيمين
+                                  </th>
+                                )}
+                                {showSpreadCols && (
+                                  <th className="p-2 text-center border-l border-white/15 w-16">
+                                    أعلى درجة
+                                  </th>
+                                )}
+                                {showSpreadCols && (
+                                  <th className="p-2 text-center border-l border-white/15 w-16">
+                                    أدنى درجة
+                                  </th>
+                                )}
+                                {showSpreadCols && (
+                                  <th className="p-2 text-center border-l border-white/15 w-16">
+                                    الفارق
+                                  </th>
+                                )}
+                                {isCol('averageScore') && (
+                                  <th className="p-2.5 text-center border-l border-white/15 w-24 bg-amber-500/25 text-amber-200">
+                                    المتوسط بين المقيمين
+                                  </th>
+                                )}
+                                {isCol('percentage') && (
+                                  <th className="p-2 text-center border-l border-white/15 w-20">
+                                    النسبة المئوية
+                                  </th>
+                                )}
+                                {isCol('grade') && (
+                                  <th className="p-2.5 text-center w-28">
+                                    التقدير العام
+                                  </th>
+                                )}
+                              </tr>
+                            </thead>
+
+                            <tbody className="divide-y divide-slate-200 dark:divide-slate-800 font-bold">
+                              {sec.rows.map((r, idx) => {
+                                const isTop3 =
+                                  r.rankInLevel !== null && r.rankInLevel <= 3;
+                                return (
+                                  <tr
+                                    key={r.participant.id}
+                                    className={
+                                      isTop3
+                                        ? 'bg-amber-50/40 dark:bg-amber-950/15'
+                                        : idx % 2 === 1
+                                        ? 'bg-slate-50/70 dark:bg-slate-800/30'
+                                        : 'bg-white dark:bg-slate-900'
+                                    }
+                                  >
+                                    {isCol('rankInLevel') && (
+                                      <td className="p-2.5 text-center border-l border-slate-200 dark:border-slate-800 font-black">
+                                        {r.isUnmemorized ? (
+                                          <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-700 text-[10px]">
+                                            غير حافظ
+                                          </span>
+                                        ) : r.rankInLevel !== null ? (
+                                          <span
+                                            className={`inline-flex items-center justify-center min-w-[28px] px-2 py-0.5 rounded-lg text-xs font-black ${
+                                              r.rankInLevel === 1
+                                                ? 'bg-amber-400 text-[#09152C]'
+                                                : r.rankInLevel === 2
+                                                ? 'bg-slate-300 text-slate-900'
+                                                : r.rankInLevel === 3
+                                                ? 'bg-amber-700 text-white'
+                                                : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                                            }`}
+                                          >
+                                            {r.rankInLevel}
+                                          </span>
+                                        ) : (
+                                          <span className="text-slate-400">-</span>
+                                        )}
+                                      </td>
+                                    )}
+
+                                    {isCol('overallRank') && (
+                                      <td className="p-2.5 text-center border-l border-slate-200 dark:border-slate-800 font-black text-slate-600 dark:text-slate-400">
+                                        {r.overallRank !== null && !r.isUnmemorized
+                                          ? r.overallRank
+                                          : '-'}
+                                      </td>
+                                    )}
+
+                                    {isCol('requestNumber') && (
+                                      <td className="p-2 text-center font-mono text-[11px] text-slate-600 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800">
+                                        {r.participant.requestNumber || '-'}
+                                      </td>
+                                    )}
+
+                                    {isCol('name') && (
+                                      <td className="p-2.5 border-l border-slate-200 dark:border-slate-800 font-black text-slate-900 dark:text-white text-xs sm:text-sm">
+                                        {r.participant.name}
+                                      </td>
+                                    )}
+
+                                    {isCol('civilId') && (
+                                      <td className="p-2 text-center font-mono text-[11px] text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800 whitespace-nowrap">
+                                        <span dir="ltr" className="tabular-nums">
+                                          {r.participant.civilId || '-'}
+                                        </span>
+                                      </td>
+                                    )}
+
+                                    {isCol('phone') && (
+                                      <td className="p-2 text-center font-mono text-[11px] text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800 whitespace-nowrap">
+                                        <span dir="ltr" className="tabular-nums">
+                                          {r.participant.phone || '-'}
+                                        </span>
+                                      </td>
+                                    )}
+
+                                    {isCol('wilayat') && (
+                                      <td className="p-2 text-center text-xs text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800">
+                                        {r.participant.wilayat || '-'}
+                                      </td>
+                                    )}
+
+                                    {isCol('gender') && (
+                                      <td className="p-2 text-center text-xs text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800">
+                                        {r.participant.gender || '-'}
+                                      </td>
+                                    )}
+
+                                    {isCol('level') && (
+                                      <td className="p-2.5 border-l border-slate-200 dark:border-slate-800 font-black text-slate-800 dark:text-slate-200 text-xs">
+                                        {r.level?.name || '-'}
+                                      </td>
+                                    )}
+
+                                    {isCol('juzsOrSurahs') && (
+                                      <td className="p-2.5 border-l border-slate-200 dark:border-slate-800 text-xs font-bold text-emerald-700 dark:text-emerald-400">
+                                        {r.participant.juzsOrSurahs || r.level?.juzsOrSurahs || '-'}
+                                      </td>
+                                    )}
+
+                                    {isCol('maxScore') && (
+                                      <td className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-black text-slate-600 dark:text-slate-400">
+                                        {r.maxScore}
+                                      </td>
+                                    )}
+
+                                    {/* أعمدة درجات كل مقيم على حدة */}
+                                    {showEvalMatrix &&
+                                      (activeEvaluatorsList.length > 0 ? (
+                                        activeEvaluatorsList.map(evItem => {
+                                          const evRecord = r.evaluations.find(
+                                            e => Number(e.evaluatorId) === Number(evItem.id)
+                                          );
+                                          return (
+                                            <td
+                                              key={evItem.id}
+                                              className="p-2 text-center border-l border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-800/20"
+                                            >
+                                              {evRecord ? (
+                                                evRecord.isUnmemorized ? (
+                                                  <span className="px-2 py-0.5 rounded bg-red-100 text-red-700 font-black text-[10px]">
+                                                    غير حافظ (0)
+                                                  </span>
+                                                ) : (
+                                                  <div className="space-y-1">
+                                                    <div className="font-black text-sm text-[#09152C] dark:text-amber-300">
+                                                      {evRecord.totalScore}
+                                                      <span className="text-[10px] text-slate-400 font-bold">
+                                                        /{r.maxScore}
+                                                      </span>
+                                                    </div>
+                                                    {Array.isArray(evRecord.segments) &&
+                                                      evRecord.segments.length > 0 && (
+                                                        <div className="flex flex-wrap justify-center gap-0.5">
+                                                          {evRecord.segments.map(
+                                                            (seg, sIdx) => (
+                                                              <span
+                                                                key={sIdx}
+                                                                className="px-1 py-0.2 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[9px] text-slate-600 dark:text-slate-300"
+                                                              >
+                                                                م
+                                                                {seg.segmentNumber ||
+                                                                  sIdx + 1}
+                                                                :
+                                                                {seg.isUnmemorized
+                                                                  ? '0'
+                                                                  : seg.score}
+                                                              </span>
+                                                            )
+                                                          )}
+                                                        </div>
+                                                      )}
+                                                  </div>
+                                                )
+                                              ) : (
+                                                <span className="text-slate-300 dark:text-slate-600 text-xs">
+                                                  —
+                                                </span>
+                                              )}
+                                            </td>
+                                          );
+                                        })
+                                      ) : (
+                                        <td className="p-2 text-center border-l border-slate-200 dark:border-slate-800 text-slate-400">
+                                          —
+                                        </td>
+                                      ))}
+
+                                    {isCol('evalDate') && (
+                                      <td
+                                        className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-mono text-[11px] text-slate-700 dark:text-slate-300 whitespace-nowrap"
+                                        title={
+                                          r.evaluationDateTimeDisplay !== '-'
+                                            ? r.evaluationDateTimeDisplay
+                                            : undefined
+                                        }
+                                      >
+                                        <span dir="ltr" className="inline-block tabular-nums">
+                                          {r.evaluationDateDisplay}
+                                        </span>
+                                      </td>
+                                    )}
+
+                                    {isCol('evaluatorsCount') && (
+                                      <td className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-black">
+                                        <span
+                                          className={`px-2 py-0.5 rounded-lg text-[11px] ${
+                                            r.evaluationsCount > 1
+                                              ? 'bg-sky-100 text-sky-900 dark:bg-sky-950 dark:text-sky-300'
+                                              : r.evaluationsCount === 1
+                                              ? 'bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-200'
+                                              : 'text-slate-400'
+                                          }`}
+                                        >
+                                          {r.evaluationsCount}
+                                        </span>
+                                      </td>
+                                    )}
+
+                                    {showSpreadCols && (
+                                      <td className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-black text-emerald-700 dark:text-emerald-400">
+                                        {r.highestEvalScore !== null
+                                          ? r.highestEvalScore
+                                          : '-'}
+                                      </td>
+                                    )}
+
+                                    {showSpreadCols && (
+                                      <td className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-black text-amber-800 dark:text-amber-400">
+                                        {r.lowestEvalScore !== null ? r.lowestEvalScore : '-'}
+                                      </td>
+                                    )}
+
+                                    {showSpreadCols && (
+                                      <td className="p-2 text-center border-l border-slate-200 dark:border-slate-800 font-black text-slate-700 dark:text-slate-300">
+                                        {r.evaluationsCount > 1 ? (
+                                          <span
+                                            className={
+                                              r.evalSpread > 5
+                                                ? 'text-red-600 font-black'
+                                                : 'text-slate-600 dark:text-slate-300'
+                                            }
+                                          >
+                                            {r.evalSpread}
+                                          </span>
+                                        ) : (
+                                          <span className="text-slate-300">-</span>
+                                        )}
+                                      </td>
+                                    )}
+
+                                    {isCol('averageScore') && (
+                                      <td className="p-2.5 text-center border-l border-slate-200 dark:border-slate-800 bg-amber-50/60 dark:bg-amber-950/20">
+                                        {r.isUnmemorized ? (
+                                          <span className="text-red-600 font-black text-xs">
+                                            0 (غير حافظ)
+                                          </span>
+                                        ) : r.averageScore !== null ? (
+                                          <div>
+                                            <span className="text-base font-black text-[#09152C] dark:text-amber-300">
+                                              {r.averageScore}
+                                            </span>
+                                            <span className="text-[10px] text-slate-500 font-bold block">
+                                              من {r.maxScore}
+                                            </span>
+                                          </div>
+                                        ) : (
+                                          <span className="text-slate-400">-</span>
+                                        )}
+                                      </td>
+                                    )}
+
+                                    {isCol('percentage') && (
+                                      <td className="p-2.5 text-center border-l border-slate-200 dark:border-slate-800 font-black text-emerald-800 dark:text-emerald-300 text-xs">
+                                        {r.percentage !== null && !r.isUnmemorized
+                                          ? `${r.percentage}%`
+                                          : '-'}
+                                      </td>
+                                    )}
+
+                                    {isCol('grade') && (
+                                      <td className="p-2.5 text-center">
+                                        <span
+                                          className={`inline-block px-2 py-0.5 rounded-lg border text-[10px] font-black ${r.gradeInfo.badgeClass}`}
+                                        >
+                                          {r.gradeInfo.label}
+                                        </span>
+                                      </td>
+                                    )}
+                                  </tr>
+                                );
+                              })}
+
+                              {sec.rows.length === 0 && (
+                                <tr>
+                                  <td
+                                    colSpan={totalCols}
+                                    className="p-8 text-center text-slate-500 font-black text-sm"
+                                  >
+                                    لا توجد بيانات مطابقة لنطاق الفلترة المختار حالياً
+                                  </td>
+                                </tr>
+                              )}
+                            </tbody>
+
+                            {/* صف تذييل الجدول: متوسط درجات كل مقيم على حدة + المتوسط العام */}
+                            {sec.rows.length > 0 && (g3Count > 0 || g4Count > 0) && (
+                              <tfoot>
+                                <tr className="bg-slate-100 dark:bg-slate-800 border-t-2 border-[#09152C]/40 font-black text-xs text-[#09152C] dark:text-amber-200">
+                                  {prefixFooterSpan > 0 && (
+                                    <td
+                                      colSpan={prefixFooterSpan}
+                                      className="p-3 text-left border-l border-slate-300 dark:border-slate-700"
+                                    >
+                                      متوسط الدرجات الممنوحة من كل مقيم{' '}
+                                      {sec.isSingleLevel ? `(${sec.levelName})` : '(لجميع المتسابقين)'}:
+                                    </td>
+                                  )}
+
+                                  {showEvalMatrix &&
+                                    (activeEvaluatorsList.length > 0 ? (
+                                      activeEvaluatorsList.map(evItem => {
+                                        const evScores = sec.rows
+                                          .map(r =>
+                                            r.evaluations.find(
+                                              e =>
+                                                Number(e.evaluatorId) === Number(evItem.id) &&
+                                                !e.isUnmemorized
+                                            )
+                                          )
+                                          .filter(Boolean)
+                                          .map(e => Number(e!.totalScore || 0));
+
+                                        const evAvg =
+                                          evScores.length > 0
+                                            ? Number(
+                                                (
+                                                  evScores.reduce((a, b) => a + b, 0) /
+                                                  evScores.length
+                                                ).toFixed(2)
+                                              )
+                                            : null;
+
+                                        return (
+                                          <td
+                                            key={evItem.id}
+                                            className="p-2.5 text-center border-l border-slate-300 dark:border-slate-700 bg-slate-200/60 dark:bg-slate-700/50"
+                                          >
+                                            {evAvg !== null ? (
+                                              <div>
+                                                <span className="text-sm font-black text-[#09152C] dark:text-amber-300">
+                                                  {evAvg}
+                                                </span>
+                                                <span className="block text-[10px] text-slate-500 dark:text-slate-300">
+                                                  ({evScores.length} متسابق)
+                                                </span>
+                                              </div>
+                                            ) : (
+                                              <span className="text-slate-400">-</span>
+                                            )}
+                                          </td>
+                                        );
+                                      })
+                                    ) : (
+                                      <td className="p-2.5 text-center border-l border-slate-300 dark:border-slate-700">
+                                        -
+                                      </td>
+                                    ))}
+
+                                  {g4SummaryPrefixCount > 0 && (
+                                    <td
+                                      colSpan={g4SummaryPrefixCount}
+                                      className="p-2.5 text-left border-l border-slate-300 dark:border-slate-700"
+                                    >
+                                      المتوسط العام المعتمد:
+                                    </td>
+                                  )}
+                                  {isCol('averageScore') && (
+                                    <td className="p-2.5 text-center border-l border-slate-300 dark:border-slate-700 bg-amber-200/70 dark:bg-amber-950/40 text-sm sm:text-base font-black text-[#09152C] dark:text-amber-300">
+                                      {sectionOverallAvg !== null ? sectionOverallAvg : '-'}
+                                    </td>
+                                  )}
+                                  {isCol('percentage') && (
+                                    <td className="p-2.5 text-center border-l border-slate-300 dark:border-slate-700 text-emerald-800 dark:text-emerald-300">
+                                      -
+                                    </td>
+                                  )}
+                                  {isCol('grade') && (
+                                    <td className="p-2.5 text-center">معتمد</td>
+                                  )}
+                                </tr>
+                              </tfoot>
+                            )}
+                          </table>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
 
           {/* خانة الاعتماد والتوقيعات الرسمية */}
           <div className="pt-8 mt-6 border-t-2 border-amber-400/60 grid grid-cols-3 gap-4 text-center text-xs sm:text-sm font-black text-slate-900 dark:text-slate-200">
@@ -14965,23 +15783,14 @@ function CompetitionReports({
             </div>
           )}
 
-          {/* أدوات تحديد الأعمدة والتصدير وحالة النتائج */}
+          {/* أدوات التصدير وحالة النتائج (تحديد الأعمدة موحد في الشريط العلوي لجميع التقارير) */}
           <div className="p-3.5 sm:p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3 no-print">
-            <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3">
-              <div className="w-full lg:max-w-xs">
-                <label className="block text-[11px] font-black text-slate-600 dark:text-slate-300 mb-1.5">
-                  إظهار وإخفاء الأعمدة
-                </label>
-                <TableColumnSelector
-                  visibleColumns={visibleTableColumns}
-                  onChange={setVisibleTableColumns}
-                  onMinimumWarning={() =>
-                    context?.showToast(
-                      'تم إخفاء جميع الأعمدة — اختر الأعمدة المطلوب عرضها',
-                      'info'
-                    )
-                  }
-                />
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="text-xs font-black text-slate-700 dark:text-slate-200 flex items-center gap-2">
+                <FileText size={15} className="text-emerald-700 shrink-0" />
+                <span>
+                  الأعمدة الظاهرة الآن: {visibleTableColumns.length} من {ALL_REPORT_TABLE_COLUMNS.length}
+                </span>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -15450,188 +16259,294 @@ function CompetitionReports({
               );
             };
 
+            const renderTableThead = (sectionRows: (typeof filteredResults)[number][]) => (
+              <thead>
+                {/* الصف الأول: عناوين المجموعات الرئيسية */}
+                <tr className="bg-[#09152C] text-amber-300 font-black border-b border-amber-400/50 text-xs">
+                  <th
+                    rowSpan={2}
+                    className="p-2 text-center border-l border-white/15 w-10 bg-[#071022] no-print"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={
+                        sectionRows.some(r => r.evaluations.length > 0) &&
+                        sectionRows
+                          .filter(r => r.evaluations.length > 0)
+                          .every(r =>
+                            r.evaluations.every(ev => selectedEvalIds.has(String(ev.id)))
+                          )
+                      }
+                      onChange={e => {
+                        const checked = e.target.checked;
+                        setSelectedEvalIds(prev => {
+                          const next = new Set(prev);
+                          sectionRows.forEach(r => {
+                            r.evaluations.forEach(ev => {
+                              if (checked) next.add(String(ev.id));
+                              else next.delete(String(ev.id));
+                            });
+                          });
+                          return next;
+                        });
+                      }}
+                      className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                      title="تحديد أو إلغاء تحديد كافة التقييمات الظاهرة في هذا القسم"
+                    />
+                  </th>
+                  {g1Count > 0 && (
+                    <th
+                      colSpan={g1Count}
+                      className="p-2.5 text-center border-l border-white/15 bg-[#071022]"
+                    >
+                      المركز والترتيب
+                    </th>
+                  )}
+                  {g2Count > 0 && (
+                    <th
+                      colSpan={g2Count}
+                      className="p-2.5 text-center border-l border-white/15"
+                    >
+                      بيانات المتسابق الكاملة والمستوى القرآني
+                    </th>
+                  )}
+                  {g3Count > 0 && (
+                    <th
+                      colSpan={g3Count}
+                      className="p-2.5 text-center border-l border-white/15 bg-[#12264A]"
+                    >
+                      تفصيل درجات المقيمين ومتوسطات المقاطع
+                    </th>
+                  )}
+                  {g4Count > 0 && (
+                    <th
+                      colSpan={g4Count}
+                      className="p-2.5 text-center border-l border-white/15 bg-[#09152C]"
+                    >
+                      الدرجة النهائية المعتمدة والتقدير العام
+                    </th>
+                  )}
+                  <th
+                    rowSpan={2}
+                    className="p-2.5 text-center w-24 no-print bg-[#071022]"
+                  >
+                    إجراءات
+                  </th>
+                </tr>
+
+                {/* الصف الثاني: عناوين الحقول الفرعية المتعددة */}
+                <tr className="bg-[#163363] text-white font-black border-b-2 border-amber-400 text-[11px]">
+                  {isCol('rankInLevel') && (
+                    <th className="p-2 text-center border-l border-white/15 w-16">
+                      بالمستوى
+                    </th>
+                  )}
+                  {isCol('overallRank') && (
+                    <th className="p-2 text-center border-l border-white/15 w-14">
+                      العام
+                    </th>
+                  )}
+                  {isCol('requestNumber') && (
+                    <th className="p-2 text-center border-l border-white/15 w-20">
+                      رقم الطلب
+                    </th>
+                  )}
+                  {isCol('name') && (
+                    <th className="p-2.5 border-l border-white/15 min-w-[145px]">
+                      الاسم الكامل
+                    </th>
+                  )}
+                  {isCol('civilId') && (
+                    <th className="p-2 text-center border-l border-white/15 w-24 whitespace-nowrap">
+                      الرقم المدني
+                    </th>
+                  )}
+                  {isCol('phone') && (
+                    <th className="p-2 text-center border-l border-white/15 w-24 whitespace-nowrap">
+                      رقم الهاتف
+                    </th>
+                  )}
+                  {isCol('wilayat') && (
+                    <th className="p-2 text-center border-l border-white/15 w-20">
+                      الولاية
+                    </th>
+                  )}
+                  {isCol('gender') && (
+                    <th className="p-2 text-center border-l border-white/15 w-16">
+                      الجنس
+                    </th>
+                  )}
+                  {isCol('level') && (
+                    <th className="p-2.5 border-l border-white/15 min-w-[110px]">
+                      مستوى المشاركة
+                    </th>
+                  )}
+                  {isCol('juzsOrSurahs') && (
+                    <th className="p-2.5 border-l border-white/15 min-w-[115px]">
+                      المقرر / الأجزاء
+                    </th>
+                  )}
+                  {isCol('registrationDate') && (
+                    <th className="p-2 text-center border-l border-white/15 w-24 whitespace-nowrap">
+                      تاريخ التسجيل
+                    </th>
+                  )}
+                  {isCol('evaluatorsCount') && (
+                    <th className="p-2 text-center border-l border-white/15 w-16 bg-[#1D3F7A]">
+                      المقيمون
+                    </th>
+                  )}
+                  {isCol('evaluatorScores') && (
+                    <th className="p-2.5 border-l border-white/15 min-w-[165px] bg-[#1D3F7A]">
+                      درجات المقيمين
+                    </th>
+                  )}
+                  {isCol('segmentAverages') && (
+                    <th className="p-2.5 border-l border-white/15 min-w-[155px] bg-[#1D3F7A]">
+                      متوسطات المقاطع
+                    </th>
+                  )}
+                  {isCol('evalDate') && (
+                    <th className="p-2 text-center border-l border-white/15 w-24 bg-[#1D3F7A] whitespace-nowrap">
+                      تاريخ التقييم
+                    </th>
+                  )}
+                  {isCol('maxScore') && (
+                    <th className="p-2 text-center border-l border-white/15 w-16">
+                      العظمى
+                    </th>
+                  )}
+                  {isCol('deductions') && (
+                    <th className="p-2 text-center border-l border-white/15 w-16">
+                      الخصم
+                    </th>
+                  )}
+                  {isCol('averageScore') && (
+                    <th className="p-2.5 text-center border-l border-white/15 w-24 bg-amber-500/20 text-amber-200">
+                      المتوسط النهائي
+                    </th>
+                  )}
+                  {isCol('percentage') && (
+                    <th className="p-2 text-center border-l border-white/15 w-20">
+                      النسبة المئوية
+                    </th>
+                  )}
+                  {isCol('grade') && (
+                    <th className="p-2.5 text-center border-l border-white/15 w-32">
+                      التقدير العام
+                    </th>
+                  )}
+                </tr>
+              </thead>
+            );
+
+            if (levelPageBreakMode === 'separate_per_level' && filteredResults.length > 0) {
+              const sections = (() => {
+                if (tableTopNMode === 'custom' && tableLevelSections && tableLevelSections.length > 0) {
+                  return tableLevelSections;
+                }
+                const orderedLevels = [...(comp.levels || [])];
+                const knownIds = new Set(orderedLevels.map(l => Number(l.id)));
+                const groupedMap = new Map<number, typeof filteredResults>();
+                filteredResults.forEach(r => {
+                  const lid = Number(r.effectiveLevelId);
+                  const list = groupedMap.get(lid) || [];
+                  list.push(r);
+                  groupedMap.set(lid, list);
+                });
+                const out: {
+                  levelId: number;
+                  levelName: string;
+                  maxScore: number;
+                  totalInLevel: number;
+                  rows: typeof filteredResults;
+                }[] = [];
+                orderedLevels.forEach(lvl => {
+                  const rows = groupedMap.get(Number(lvl.id)) || [];
+                  if (rows.length > 0) {
+                    out.push({
+                      levelId: Number(lvl.id),
+                      levelName: lvl.name,
+                      maxScore: lvl.maxScore || 100,
+                      totalInLevel: rows.length,
+                      rows,
+                    });
+                  }
+                });
+                groupedMap.forEach((rows, lid) => {
+                  if (!knownIds.has(lid) && rows.length > 0) {
+                    out.push({
+                      levelId: lid,
+                      levelName: rows[0]?.level?.name || `المستوى #${lid}`,
+                      maxScore: rows[0]?.maxScore || 100,
+                      totalInLevel: rows.length,
+                      rows,
+                    });
+                  }
+                });
+                return out;
+              })();
+
+              return (
+                <div className="space-y-6">
+                  {sections.map((sec, secIdx) => {
+                    const shouldStartNewPage = secIdx > 0;
+                    return (
+                      <div
+                        key={sec.levelId}
+                        data-pdf-page-break={shouldStartNewPage ? 'before' : undefined}
+                        className={
+                          shouldStartNewPage
+                            ? 'pdf-level-break-before space-y-4 pt-2'
+                            : 'space-y-3'
+                        }
+                      >
+                        {shouldStartNewPage && (
+                          <OfficialReportHeader
+                            seasonText={comp.seasonText}
+                            compName={comp.name}
+                            reportTitle={`كشف الدرجات والنتائج التفصيلي — ${sec.levelName}`}
+                            reportSubtitle={`سجل تفصيلي لنتائج متسابقي ${sec.levelName} ودرجات المقيمين والمقاطع والنسب المئوية`}
+                            metaStats={[
+                              { label: 'المستوى', value: sec.levelName },
+                              { label: 'عدد المتسابقين', value: sec.rows.length },
+                              { label: 'الدرجة العظمى', value: sec.maxScore },
+                            ]}
+                          />
+                        )}
+                        <div className="px-4 py-2.5 rounded-2xl bg-gradient-to-l from-emerald-950 via-emerald-900 to-[#09152C] text-white border-b-2 border-amber-400/80 flex flex-wrap items-center justify-between gap-2 shadow-xs">
+                          <span className="font-black text-sm text-amber-300">
+                            {sec.levelName}
+                          </span>
+                          <span className="text-xs font-bold text-emerald-100 tabular-nums">
+                            {tableTopNMode === 'custom'
+                              ? `أوائل ${sec.rows.length} من أصل ${sec.totalInLevel} متسابق`
+                              : `${sec.rows.length} متسابق`}{' '}
+                            • الدرجة العظمى: {sec.maxScore}
+                          </span>
+                        </div>
+                        <div className="border-2 border-[#09152C]/25 dark:border-slate-700 rounded-2xl overflow-hidden bg-white dark:bg-slate-900 shadow-xs">
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-right text-xs border-collapse">
+                              {renderTableThead(sec.rows)}
+                              <tbody className="divide-y divide-slate-200 dark:divide-slate-800 font-bold">
+                                {sec.rows.map((r, idx) => renderParticipantRow(r, idx))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            }
+
             return (
               <div className="border-2 border-[#09152C]/25 dark:border-slate-700 rounded-2xl overflow-hidden bg-white dark:bg-slate-900 shadow-xs">
                 <div className="overflow-x-auto">
                   <table className="w-full text-right text-xs border-collapse">
-                    <thead>
-                      {/* الصف الأول: عناوين المجموعات الرئيسية */}
-                      <tr className="bg-[#09152C] text-amber-300 font-black border-b border-amber-400/50 text-xs">
-                        <th
-                          rowSpan={2}
-                          className="p-2 text-center border-l border-white/15 w-10 bg-[#071022] no-print"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={
-                              filteredResults.some(r => r.evaluations.length > 0) &&
-                              filteredResults
-                                .filter(r => r.evaluations.length > 0)
-                                .every(r =>
-                                  r.evaluations.every(ev => selectedEvalIds.has(String(ev.id)))
-                                )
-                            }
-                            onChange={e => {
-                              const checked = e.target.checked;
-                              setSelectedEvalIds(prev => {
-                                const next = new Set(prev);
-                                filteredResults.forEach(r => {
-                                  r.evaluations.forEach(ev => {
-                                    if (checked) next.add(String(ev.id));
-                                    else next.delete(String(ev.id));
-                                  });
-                                });
-                                return next;
-                              });
-                            }}
-                            className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer"
-                            title="تحديد أو إلغاء تحديد كافة التقييمات الظاهرة في الكشف"
-                          />
-                        </th>
-                        {g1Count > 0 && (
-                          <th
-                            colSpan={g1Count}
-                            className="p-2.5 text-center border-l border-white/15 bg-[#071022]"
-                          >
-                            المركز والترتيب
-                          </th>
-                        )}
-                        {g2Count > 0 && (
-                          <th
-                            colSpan={g2Count}
-                            className="p-2.5 text-center border-l border-white/15"
-                          >
-                            بيانات المتسابق الكاملة والمستوى القرآني
-                          </th>
-                        )}
-                        {g3Count > 0 && (
-                          <th
-                            colSpan={g3Count}
-                            className="p-2.5 text-center border-l border-white/15 bg-[#12264A]"
-                          >
-                            تفصيل درجات المقيمين ومتوسطات المقاطع
-                          </th>
-                        )}
-                        {g4Count > 0 && (
-                          <th
-                            colSpan={g4Count}
-                            className="p-2.5 text-center border-l border-white/15 bg-[#09152C]"
-                          >
-                            الدرجة النهائية المعتمدة والتقدير العام
-                          </th>
-                        )}
-                        <th
-                          rowSpan={2}
-                          className="p-2.5 text-center w-24 no-print bg-[#071022]"
-                        >
-                          إجراءات
-                        </th>
-                      </tr>
-
-                      {/* الصف الثاني: عناوين الحقول الفرعية المتعددة */}
-                      <tr className="bg-[#163363] text-white font-black border-b-2 border-amber-400 text-[11px]">
-                        {isCol('rankInLevel') && (
-                          <th className="p-2 text-center border-l border-white/15 w-16">
-                            بالمستوى
-                          </th>
-                        )}
-                        {isCol('overallRank') && (
-                          <th className="p-2 text-center border-l border-white/15 w-14">
-                            العام
-                          </th>
-                        )}
-                        {isCol('requestNumber') && (
-                          <th className="p-2 text-center border-l border-white/15 w-20">
-                            رقم الطلب
-                          </th>
-                        )}
-                        {isCol('name') && (
-                          <th className="p-2.5 border-l border-white/15 min-w-[145px]">
-                            الاسم الكامل
-                          </th>
-                        )}
-                        {isCol('civilId') && (
-                          <th className="p-2 text-center border-l border-white/15 w-24 whitespace-nowrap">
-                            الرقم المدني
-                          </th>
-                        )}
-                        {isCol('phone') && (
-                          <th className="p-2 text-center border-l border-white/15 w-24 whitespace-nowrap">
-                            رقم الهاتف
-                          </th>
-                        )}
-                        {isCol('wilayat') && (
-                          <th className="p-2 text-center border-l border-white/15 w-20">
-                            الولاية
-                          </th>
-                        )}
-                        {isCol('gender') && (
-                          <th className="p-2 text-center border-l border-white/15 w-16">
-                            الجنس
-                          </th>
-                        )}
-                        {isCol('level') && (
-                          <th className="p-2.5 border-l border-white/15 min-w-[110px]">
-                            مستوى المشاركة
-                          </th>
-                        )}
-                        {isCol('juzsOrSurahs') && (
-                          <th className="p-2.5 border-l border-white/15 min-w-[115px]">
-                            المقرر / الأجزاء
-                          </th>
-                        )}
-                        {isCol('registrationDate') && (
-                          <th className="p-2 text-center border-l border-white/15 w-24 whitespace-nowrap">
-                            تاريخ التسجيل
-                          </th>
-                        )}
-                        {isCol('evaluatorsCount') && (
-                          <th className="p-2 text-center border-l border-white/15 w-16 bg-[#1D3F7A]">
-                            المقيمون
-                          </th>
-                        )}
-                        {isCol('evaluatorScores') && (
-                          <th className="p-2.5 border-l border-white/15 min-w-[165px] bg-[#1D3F7A]">
-                            درجات المقيمين
-                          </th>
-                        )}
-                        {isCol('segmentAverages') && (
-                          <th className="p-2.5 border-l border-white/15 min-w-[155px] bg-[#1D3F7A]">
-                            متوسطات المقاطع
-                          </th>
-                        )}
-                        {isCol('evalDate') && (
-                          <th className="p-2 text-center border-l border-white/15 w-24 bg-[#1D3F7A] whitespace-nowrap">
-                            تاريخ التقييم
-                          </th>
-                        )}
-                        {isCol('maxScore') && (
-                          <th className="p-2 text-center border-l border-white/15 w-16">
-                            العظمى
-                          </th>
-                        )}
-                        {isCol('deductions') && (
-                          <th className="p-2 text-center border-l border-white/15 w-16">
-                            الخصم
-                          </th>
-                        )}
-                        {isCol('averageScore') && (
-                          <th className="p-2.5 text-center border-l border-white/15 w-24 bg-amber-500/20 text-amber-200">
-                            المتوسط النهائي
-                          </th>
-                        )}
-                        {isCol('percentage') && (
-                          <th className="p-2 text-center border-l border-white/15 w-20">
-                            النسبة المئوية
-                          </th>
-                        )}
-                        {isCol('grade') && (
-                          <th className="p-2.5 text-center border-l border-white/15 w-32">
-                            التقدير العام
-                          </th>
-                        )}
-                      </tr>
-                    </thead>
+                    {renderTableThead(filteredResults)}
                     <tbody className="divide-y divide-slate-200 dark:divide-slate-800 font-bold">
                       {tableTopNMode === 'custom' && tableLevelSections && tableLevelSections.length > 0
                         ? tableLevelSections.map(sec => (
@@ -16911,31 +17826,29 @@ function CompetitionReports({
           getEvaluatorName={getEvaluatorName}
           onToast={context?.showToast}
           initialTopCount={
-            topModalPresetSource === 'table'
-              ? tableTopNMode === 'all'
-                ? 'all'
-                : tableTopNNum
+            tableTopNMode === 'custom'
+              ? tableTopNNum
+              : topModalPresetSource === 'table'
+              ? 'all'
               : 5
           }
           initialSortMode={
-            topModalPresetSource === 'table'
-              ? sortOrder === 'name'
-                ? 'name_asc'
-                : sortOrder === 'score_asc'
-                ? 'score_asc'
-                : sortOrder === 'wilayat'
-                ? 'wilayat'
-                : sortOrder === 'request_num'
-                ? 'request_num'
-                : 'score_desc'
+            sortOrder === 'name'
+              ? 'name_asc'
+              : sortOrder === 'score_asc'
+              ? 'score_asc'
+              : sortOrder === 'wilayat'
+              ? 'wilayat'
+              : sortOrder === 'request_num'
+              ? 'request_num'
               : 'score_desc'
           }
           initialColumns={
-            topModalPresetSource === 'table' &&
             visibleTableColumns.length < ALL_REPORT_TABLE_COLUMNS.length
               ? mapTableColsToTopReportCols(visibleTableColumns)
               : undefined
           }
+          initialPageBreakMode={levelPageBreakMode}
         />
       )}
     </div>

@@ -1,5 +1,6 @@
 import express from "express";
 import fs from "fs";
+import http from "http";
 import path from "path";
 import { createServer as createViteServer } from "vite";
 import type { Browser, Page } from "puppeteer";
@@ -186,9 +187,33 @@ async function getBrowser() {
   return browserInstance;
 }
 
+function resolvePortAndHost(): { port: number; host: string } {
+  const args = process.argv.slice(2);
+  let port = Number(process.env.PORT) || 3000;
+  let host = process.env.HOST || "0.0.0.0";
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--port" && args[i + 1]) {
+      const parsed = Number(args[i + 1]);
+      if (Number.isFinite(parsed) && parsed > 0) port = parsed;
+      i++;
+    } else if (arg.startsWith("--port=")) {
+      const parsed = Number(arg.slice("--port=".length));
+      if (Number.isFinite(parsed) && parsed > 0) port = parsed;
+    } else if (arg === "--host" && args[i + 1]) {
+      host = args[i + 1];
+      i++;
+    } else if (arg.startsWith("--host=")) {
+      host = arg.slice("--host=".length) || host;
+    }
+  }
+  return { port, host };
+}
+
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  const httpServer = http.createServer(app);
+  const { port: PORT, host: HOST } = resolvePortAndHost();
 
   // Middleware for parsing large HTML payloads and sendBeacon text/plain JSON payloads
   app.use(express.json({ limit: '50mb', type: ['application/json', 'text/plain'] }));
@@ -538,11 +563,16 @@ async function startServer() {
     }
   });
 
-  // Vite middleware for development (initialize asynchronously so port 3000 binds immediately)
+  // Vite middleware for development (initialize asynchronously so port binds immediately)
   if (process.env.NODE_ENV !== "production") {
     let viteMiddleware: express.RequestHandler | null = null;
+    const disableHmr = process.env.DISABLE_HMR === "true";
     const viteReadyPromise = createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        hmr: disableHmr ? false : { server: httpServer },
+      },
       appType: "spa",
     })
       .then((vite) => {
@@ -576,8 +606,8 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
-    console.log(`Server running on http://0.0.0.0:${PORT}`);
+  httpServer.listen(PORT, HOST, () => {
+    console.log(`Server running on http://${HOST}:${PORT}`);
   });
 }
 

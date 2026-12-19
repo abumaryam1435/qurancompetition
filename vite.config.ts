@@ -14,6 +14,7 @@ export default defineConfig(({ mode }) => {
       server: {
         port: 3000,
         host: '0.0.0.0',
+        allowedHosts: true,
       },
       plugins: [react()],
       define: {
@@ -28,6 +29,7 @@ export default defineConfig(({ mode }) => {
       },
       optimizeDeps: {
         include: ['react', 'react-dom', 'react-dom/client'],
+        exclude: ['puppeteer', '@netlify/blobs'],
       }
     };
 });
