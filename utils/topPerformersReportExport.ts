@@ -21,6 +21,14 @@ import {
   getOfficialCrestDataUrls,
   buildOfficialCrestsBannerHtml,
 } from './fastPdfExport';
+import {
+  DEFAULT_REPORT_TEXT_ALIGN,
+  ReportTextAlignMode,
+  getAlignedTextAlignCss,
+  getExcelHorizontalAlign,
+  measureTextBlockWidthPx,
+  renderAlignedTextHtml,
+} from './textAlignUtils';
 
 export type TopReportColumnKey =
   | 'serial'
@@ -341,9 +349,18 @@ export function exportTopPerformersExcel(params: {
   selectedColumns: TopReportColumnKey[];
   topCount: number | 'all';
   sortMode: TopReportSortMode;
+  textAlignMode?: ReportTextAlignMode;
   getEvaluatorName?: (evaluatorId: number, fallbackName?: string) => string;
 }) {
-  const { comp, sections, selectedColumns, topCount, sortMode, getEvaluatorName } = params;
+  const {
+    comp,
+    sections,
+    selectedColumns,
+    topCount,
+    sortMode,
+    textAlignMode = DEFAULT_REPORT_TEXT_ALIGN,
+    getEvaluatorName,
+  } = params;
   const colDefs = getOrderedColumnDefs(selectedColumns);
   const colCount = Math.max(1, colDefs.length);
   const topLabel = topCount === 'all' ? 'جميع المتسابقين المُقيّمين' : `الأوائل (${topCount}) من كل مستوى`;
@@ -539,7 +556,14 @@ export function exportTopPerformersExcel(params: {
       cell.s = {
         fill: { fgColor: { rgb: bgRgb } },
         font: { name: 'Arial', sz: 10, bold: isBold, color: { rgb: fgRgb } },
-        alignment: { horizontal: colDef.pdfAlign, vertical: 'center', wrapText: true },
+        alignment: {
+          horizontal:
+            colDef.pdfAlign === 'right'
+              ? getExcelHorizontalAlign(textAlignMode)
+              : 'center',
+          vertical: 'center',
+          wrapText: true,
+        },
         border: EXCEL_THIN_BORDER,
       };
     }
@@ -593,35 +617,110 @@ function escapeHtml(val: any): string {
     .replace(/"/g, '&quot;');
 }
 
+function computeTopReportUnifiedLayout(params: {
+  colDefs: TopReportColumnDef[];
+  sections: TopLevelSection[];
+  maxContentWidthPx: number;
+  getEvaluatorName?: (evaluatorId: number, fallbackName?: string) => string;
+}): { colWeightsPct: number[]; unifiedWidthPx: number; estimatedRawWidthPx: number } {
+  const { colDefs, sections, maxContentWidthPx, getEvaluatorName } = params;
+
+  const isLtrShortKey = (k: TopReportColumnKey) =>
+    k === 'civilId' ||
+    k === 'phone' ||
+    k === 'requestNumber' ||
+    k === 'registrationDate' ||
+    k === 'evalDate';
+
+  const isCompactBadgeKey = (k: TopReportColumnKey) =>
+    k === 'serial' ||
+    k === 'rankInLevel' ||
+    k === 'overallRank' ||
+    k === 'score' ||
+    k === 'percentage' ||
+    k === 'maxScore' ||
+    k === 'deductions' ||
+    k === 'evaluatorsCount' ||
+    k === 'gender';
+
+  const rawColWidths = colDefs.map(d => {
+    const headerNeed = d.shortLabel.length * 10 + 28;
+    let maxValLen = d.shortLabel.length;
+
+    sections.forEach(sec => {
+      sec.rows.forEach((r, idx) => {
+        const valStr = String(getTopReportCellValue(r, d.key, idx, getEvaluatorName) ?? '');
+        if (valStr.length > maxValLen) {
+          maxValLen = valStr.length;
+        }
+      });
+    });
+
+    const cappedLen =
+      d.key === 'evaluatorScores' || d.key === 'juzsOrSurahs'
+        ? Math.min(maxValLen, 42)
+        : Math.min(maxValLen, 48);
+
+    const charPx = isLtrShortKey(d.key) ? 8.2 : isCompactBadgeKey(d.key) ? 9.0 : 8.6;
+    const cellPadExtra = isCompactBadgeKey(d.key) ? 28 : 36;
+    const contentNeed = cappedLen * charPx + cellPadExtra;
+
+    return Math.max(headerNeed, contentNeed, d.key === 'serial' ? 46 : 68);
+  });
+
+  const estimatedRawWidthPx = Math.round(rawColWidths.reduce((a, b) => a + b, 0));
+  const targetIdeal = Math.round(estimatedRawWidthPx * 1.14) + 22;
+  const clamped = Math.max(500, Math.min(maxContentWidthPx, targetIdeal));
+  const unifiedWidthPx = clamped >= maxContentWidthPx - 65 ? maxContentWidthPx : clamped;
+
+  const weightSum = Math.max(1, rawColWidths.reduce((a, b) => a + b, 0));
+  const colWeightsPct = rawColWidths.map(w =>
+    Number(((w / weightSum) * 100).toFixed(2))
+  );
+
+  return { colWeightsPct, unifiedWidthPx, estimatedRawWidthPx };
+}
+
 function renderTopLevelTableHtml(params: {
   colDefs: TopReportColumnDef[];
+  colWeightsPct?: number[];
   rows: any[];
   startRowIndex: number;
   palette: (typeof PDF_LEVEL_PALETTES)[number];
   boostTypography: boolean;
-  centerSingleColumn: boolean;
-  fillerRowsCount?: number;
+  textAlignMode: ReportTextAlignMode;
+  colBlockWidths?: Partial<Record<TopReportColumnKey, number>>;
   getEvaluatorName?: (evaluatorId: number, fallbackName?: string) => string;
 }): string {
   const {
     colDefs,
+    colWeightsPct,
     rows,
     startRowIndex,
     palette,
     boostTypography,
-    centerSingleColumn,
-    fillerRowsCount = 0,
+    textAlignMode,
+    colBlockWidths,
     getEvaluatorName,
   } = params;
 
-  const thFont = boostTypography ? '12px' : '11px';
-  const thPad = boostTypography ? '8px 10px' : '7px 8px';
-  const tdFont = boostTypography ? '12px' : '11px';
-  const tdPad = boostTypography ? '7.5px 10px' : '6px 8px';
+  const thFont = boostTypography ? '12.5px' : '11px';
+  const thPad = boostTypography ? '8.5px 12px' : '7px 8px';
+  const tdFont = boostTypography ? '12.5px' : '11px';
+  const tdPad = boostTypography ? '8px 12px' : '6px 8px';
+  const textColCssAlign = getAlignedTextAlignCss(textAlignMode);
+
+  const colgroupHtml =
+    colWeightsPct && colWeightsPct.length === colDefs.length && colDefs.length > 1
+      ? `<colgroup>${colWeightsPct
+          .map(pct => `<col style="width:${pct}%;" />`)
+          .join('')}</colgroup>`
+      : '';
 
   const thHtml = colDefs
     .map(d => {
-      const align = centerSingleColumn ? 'center' : d.pdfAlign;
+      const isTextCol = d.pdfAlign === 'right';
+      const align = isTextCol ? textColCssAlign : 'center';
       return `<th style="padding:${thPad};background:${palette.headerBg};color:#FFFFFF;font-weight:900;font-size:${thFont};text-align:${align};border:1px solid rgba(255,255,255,0.22);white-space:nowrap;">${escapeHtml(d.shortLabel)}</th>`;
     })
     .join('');
@@ -640,14 +739,15 @@ function renderTopLevelTableHtml(params: {
       const cellsHtml = colDefs
         .map(d => {
           const val = getTopReportCellValue(r, d.key, idxInLevel, getEvaluatorName);
-          const align = centerSingleColumn ? 'center' : d.pdfAlign;
+          const isTextCol = d.pdfAlign === 'right';
+          const align = isTextCol ? textColCssAlign : 'center';
           let extraStyle = '';
           let displayHtml = escapeHtml(val);
 
           if (d.key === 'name') {
-            extraStyle = `font-weight:900;color:#0F172A;font-size:${boostTypography ? '12.5px' : '11.5px'};`;
+            extraStyle = `font-weight:900;color:#0F172A;font-size:${boostTypography ? '13px' : '11.5px'};`;
           } else if (d.key === 'level') {
-            extraStyle = 'font-weight:800;color:#312E81;background:#EEF2FF;font-size:10.5px;';
+            extraStyle = 'font-weight:800;color:#312E81;background:#EEF2FF;font-size:11px;';
           } else if (d.key === 'score') {
             extraStyle = `font-weight:900;color:#065F46;background:#ECFDF5;font-size:${boostTypography ? '12.5px' : '12px'};white-space:nowrap;`;
           } else if (d.key === 'percentage') {
@@ -673,7 +773,15 @@ function renderTopLevelTableHtml(params: {
             extraStyle = 'font-weight:900;';
           }
 
-          return `<td style="padding:${tdPad};text-align:${align};border:1px solid #CBD5E1;color:#1E293B;font-weight:700;font-size:${tdFont};line-height:1.4;${extraStyle}">${displayHtml}</td>`;
+          if (isTextCol) {
+            displayHtml = renderAlignedTextHtml(
+              displayHtml,
+              textAlignMode,
+              colBlockWidths?.[d.key]
+            );
+          }
+
+          return `<td style="padding:${tdPad};text-align:${align};border:1px solid #CBD5E1;color:#1E293B;font-weight:700;font-size:${tdFont};line-height:1.45;${extraStyle}">${displayHtml}</td>`;
         })
         .join('');
 
@@ -681,29 +789,14 @@ function renderTopLevelTableHtml(params: {
     })
     .join('');
 
-  const fillerHtml =
-    fillerRowsCount > 0
-      ? Array.from({ length: fillerRowsCount })
-          .map(() => {
-            const fillerCells = colDefs
-              .map(
-                () =>
-                  `<td style="padding:${tdPad};text-align:center;border:1px solid #E2E8F0;background:#F8FAFC;color:transparent;font-size:${tdFont};line-height:1.4;user-select:none;">—</td>`
-              )
-              .join('');
-            return `<tr style="background:#F8FAFC;">${fillerCells}</tr>`;
-          })
-          .join('')
-      : '';
-
   return `
     <table style="width:100%;border-collapse:collapse;direction:rtl;">
+      ${colgroupHtml}
       <thead>
         <tr>${thHtml}</tr>
       </thead>
       <tbody>
         ${tbodyRows}
-        ${fillerHtml}
       </tbody>
     </table>
   `;
@@ -712,8 +805,12 @@ function renderTopLevelTableHtml(params: {
 function buildTopLevelSectionHtml(params: {
   section: TopLevelSection;
   colDefs: TopReportColumnDef[];
+  colWeightsPct?: number[];
   rowsSlice: any[];
   startRowIndex: number;
+  unifiedWidthPx: number;
+  textAlignMode: ReportTextAlignMode;
+  colBlockWidths?: Partial<Record<TopReportColumnKey, number>>;
   compName?: string;
   seasonText?: string;
   showCompactOfficialBar?: boolean;
@@ -722,8 +819,12 @@ function buildTopLevelSectionHtml(params: {
   const {
     section,
     colDefs,
+    colWeightsPct,
     rowsSlice,
     startRowIndex,
+    unifiedWidthPx,
+    textAlignMode,
+    colBlockWidths,
     compName,
     seasonText,
     showCompactOfficialBar = false,
@@ -731,89 +832,29 @@ function buildTopLevelSectionHtml(params: {
   } = params;
   const palette = PDF_LEVEL_PALETTES[section.levelIndex % PDF_LEVEL_PALETTES.length];
   const isPartOfMultiPage = startRowIndex > 0;
+  const isTightWidth = unifiedWidthPx <= 640;
 
   const hasUltraWideCol = colDefs.some(
     d => d.key === 'evaluatorScores' || d.key === 'juzsOrSurahs'
   );
-  const isCompactCols = colDefs.length <= 3 && !hasUltraWideCol;
-  const useDualColumn = isCompactCols && rowsSlice.length >= 2;
-  const boostTypography = colDefs.length <= 4 && !hasUltraWideCol;
-  const centerSingleColumn = colDefs.length === 1;
+  const boostTypography = colDefs.length <= 5 && !hasUltraWideCol;
 
-  let bodyHtml = '';
-  if (useDualColumn) {
-    const mid = Math.ceil(rowsSlice.length / 2);
-    const rightRows = rowsSlice.slice(0, mid);
-    const leftRows = rowsSlice.slice(mid);
-    const fillerCount = Math.max(0, rightRows.length - leftRows.length);
-
-    const rightTable = renderTopLevelTableHtml({
-      colDefs,
-      rows: rightRows,
-      startRowIndex,
-      palette,
-      boostTypography: true,
-      centerSingleColumn,
-      getEvaluatorName,
-    });
-
-    const leftTable = renderTopLevelTableHtml({
-      colDefs,
-      rows: leftRows,
-      startRowIndex: startRowIndex + mid,
-      palette,
-      boostTypography: true,
-      centerSingleColumn,
-      fillerRowsCount: fillerCount,
-      getEvaluatorName,
-    });
-
-    bodyHtml = `
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:0;direction:rtl;align-items:stretch;">
-        <div style="border-left:2.5px solid #09152C;min-width:0;">
-          ${rightTable}
-        </div>
-        <div style="min-width:0;">
-          ${leftTable}
-        </div>
-      </div>
-    `;
-  } else if (isCompactCols) {
-    const singleTable = renderTopLevelTableHtml({
-      colDefs,
-      rows: rowsSlice,
-      startRowIndex,
-      palette,
-      boostTypography: true,
-      centerSingleColumn,
-      getEvaluatorName,
-    });
-    const maxCardWidth =
-      colDefs.length === 1 ? '540px' : colDefs.length === 2 ? '680px' : '820px';
-
-    bodyHtml = `
-      <div style="background:#F8FAFC;padding:14px 18px;">
-        <div style="max-width:${maxCardWidth};width:100%;margin:0 auto;border:1.5px solid #CBD5E1;border-radius:10px;overflow:hidden;background:#FFFFFF;box-shadow:0 1px 4px rgba(15,23,42,0.06);">
-          ${singleTable}
-        </div>
-      </div>
-    `;
-  } else {
-    bodyHtml = renderTopLevelTableHtml({
-      colDefs,
-      rows: rowsSlice,
-      startRowIndex,
-      palette,
-      boostTypography,
-      centerSingleColumn,
-      getEvaluatorName,
-    });
-  }
+  const bodyHtml = renderTopLevelTableHtml({
+    colDefs,
+    colWeightsPct,
+    rows: rowsSlice,
+    startRowIndex,
+    palette,
+    boostTypography,
+    textAlignMode,
+    colBlockWidths,
+    getEvaluatorName,
+  });
 
   const compactHeaderStrip =
     showCompactOfficialBar && !isPartOfMultiPage && compName
       ? `
-        <div style="background:#09152C;color:#FDE68A;padding:5px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:10px;font-weight:800;border-bottom:1px solid rgba(212,175,55,0.45);">
+        <div style="background:#09152C;color:#FDE68A;padding:5px 12px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;font-size:10px;font-weight:800;border-bottom:1px solid rgba(212,175,55,0.45);">
           <span>${escapeHtml(seasonText || 'الموسم الثالث عشر - لعام 1447 هـ / 2026 م')}</span>
           <span style="color:#E2E8F0;">${escapeHtml(compName)}</span>
         </div>
@@ -823,11 +864,11 @@ function buildTopLevelSectionHtml(params: {
   return `
     <div style="margin-bottom:14px;border:1.5px solid #CBD5E1;border-radius:10px;overflow:hidden;background:#FFFFFF;page-break-inside:avoid;break-inside:avoid;">
       ${compactHeaderStrip}
-      <div style="background:${palette.bannerBg};color:#FFFFFF;padding:8px 12px;display:flex;align-items:center;justify-content:space-between;gap:10px;border-bottom:2px solid #D4AF37;">
-        <div style="font-weight:900;font-size:12.5px;color:#FDE68A;">
+      <div style="background:${palette.bannerBg};color:#FFFFFF;padding:${isTightWidth ? '7px 10px' : '8px 12px'};display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 10px;border-bottom:2px solid #D4AF37;">
+        <div style="font-weight:900;font-size:${isTightWidth ? '11.5px' : '12.5px'};color:#FDE68A;line-height:1.35;">
           ${escapeHtml(section.level.name)}${isPartOfMultiPage ? ' (تابع)' : ''}
         </div>
-        <div style="font-size:10.5px;font-weight:800;color:#E2E8F0;white-space:nowrap;">
+        <div style="font-size:${isTightWidth ? '10px' : '10.5px'};font-weight:800;color:#E2E8F0;white-space:nowrap;">
           ${section.rows.length} من ${section.totalEvaluatedInLevel} متسابق | الدرجة العظمى: ${escapeHtml(section.level.maxScore)}
         </div>
       </div>
@@ -838,9 +879,8 @@ function buildTopLevelSectionHtml(params: {
 
 /**
  * تصدير تقرير الأوائل المخصص لكل مستوى بملف PDF رسمي عالي الدقة
- * - الأعمدة المختارة فقط، والمستويات مرتبة من الأول للثاني فصاعداً
- * - يدعم الاتجاه العمودي للأعمدة المختصرة والأفقي عند زيادة الأعمدة
- * - عند اختيار أعمدة مختصرة (1 - 3 أعمدة)، يعرض البيانات في عمودين متجاورين أو بطاقة متمركزة أنيقة لتجنب الفراغ الزائد
+ * - كل مستوى مستقل دائماً في جدول موحد متناسق (بدون تقسيم لعمودين)
+ * - يتم حساب العرض المتناسب تلقائياً بناءً على الأعمدة المختارة وأطول النصوص بداخلها، وتنضغط الترويسة لتتطابق مع العرض الموحد من أعلى الصفحة إلى أسفلها
  * - يدعم خيار فصل كل مستوى في صفحة مستقلة (افتراضي) مع إظهار الترويسة بداية كل مستوى، أو دمج أكثر من مستوى في الصفحة عند اتساعها
  */
 export async function exportTopPerformersPdf(params: {
@@ -850,6 +890,7 @@ export async function exportTopPerformersPdf(params: {
   topCount: number | 'all';
   sortMode: TopReportSortMode;
   pageBreakMode?: TopReportPageBreakMode;
+  textAlignMode?: ReportTextAlignMode;
   getEvaluatorName?: (evaluatorId: number, fallbackName?: string) => string;
   onProgress?: (msg: string) => void;
 }) {
@@ -860,18 +901,32 @@ export async function exportTopPerformersPdf(params: {
     topCount,
     sortMode,
     pageBreakMode = 'separate_per_level',
+    textAlignMode = DEFAULT_REPORT_TEXT_ALIGN,
     getEvaluatorName,
     onProgress,
   } = params;
 
   const colDefs = getOrderedColumnDefs(selectedColumns);
-  const hasUltraWideCol = colDefs.some(
-    d => d.key === 'evaluatorScores' || d.key === 'juzsOrSurahs'
-  );
-  const isDualColumnCapable = colDefs.length <= 3 && !hasUltraWideCol;
-  const isLandscape = colDefs.length > 6;
+  const preMeasure = computeTopReportUnifiedLayout({
+    colDefs,
+    sections,
+    maxContentWidthPx: 1384,
+    getEvaluatorName,
+  });
+
+  const isLandscape =
+    colDefs.length > 6 || (colDefs.length >= 5 && preMeasure.estimatedRawWidthPx > 960);
   const orientation = isLandscape ? 'landscape' : 'portrait';
   const sheetWidthPx = isLandscape ? 1420 : 1040;
+  const maxContentWidthPx = sheetWidthPx - 36;
+  const { colWeightsPct, unifiedWidthPx } = computeTopReportUnifiedLayout({
+    colDefs,
+    sections,
+    maxContentWidthPx,
+    getEvaluatorName,
+  });
+  const isTightHeader = unifiedWidthPx <= 640;
+
   const maxRowsFirstOfficialPage = isLandscape ? 16 : 19;
   const maxRowsRegularPage = isLandscape ? 20 : 24;
 
@@ -891,7 +946,48 @@ export async function exportTopPerformersPdf(params: {
   const crestBannerHtml = buildOfficialCrestsBannerHtml({
     variant: isLandscape ? 'landscape' : 'portrait',
     crestDataUrls,
+    containerWidthPx: unifiedWidthPx,
   });
+
+  const hasUltraWidePdfCol = colDefs.some(
+    d => d.key === 'evaluatorScores' || d.key === 'juzsOrSurahs'
+  );
+  const boostTypographyGlobal = colDefs.length <= 5 && !hasUltraWidePdfCol;
+  const sectionBlockWidthsMap = new Map<
+    number,
+    Partial<Record<TopReportColumnKey, number>>
+  >();
+  if (textAlignMode === 'center_right') {
+    sections.forEach(sec => {
+      const widthsForSec: Partial<Record<TopReportColumnKey, number>> = {};
+      colDefs.forEach((d, cIdx) => {
+        if (d.pdfAlign !== 'right') return;
+        const pct =
+          colDefs.length === 1 ? 100 : colWeightsPct[cIdx] ?? 100 / Math.max(1, colDefs.length);
+        const colAvailablePx = Math.max(80, Math.round((unifiedWidthPx * pct) / 100) - 24);
+        const fontPx =
+          d.key === 'name'
+            ? boostTypographyGlobal
+              ? 13
+              : 11.5
+            : d.key === 'level'
+            ? 11
+            : boostTypographyGlobal
+            ? 12.5
+            : 11;
+        const vals = sec.rows.map((r, rIdx) =>
+          getTopReportCellValue(r, d.key, rIdx, getEvaluatorName)
+        );
+        widthsForSec[d.key] = measureTextBlockWidthPx(vals, {
+          fontSizePx: fontPx,
+          isBold: true,
+          maxWidthPx: colAvailablePx,
+          paddingPx: 6,
+        });
+      });
+      sectionBlockWidthsMap.set(Number(sec.level.id), widthsForSec);
+    });
+  }
 
   type PageBlock = {
     section: TopLevelSection;
@@ -917,8 +1013,7 @@ export async function exportTopPerformersPdf(params: {
         const capacity = isLevelFirstPage ? maxRowsFirstOfficialPage : maxRowsRegularPage;
         const headerWeight = 2;
         const visualSlots = Math.max(1, capacity - headerWeight);
-        const maxStudentsHere = isDualColumnCapable ? visualSlots * 2 : visualSlots;
-        const takeCount = Math.max(1, Math.min(sec.rows.length - offset, maxStudentsHere));
+        const takeCount = Math.max(1, Math.min(sec.rows.length - offset, visualSlots));
 
         pages.push({
           blocks: [
@@ -965,20 +1060,17 @@ export async function exportTopPerformersPdf(params: {
         }
 
         const safeVisualSlots = Math.max(1, availableVisualRows);
-        const maxStudentsHere = isDualColumnCapable ? safeVisualSlots * 2 : safeVisualSlots;
         const takeCount = Math.max(
           1,
-          Math.min(sec.rows.length - offset, maxStudentsHere)
+          Math.min(sec.rows.length - offset, safeVisualSlots)
         );
-        const consumedVisualRows =
-          isDualColumnCapable && takeCount >= 2 ? Math.ceil(takeCount / 2) : takeCount;
 
         currentBlocks.push({
           section: sec,
           rowsSlice: sec.rows.slice(offset, offset + takeCount),
           startRowIndex: offset,
         });
-        currentWeight += headerWeight + consumedVisualRows;
+        currentWeight += headerWeight + takeCount;
         offset += takeCount;
 
         if (
@@ -1004,8 +1096,12 @@ export async function exportTopPerformersPdf(params: {
               buildTopLevelSectionHtml({
                 section: b.section,
                 colDefs,
+                colWeightsPct,
                 rowsSlice: b.rowsSlice,
                 startRowIndex: b.startRowIndex,
+                unifiedWidthPx,
+                textAlignMode,
+                colBlockWidths: sectionBlockWidthsMap.get(Number(b.section.level.id)),
                 compName: comp.name,
                 seasonText: comp.seasonText,
                 showCompactOfficialBar: !showFullOfficialHeader || blocks.length > 1,
@@ -1016,19 +1112,19 @@ export async function exportTopPerformersPdf(params: {
 
     const titleBannerHtml = showFullOfficialHeader
       ? `
-        <div style="background:linear-gradient(270deg,#09152C,#132A52,#09152C);color:#FFFFFF;padding:10px 18px;border-bottom:2px solid #D4AF37;display:flex;align-items:center;justify-content:space-between;gap:12px;">
-          <div>
-            <div style="font-weight:900;font-size:14px;color:#FDE68A;">${escapeHtml(comp.seasonText || 'الموسم الثالث عشر - لعام 1447 هـ / 2026 م')}</div>
-            <div style="font-weight:800;font-size:12px;color:#E2E8F0;margin-top:2px;">${escapeHtml(comp.name)}${levelHeadingForBanner ? ` — ${escapeHtml(levelHeadingForBanner)}` : ''}</div>
+        <div style="background:linear-gradient(270deg,#09152C,#132A52,#09152C);color:#FFFFFF;padding:${isTightHeader ? '8px 12px' : '10px 18px'};border-bottom:2px solid #D4AF37;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;">
+          <div style="min-width:0;">
+            <div style="font-weight:900;font-size:${isTightHeader ? '12px' : '14px'};color:#FDE68A;">${escapeHtml(comp.seasonText || 'الموسم الثالث عشر - لعام 1447 هـ / 2026 م')}</div>
+            <div style="font-weight:800;font-size:${isTightHeader ? '10.5px' : '12px'};color:#E2E8F0;margin-top:2px;line-height:1.35;">${escapeHtml(comp.name)}${levelHeadingForBanner ? ` — ${escapeHtml(levelHeadingForBanner)}` : ''}</div>
           </div>
-          <div style="text-align:left;">
-            <div style="font-weight:900;font-size:14px;color:#FFFFFF;">تقرير ${escapeHtml(topLabel)}</div>
-            <div style="font-size:10.5px;font-weight:700;color:#FDE68A;margin-top:2px;">الترتيب: ${escapeHtml(sortLabel)} • الإجمالي: ${totalShown}</div>
+          <div style="text-align:${isTightHeader ? 'right' : 'left'};">
+            <div style="font-weight:900;font-size:${isTightHeader ? '12px' : '14px'};color:#FFFFFF;">تقرير ${escapeHtml(topLabel)}</div>
+            <div style="font-size:${isTightHeader ? '9.5px' : '10.5px'};font-weight:700;color:#FDE68A;margin-top:2px;">الترتيب: ${escapeHtml(sortLabel)} • الإجمالي: ${totalShown}</div>
           </div>
         </div>
       `
       : `
-        <div style="background:#09152C;color:#FDE68A;padding:7px 16px;border-bottom:2px solid #D4AF37;display:flex;align-items:center;justify-content:space-between;font-size:11.5px;font-weight:900;">
+        <div style="background:#09152C;color:#FDE68A;padding:${isTightHeader ? '6px 12px' : '7px 16px'};border-bottom:2px solid #D4AF37;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;font-size:${isTightHeader ? '10.5px' : '11.5px'};font-weight:900;">
           <span>${escapeHtml(comp.name)}${levelHeadingForBanner ? ` — ${escapeHtml(levelHeadingForBanner)} (تابع)` : ` — تقرير ${escapeHtml(topLabel)}`}</span>
           <span style="color:#E2E8F0;">${escapeHtml(sortLabel)}</span>
         </div>
@@ -1036,14 +1132,16 @@ export async function exportTopPerformersPdf(params: {
 
     return `
       <div class="pdf-top-sheet" dir="rtl" style="width:${sheetWidthPx}px;background:#FFFFFF;padding:14px 18px;box-sizing:border-box;font-family:'Tajawal','Cairo',sans-serif;direction:rtl;">
-        <div style="border-radius:10px;overflow:hidden;border:1.5px solid #D4AF37;margin-bottom:12px;">
-          ${showFullOfficialHeader ? crestBannerHtml : ''}
-          ${titleBannerHtml}
-        </div>
-        ${sectionsHtml}
-        <div style="margin-top:8px;padding-top:6px;border-top:1px solid #CBD5E1;display:flex;align-items:center;justify-content:space-between;font-size:10px;font-weight:800;color:#475569;">
-          <span>تاريخ الإصدار: ${escapeHtml(issueDateStr)}</span>
-          <span>صفحة ${pageIdx + 1} من ${totalPages}</span>
+        <div style="width:${unifiedWidthPx}px;max-width:100%;margin:0 auto;">
+          <div style="border-radius:10px;overflow:hidden;border:1.5px solid #D4AF37;margin-bottom:12px;">
+            ${showFullOfficialHeader ? crestBannerHtml : ''}
+            ${titleBannerHtml}
+          </div>
+          ${sectionsHtml}
+          <div style="margin-top:8px;padding-top:6px;border-top:1px solid #CBD5E1;display:flex;align-items:center;justify-content:space-between;font-size:10px;font-weight:800;color:#475569;">
+            <span>تاريخ الإصدار: ${escapeHtml(issueDateStr)}</span>
+            <span>صفحة ${pageIdx + 1} من ${totalPages}</span>
+          </div>
         </div>
       </div>
     `;

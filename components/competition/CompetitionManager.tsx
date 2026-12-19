@@ -73,6 +73,13 @@ import TableColumnSelector, {
   ReportTableColumnKey,
   mapTableColsToTopReportCols,
 } from './TableColumnSelector';
+import ReportTextAlignSelector, { AlignedTextCell } from './ReportTextAlignSelector';
+import {
+  ReportTextAlignMode,
+  loadSavedReportTextAlignMode,
+  measureTextBlockWidthPx,
+  saveReportTextAlignMode,
+} from '../../utils/textAlignUtils';
 import { reconcileEvaluationForCompetition } from '../../utils/cloudMergeCore';
 import { ensureLiveShareConfig, generateLiveShareToken } from '../../utils/liveShareUrl';
 import DhahirahCommitteeRestoreCard from './DhahirahCommitteeRestoreCard';
@@ -10232,12 +10239,14 @@ export function OfficialReportHeader({
   reportTitle,
   reportSubtitle,
   metaStats,
+  compact = false,
 }: {
   seasonText?: string;
   compName?: string;
   reportTitle?: string;
   reportSubtitle?: string;
   metaStats?: { label: string; value: string | number }[];
+  compact?: boolean;
 }) {
   const issueDateStr = new Date().toLocaleDateString('ar-OM', {
     year: 'numeric',
@@ -10253,11 +10262,17 @@ export function OfficialReportHeader({
         wordSpacing: 'normal',
         fontFamily: "'Tajawal', 'Cairo', 'Amiri', sans-serif",
       }}
-      className="w-full bg-white text-slate-900 rounded-3xl overflow-hidden border-2 border-amber-400/90 shadow-lg mb-6 print:shadow-none print:mb-4"
+      className={`w-full bg-white text-slate-900 rounded-3xl overflow-hidden border-2 border-amber-400/90 shadow-lg ${
+        compact ? 'mb-4' : 'mb-6'
+      } print:shadow-none print:mb-4`}
     >
       {/* الشريط الزخرفي الملكي العلوي */}
-      <div className="h-3.5 w-full bg-gradient-to-r from-[#09152C] via-[#D4AF37] to-[#09152C] flex items-center justify-between overflow-hidden px-2">
-        {Array.from({ length: 32 }).map((_, i) => (
+      <div
+        className={`${
+          compact ? 'h-2.5' : 'h-3.5'
+        } w-full bg-gradient-to-r from-[#09152C] via-[#D4AF37] to-[#09152C] flex items-center justify-between overflow-hidden px-2`}
+      >
+        {Array.from({ length: compact ? 20 : 32 }).map((_, i) => (
           <div
             key={i}
             className="w-2 h-2 bg-amber-100/80 rotate-45 shrink-0"
@@ -10266,20 +10281,35 @@ export function OfficialReportHeader({
       </div>
 
       {/* الترويسة الرسمية المفصولة: الشعار اليمين أقصى اليمين • شعار واسم المسابقة في الوسط • الشعار اليسار أقصى اليسار */}
-      <OfficialBannerCrestsBand className="border-b-2 border-amber-300/80" />
+      <OfficialBannerCrestsBand
+        compact={compact}
+        className="border-b-2 border-amber-300/80"
+      />
 
       {/* شريط نص الموسم واسم المسابقة تحت الديباجة مباشرة */}
-      <div className="bg-gradient-to-l from-[#09152C] via-[#132A52] to-[#09152C] text-white py-3 px-4 sm:px-6 border-b border-amber-400/50">
+      <div
+        className={`bg-gradient-to-l from-[#09152C] via-[#132A52] to-[#09152C] text-white ${
+          compact ? 'py-2 px-3 sm:px-4' : 'py-3 px-4 sm:px-6'
+        } border-b border-amber-400/50`}
+      >
         <div className="flex flex-col items-center justify-center text-center space-y-1">
-          <div className="inline-flex items-center justify-center gap-2 text-amber-300 font-black text-sm sm:text-base md:text-lg">
-            <Sparkles size={16} className="text-amber-400 shrink-0" />
+          <div
+            className={`inline-flex items-center justify-center gap-2 text-amber-300 font-black ${
+              compact ? 'text-xs sm:text-sm' : 'text-sm sm:text-base md:text-lg'
+            }`}
+          >
+            <Sparkles size={compact ? 14 : 16} className="text-amber-400 shrink-0" />
             <span>
               {seasonText || 'الموسم الثالث عشر - لعام 1447 هـ / 2026 م'}
             </span>
-            <Sparkles size={16} className="text-amber-400 shrink-0" />
+            <Sparkles size={compact ? 14 : 16} className="text-amber-400 shrink-0" />
           </div>
           {compName && (
-            <div className="text-xs sm:text-sm font-extrabold text-amber-100/95">
+            <div
+              className={`${
+                compact ? 'text-[11px] sm:text-xs' : 'text-xs sm:text-sm'
+              } font-extrabold text-amber-100/95`}
+            >
               {compName}
             </div>
           )}
@@ -10288,27 +10318,39 @@ export function OfficialReportHeader({
 
       {/* شريط عنوان التقرير الرسمي والملخص الإحصائي */}
       {(reportTitle || (metaStats && metaStats.length > 0)) && (
-        <div className="bg-gradient-to-b from-amber-50/90 to-white px-4 py-3.5 sm:px-6 sm:py-4 flex flex-col md:flex-row items-center justify-between gap-3 border-t border-amber-200/70">
-          <div className="text-center md:text-right">
+        <div
+          className={`bg-gradient-to-b from-amber-50/90 to-white ${
+            compact
+              ? 'px-3 py-2.5 sm:px-4 sm:py-3 flex flex-col items-center justify-between gap-2.5'
+              : 'px-4 py-3.5 sm:px-6 sm:py-4 flex flex-col md:flex-row items-center justify-between gap-3'
+          } border-t border-amber-200/70`}
+        >
+          <div className={compact ? 'text-center' : 'text-center md:text-right'}>
             {reportTitle && (
-              <h3 className="text-base sm:text-xl font-black text-[#09152C] flex items-center justify-center md:justify-start gap-2">
+              <h3
+                className={`${
+                  compact ? 'text-sm sm:text-base justify-center' : 'text-base sm:text-xl justify-center md:justify-start'
+                } font-black text-[#09152C] flex items-center gap-2`}
+              >
                 <span className="w-2.5 h-2.5 rounded-full bg-amber-500 shrink-0" />
                 <span>{reportTitle}</span>
               </h3>
             )}
             {reportSubtitle && (
-              <p className="text-xs font-bold text-slate-600 mt-0.5">
+              <p className="text-[11px] sm:text-xs font-bold text-slate-600 mt-0.5">
                 {reportSubtitle}
               </p>
             )}
           </div>
 
-          <div className="flex flex-wrap items-center justify-center gap-2">
+          <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2">
             {metaStats &&
               metaStats.map((st, idx) => (
                 <div
                   key={idx}
-                  className="px-3 py-1.5 rounded-xl bg-white border border-amber-300/80 shadow-2xs text-center min-w-[92px]"
+                  className={`${
+                    compact ? 'px-2.5 py-1 min-w-[78px]' : 'px-3 py-1.5 min-w-[92px]'
+                  } rounded-xl bg-white border border-amber-300/80 shadow-2xs text-center`}
                 >
                   <span className="block text-[10px] font-bold text-slate-500">
                     {st.label}
@@ -10318,7 +10360,11 @@ export function OfficialReportHeader({
                   </span>
                 </div>
               ))}
-            <div className="px-3 py-1.5 rounded-xl bg-[#09152C] text-amber-300 text-center min-w-[110px]">
+            <div
+              className={`${
+                compact ? 'px-2.5 py-1 min-w-[96px]' : 'px-3 py-1.5 min-w-[110px]'
+              } rounded-xl bg-[#09152C] text-amber-300 text-center`}
+            >
               <span className="block text-[10px] font-bold text-amber-100/80">
                 تاريخ التقرير
               </span>
@@ -10452,6 +10498,15 @@ function CompetitionReports({
   const [levelPageBreakMode, setLevelPageBreakMode] = useState<
     'separate_per_level' | 'fit_multiple'
   >('separate_per_level');
+  const [reportTextAlignMode, setReportTextAlignMode] = useState<ReportTextAlignMode>(
+    () => loadSavedReportTextAlignMode()
+  );
+  const handleReportTextAlignChange = (next: ReportTextAlignMode) => {
+    setReportTextAlignMode(next);
+    saveReportTextAlignMode(next);
+  };
+  const textColAlignClass =
+    reportTextAlignMode === 'right' ? 'text-right' : 'text-center';
   const [showTopPerformersExportModal, setShowTopPerformersExportModal] =
     useState(false);
   const [topModalPresetSource, setTopModalPresetSource] = useState<
@@ -11487,6 +11542,7 @@ function CompetitionReports({
           levelSectionsOverride,
           visibleColumns: visibleTableColumns,
           pageBreakMode: levelPageBreakMode,
+          textAlignMode: reportTextAlignMode,
           wilayatOptions: filterOptionsMap.wilayats,
           genderOptions: filterOptionsMap.genders,
           getEvaluatorName,
@@ -13035,6 +13091,13 @@ function CompetitionReports({
           </div>
         </div>
 
+        {/* خيار محاذاة النصوص والأسماء داخل الأعمدة (يطبق على جميع التقارير) */}
+        <ReportTextAlignSelector
+          value={reportTextAlignMode}
+          onChange={handleReportTextAlignChange}
+          label="محاذاة النصوص والأسماء داخل الأعمدة (يطبق على جميع التقارير):"
+        />
+
         {tableTopNMode === 'custom' && (
           <div className="px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px] sm:text-xs font-black text-emerald-900 dark:text-emerald-200 flex flex-wrap items-center justify-between gap-2">
             <span>
@@ -13052,7 +13115,42 @@ function CompetitionReports({
       </div>
 
       {/* ================ 1. تبويب تقرير النتائج المتوفرة وترتيب الأوائل ================ */}
-      {reportSubTab === 'rankings' && (
+      {reportSubTab === 'rankings' && (() => {
+        const visSetRank = new Set<ReportTableColumnKey>(visibleTableColumns);
+        const hasWideRankCol =
+          visSetRank.has('segmentAverages') ||
+          visSetRank.has('evaluatorScores') ||
+          visSetRank.has('juzsOrSurahs');
+        const rankColsActiveCount = (
+          [
+            'rankInLevel',
+            'requestNumber',
+            'name',
+            'civilId',
+            'phone',
+            'wilayat',
+            'gender',
+            'juzsOrSurahs',
+            'evalDate',
+            'maxScore',
+            'deductions',
+            'averageScore',
+            'percentage',
+            'grade',
+          ] as ReportTableColumnKey[]
+        ).filter(k => visSetRank.has(k)).length;
+        const isRankCompact = !hasWideRankCol && rankColsActiveCount <= 4;
+        const rankWrapperClass =
+          hasWideRankCol || rankColsActiveCount >= 6
+            ? 'w-full'
+            : rankColsActiveCount <= 2
+            ? 'w-full max-w-[600px] mx-auto'
+            : rankColsActiveCount <= 4
+            ? 'w-full max-w-2xl mx-auto'
+            : 'w-full max-w-4xl mx-auto';
+        const isNarrowRankPodium = !hasWideRankCol && rankColsActiveCount <= 2;
+
+        return (
         <div
           id="official-report-rankings-container"
           dir="rtl"
@@ -13060,16 +13158,19 @@ function CompetitionReports({
             letterSpacing: '0px',
             fontFamily: "'Tajawal', 'Cairo', 'Amiri', sans-serif",
           }}
-          className="bg-white dark:bg-slate-900 p-4 sm:p-7 rounded-3xl border-2 border-amber-300/80 dark:border-slate-800 shadow-xl space-y-6"
+          className="bg-white dark:bg-slate-900 p-4 sm:p-7 rounded-3xl border-2 border-amber-300/80 dark:border-slate-800 shadow-xl space-y-6 print:border-none print:p-0 print:shadow-none"
         >
           {/* الديباجة الرسمية ونص الموسم */}
-          <OfficialReportHeader
-            seasonText={comp.seasonText}
-            compName={comp.name}
-            reportTitle="التقرير الرسمي للنتائج المتوفرة وترتيب الأوائل"
-            reportSubtitle="بيان رسمي بنتائج المتسابقين المرصودة وتفصيل درجات المقاطع ومراكز التفوق المعتمدة"
-            metaStats={reportHeaderStats}
-          />
+          <div className={rankWrapperClass}>
+            <OfficialReportHeader
+              compact={isRankCompact}
+              seasonText={comp.seasonText}
+              compName={comp.name}
+              reportTitle="التقرير الرسمي للنتائج المتوفرة وترتيب الأوائل"
+              reportSubtitle="بيان رسمي بنتائج المتسابقين المرصودة وتفصيل درجات المقاطع ومراكز التفوق المعتمدة"
+              metaStats={reportHeaderStats}
+            />
+          </div>
 
           {/* شريط التحكم في المستوى وإظهار النتائج المتوفرة (لا يظهر في الطباعة) */}
           <div className="flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-3 bg-slate-50 dark:bg-slate-800/70 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 no-print">
@@ -13130,7 +13231,9 @@ function CompetitionReports({
                   exportToPdf(
                     'official-report-rankings-container',
                     `تقرير_نتائج_وأوائل_${comp.name}`,
-                    true
+                    visibleTableColumns.length > 5 ||
+                      visibleTableColumns.includes('segmentAverages') ||
+                      visibleTableColumns.includes('evaluatorScores')
                   )
                 }
                 className="min-h-[44px] sm:min-h-[38px] px-3 py-1.5 rounded-xl bg-[#09152C] hover:bg-[#163363] text-amber-300 font-black text-xs flex items-center gap-1.5 cursor-pointer"
@@ -13142,7 +13245,7 @@ function CompetitionReports({
           </div>
 
           {/* أولاً: ملخص النتائج المتوفرة حسب كل مستوى (منصة التتويج + جدول المستوى ذي الحقول المتعددة) */}
-          <div className="space-y-7">
+          <div className={`${rankWrapperClass} space-y-7`}>
             {(() => {
               const targetLevels = (comp.levels || []).filter(l => {
                 if (
@@ -13304,6 +13407,7 @@ function CompetitionReports({
                   >
                     {shouldStartNewPage && (
                       <OfficialReportHeader
+                        compact={isRankCompact}
                         seasonText={comp.seasonText}
                         compName={comp.name}
                         reportTitle={`التقرير الرسمي للنتائج وترتيب الأوائل — ${lvl.name}`}
@@ -13367,7 +13471,11 @@ function CompetitionReports({
                                 لوحة شرف المراكز الأولى في {lvl.name}
                               </h5>
                             </div>
-                            <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+                            <div
+                              className={`grid grid-cols-1 ${
+                                isNarrowRankPodium ? '' : 'md:grid-cols-3'
+                              } gap-3.5`}
+                            >
                               {levelWinners.slice(0, 3).map((w, wIdx) => {
                                 const cardStyles =
                                   wIdx === 0
@@ -13483,23 +13591,26 @@ function CompetitionReports({
                                 gParticipantCount +
                                 gEvalCount +
                                 gSummaryCount;
-                              const hasWideRankCol =
-                                isCol('segmentAverages') ||
-                                isCol('evaluatorScores') ||
-                                isCol('juzsOrSurahs');
                               const isCompactRankCols =
-                                rankingsTotalCols <= 3 && !hasWideRankCol;
-                              const useDualRankings =
-                                isCompactRankCols && rowsToShow.length >= 2;
-                              const useCenteredRankings =
-                                !useDualRankings &&
-                                rankingsTotalCols <= 4 &&
-                                !hasWideRankCol;
-                              const centerLoneRankCol = rankingsTotalCols === 1;
+                                rankingsTotalCols <= 4 && !hasWideRankCol;
+                              const rankBlockWidths =
+                                reportTextAlignMode === 'center_right'
+                                  ? {
+                                      name: measureTextBlockWidthPx(
+                                        rowsToShow.map(x => x.participant.name),
+                                        { fontSizePx: 14, isBold: true, maxWidthPx: 460 }
+                                      ),
+                                      juzsOrSurahs: measureTextBlockWidthPx(
+                                        rowsToShow.map(
+                                          x => x.participant.juzsOrSurahs || lvl.juzsOrSurahs
+                                        ),
+                                        { fontSizePx: 12, isBold: true, maxWidthPx: 320 }
+                                      ),
+                                    }
+                                  : undefined;
 
                               const renderRankingsTable = (
                                 rowsSlice: typeof rowsToShow,
-                                fillerCount = 0,
                                 includeFooter = true
                               ) => (
                               <table
@@ -13554,7 +13665,7 @@ function CompetitionReports({
                                       <th
                                         className={`p-2.5 border-l border-white/15 ${
                                           isCompactRankCols ? '' : 'min-w-[145px]'
-                                        } ${centerLoneRankCol ? 'text-center' : ''}`}
+                                        } ${textColAlignClass}`}
                                       >
                                         الاسم الكامل
                                       </th>
@@ -13580,7 +13691,7 @@ function CompetitionReports({
                                       </th>
                                     )}
                                     {isCol('juzsOrSurahs') && (
-                                      <th className="p-2.5 border-l border-white/15 min-w-[100px]">
+                                      <th className={`p-2.5 border-l border-white/15 min-w-[100px] ${textColAlignClass}`}>
                                         المقرر / الأجزاء
                                       </th>
                                     )}
@@ -13597,7 +13708,7 @@ function CompetitionReports({
                                         )
                                       )}
                                     {isCol('evaluatorScores') && (
-                                      <th className="p-2.5 border-l border-white/15 min-w-[155px] bg-[#1D3F7A]">
+                                      <th className={`p-2.5 border-l border-white/15 min-w-[155px] bg-[#1D3F7A] ${textColAlignClass}`}>
                                         درجات المقيمين
                                       </th>
                                     )}
@@ -13688,11 +13799,14 @@ function CompetitionReports({
 
                                         {isCol('name') && (
                                           <td
-                                            className={`p-2.5 font-black text-slate-900 dark:text-white text-xs sm:text-sm border-l border-slate-200 dark:border-slate-800 ${
-                                              centerLoneRankCol ? 'text-center' : ''
-                                            }`}
+                                            className={`p-2.5 font-black text-slate-900 dark:text-white text-xs sm:text-sm border-l border-slate-200 dark:border-slate-800 ${textColAlignClass}`}
                                           >
-                                            {w.participant.name}
+                                            <AlignedTextCell
+                                              mode={reportTextAlignMode}
+                                              blockWidthPx={rankBlockWidths?.name}
+                                            >
+                                              {w.participant.name}
+                                            </AlignedTextCell>
                                           </td>
                                         )}
 
@@ -13725,9 +13839,14 @@ function CompetitionReports({
                                         )}
 
                                         {isCol('juzsOrSurahs') && (
-                                          <td className="p-2.5 text-xs text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800">
-                                            {w.participant.juzsOrSurahs ||
-                                              lvl.juzsOrSurahs}
+                                          <td className={`p-2.5 text-xs text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800 ${textColAlignClass}`}>
+                                            <AlignedTextCell
+                                              mode={reportTextAlignMode}
+                                              blockWidthPx={rankBlockWidths?.juzsOrSurahs}
+                                            >
+                                              {w.participant.juzsOrSurahs ||
+                                                lvl.juzsOrSurahs}
+                                            </AlignedTextCell>
                                           </td>
                                         )}
 
@@ -13858,20 +13977,6 @@ function CompetitionReports({
                                       </tr>
                                     );
                                   })}
-                                  {fillerCount > 0 &&
-                                    Array.from({ length: fillerCount }).map((_, fIdx) => (
-                                      <tr
-                                        key={`rank-filler-${fIdx}`}
-                                        className="bg-slate-50/50 dark:bg-slate-900/40"
-                                      >
-                                        <td
-                                          colSpan={rankingsTotalCols}
-                                          className="p-2.5 text-center text-transparent select-none"
-                                        >
-                                          —
-                                        </td>
-                                      </tr>
-                                    ))}
                                 </tbody>
                                 {includeFooter && levelWinners.length > 0 && gSummaryCount > 0 && (
                                   <tfoot>
@@ -13922,71 +14027,9 @@ function CompetitionReports({
                               </table>
                               );
 
-                              if (useDualRankings) {
-                                const mid = Math.ceil(rowsToShow.length / 2);
-                                const rightRows = rowsToShow.slice(0, mid);
-                                const leftRows = rowsToShow.slice(mid);
-                                const fillerCount = Math.max(0, rightRows.length - leftRows.length);
-                                return (
-                                  <div className="border-2 border-[#09152C]/25 dark:border-slate-700 rounded-2xl overflow-hidden bg-white dark:bg-slate-900 shadow-2xs">
-                                    <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x md:divide-x-reverse divide-[#09152C]/30 dark:divide-slate-700">
-                                      <div className="min-w-0">
-                                        {renderRankingsTable(rightRows, 0, false)}
-                                      </div>
-                                      <div className="min-w-0">
-                                        {renderRankingsTable(leftRows, fillerCount, false)}
-                                      </div>
-                                    </div>
-                                    {levelWinners.length > 0 && gSummaryCount > 0 && (
-                                      <div className="px-4 py-2.5 bg-slate-100 dark:bg-slate-800/90 border-t-2 border-[#09152C]/30 flex flex-wrap items-center justify-between gap-2 font-black text-xs text-slate-900 dark:text-amber-200">
-                                        <span>
-                                          خلاصة متوسط أداء الحافظين في {lvl.name} ({levelWinners.length} متسابق):
-                                        </span>
-                                        <div className="flex flex-wrap items-center gap-3 tabular-nums">
-                                          {isCol('maxScore') && <span>العظمى: {lvl.maxScore}</span>}
-                                          {isCol('deductions') && avgLevelScore !== null && (
-                                            <span className="text-red-700 dark:text-red-400">
-                                              متوسط الخصم: {Number((lvl.maxScore - avgLevelScore).toFixed(2))}
-                                            </span>
-                                          )}
-                                          {isCol('averageScore') && avgLevelScore !== null && (
-                                            <span className="px-2.5 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-950/50 text-[#09152C] dark:text-amber-300">
-                                              المتوسط النهائي: {avgLevelScore}
-                                            </span>
-                                          )}
-                                          {isCol('percentage') && avgLevelPercent !== null && (
-                                            <span className="text-emerald-800 dark:text-emerald-300">
-                                              النسبة: {avgLevelPercent}%
-                                            </span>
-                                          )}
-                                        </div>
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              }
-
-                              if (useCenteredRankings) {
-                                return (
-                                  <div className="p-3 sm:p-5 bg-slate-50/75 dark:bg-slate-800/30 border-2 border-[#09152C]/25 dark:border-slate-700 rounded-2xl overflow-x-auto">
-                                    <div
-                                      className={`w-full ${
-                                        rankingsTotalCols === 1
-                                          ? 'max-w-lg'
-                                          : rankingsTotalCols === 2
-                                          ? 'max-w-xl'
-                                          : 'max-w-2xl'
-                                      } mx-auto rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xs`}
-                                    >
-                                      {renderRankingsTable(rowsToShow, 0, true)}
-                                    </div>
-                                  </div>
-                                );
-                              }
-
                               return (
                                 <div className="overflow-x-auto border-2 border-[#09152C]/25 dark:border-slate-700 rounded-2xl bg-white dark:bg-slate-900 shadow-2xs">
-                                  {renderRankingsTable(rowsToShow, 0, true)}
+                                  {renderRankingsTable(rowsToShow, true)}
                                 </div>
                               );
                             })()}
@@ -14005,13 +14048,13 @@ function CompetitionReports({
           </div>
 
           {/* خانة الاعتماد والتوقيعات الرسمية في أسفل التقرير */}
-          <div className="pdf-avoid-break pt-8 mt-8 border-t-2 border-amber-400/60 grid grid-cols-3 gap-4 text-center text-xs sm:text-sm font-black text-slate-900 dark:text-slate-200">
+          <div className={`${rankWrapperClass} pdf-avoid-break pt-8 mt-8 border-t-2 border-amber-400/60 grid grid-cols-3 gap-3 sm:gap-4 text-center text-xs sm:text-sm font-black text-slate-900 dark:text-slate-200`}>
             <div className="p-3 rounded-2xl bg-slate-50/80 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700">
               <p className="text-[#09152C] dark:text-amber-300">
                 لجنة التحكيم والتقييم
               </p>
               <p className="mt-8 text-slate-400 font-bold">
-                التوقيع: ..........................
+                التوقيع: ...................
               </p>
             </div>
             <div className="p-3 rounded-2xl bg-slate-50/80 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700">
@@ -14019,7 +14062,7 @@ function CompetitionReports({
                 رئيس لجنة المسابقة
               </p>
               <p className="mt-8 text-slate-400 font-bold">
-                التوقيع: ..........................
+                التوقيع: ...................
               </p>
             </div>
             <div className="p-3 rounded-2xl bg-slate-50/80 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700">
@@ -14027,15 +14070,33 @@ function CompetitionReports({
                 مدير إدارة الأوقاف والشؤون الدينية
               </p>
               <p className="mt-8 text-slate-400 font-bold">
-                التوقيع والختم: ..........................
+                التوقيع: ...................
               </p>
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* ================ 1-ب. تبويب الجدول الشامل المدمج (جميع بيانات المتسابق مدمجة + صفوف مقسمة للمقيمين + خلايا مدمجة للمتوسطات والدرجة النهائية) ================ */}
-      {reportSubTab === 'comprehensive_merged' && (
+      {reportSubTab === 'comprehensive_merged' && (() => {
+        const visSetComp = new Set<ReportTableColumnKey>(visibleTableColumns);
+        const hasWideCompCol =
+          visSetComp.has('evaluatorScores') ||
+          visSetComp.has('segmentAverages') ||
+          visSetComp.has('juzsOrSurahs');
+        const compColsActiveCount = visibleTableColumns.length;
+        const isCompCompact = !hasWideCompCol && compColsActiveCount <= 4;
+        const compWrapperClass =
+          hasWideCompCol || compColsActiveCount >= 6
+            ? 'w-full'
+            : compColsActiveCount <= 2
+            ? 'w-full max-w-[600px] mx-auto'
+            : compColsActiveCount <= 4
+            ? 'w-full max-w-2xl mx-auto'
+            : 'w-full max-w-4xl mx-auto';
+
+        return (
         <div
           id="official-report-comprehensive-merged-container"
           dir="rtl"
@@ -14043,15 +14104,18 @@ function CompetitionReports({
             letterSpacing: '0px',
             fontFamily: "'Tajawal', 'Cairo', 'Amiri', sans-serif",
           }}
-          className="bg-white dark:bg-slate-900 p-4 sm:p-7 rounded-3xl border-2 border-amber-300/80 dark:border-slate-800 shadow-xl space-y-5"
+          className="bg-white dark:bg-slate-900 p-4 sm:p-7 rounded-3xl border-2 border-amber-300/80 dark:border-slate-800 shadow-xl space-y-5 print:border-none print:p-0 print:shadow-none"
         >
-          <OfficialReportHeader
-            seasonText={comp.seasonText}
-            compName={comp.name}
-            reportTitle="التقرير الجدولي الشامل المدمج لجميع المتسابقين والتقييمات"
-            reportSubtitle="سجل شامل موحد لكل متسابق: بيانات المتسابق (خلايا مدمجة) • تقييمات كل مقيم (خلايا مقسمة: كل مقيم في صف) • المتوسطات والدرجة النهائية المعتمدة (خلايا مدمجة)"
-            metaStats={reportHeaderStats}
-          />
+          <div className={compWrapperClass}>
+            <OfficialReportHeader
+              compact={isCompCompact}
+              seasonText={comp.seasonText}
+              compName={comp.name}
+              reportTitle="التقرير الجدولي الشامل المدمج لجميع المتسابقين والتقييمات"
+              reportSubtitle="سجل شامل موحد لكل متسابق: بيانات المتسابق (خلايا مدمجة) • تقييمات كل مقيم (خلايا مقسمة: كل مقيم في صف) • المتوسطات والدرجة النهائية المعتمدة (خلايا مدمجة)"
+              metaStats={reportHeaderStats}
+            />
+          </div>
 
           {/* شريط التحكم والتصدير الخاص بالجدول الشامل المدمج */}
           <div className="flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-3 bg-slate-50 dark:bg-slate-800/70 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 no-print">
@@ -14236,7 +14300,7 @@ function CompetitionReports({
             const sections = buildSections();
 
             return (
-              <div className="space-y-6">
+              <div className={`${compWrapperClass} space-y-6`}>
                 {sections.map((sec, secIdx) => {
                   const maxSegs = Math.max(
                     1,
@@ -14260,6 +14324,43 @@ function CompetitionReports({
                   const totalCols = Math.max(1, g1Count + g2Count + g3Count);
                   const shouldStartNewPage =
                     levelPageBreakMode === 'separate_per_level' && secIdx > 0;
+                  const compBlockWidths =
+                    reportTextAlignMode === 'center_right'
+                      ? {
+                          name: measureTextBlockWidthPx(
+                            sec.rows.map(x => x.participant.name),
+                            { fontSizePx: 12, isBold: true, maxWidthPx: 420 }
+                          ),
+                          level: measureTextBlockWidthPx(
+                            sec.rows.map(x => x.level?.name || '-'),
+                            { fontSizePx: 11.5, isBold: true, maxWidthPx: 340 }
+                          ),
+                          juzsOrSurahs: measureTextBlockWidthPx(
+                            sec.rows.map(x =>
+                              formatJuzsOrSurahsDisplay(
+                                x.participant.juzsOrSurahs || x.level?.juzsOrSurahs || ''
+                              )
+                            ),
+                            { fontSizePx: 10, isBold: true, maxWidthPx: 280 }
+                          ),
+                          evName: measureTextBlockWidthPx(
+                            sec.rows.flatMap(x =>
+                              x.evaluations.length > 0
+                                ? x.evaluations.map(ev =>
+                                    getEvaluatorName(ev.evaluatorId, ev.evaluatorName)
+                                  )
+                                : ['بانتظار التقييم']
+                            ),
+                            { fontSizePx: 11, isBold: true, maxWidthPx: 260 }
+                          ),
+                          evNotes: measureTextBlockWidthPx(
+                            sec.rows.flatMap(x =>
+                              x.evaluations.map(ev => ev?.notes || '-')
+                            ),
+                            { fontSizePx: 10, isBold: false, maxWidthPx: 240 }
+                          ),
+                        }
+                      : undefined;
 
                   return (
                     <div
@@ -14273,6 +14374,7 @@ function CompetitionReports({
                     >
                       {shouldStartNewPage && sec.isSingleLevel && (
                         <OfficialReportHeader
+                          compact={isCompCompact}
                           seasonText={comp.seasonText}
                           compName={comp.name}
                           reportTitle={`التقرير الجدولي الشامل المدمج — ${sec.levelName}`}
@@ -14297,26 +14399,7 @@ function CompetitionReports({
                       )}
 
                       <div className="border-2 border-[#09152C]/40 dark:border-slate-700 rounded-2xl overflow-hidden bg-white dark:bg-slate-900 shadow-md">
-                        <div
-                          className={
-                            totalCols <= 5
-                              ? 'p-3 sm:p-5 bg-slate-50/75 dark:bg-slate-800/30 overflow-x-auto'
-                              : 'overflow-x-auto'
-                          }
-                        >
-                          <div
-                            className={
-                              totalCols <= 5
-                                ? `w-full ${
-                                    totalCols <= 2
-                                      ? 'max-w-lg'
-                                      : totalCols <= 3
-                                      ? 'max-w-2xl'
-                                      : 'max-w-3xl'
-                                  } mx-auto rounded-xl overflow-hidden border border-[#09152C]/30 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xs`
-                                : ''
-                            }
-                          >
+                        <div className="overflow-x-auto">
                           <table
                             className={`w-full text-right ${
                               totalCols <= 4 ? 'text-xs sm:text-[13px]' : 'text-[11px]'
@@ -14374,7 +14457,7 @@ function CompetitionReports({
                                   </th>
                                 )}
                                 {isCol('name') && (
-                                  <th className="p-2 text-right bg-[#1E293B] border-l border-white/15 min-w-[140px]">
+                                  <th className={`p-2 ${textColAlignClass} bg-[#1E293B] border-l border-white/15 min-w-[140px]`}>
                                     الاسم الكامل
                                   </th>
                                 )}
@@ -14399,12 +14482,12 @@ function CompetitionReports({
                                   </th>
                                 )}
                                 {isCol('level') && (
-                                  <th className="p-2 text-right bg-[#1E293B] border-l border-white/15 min-w-[105px]">
+                                  <th className={`p-2 ${textColAlignClass} bg-[#1E293B] border-l border-white/15 min-w-[105px]`}>
                                     مستوى المشاركة
                                   </th>
                                 )}
                                 {isCol('juzsOrSurahs') && (
-                                  <th className="p-2 text-right bg-[#1E293B] border-l border-white/15 min-w-[110px]">
+                                  <th className={`p-2 ${textColAlignClass} bg-[#1E293B] border-l border-white/15 min-w-[110px]`}>
                                     المقرر / الأجزاء
                                   </th>
                                 )}
@@ -14421,7 +14504,7 @@ function CompetitionReports({
 
                                 {/* أعمدة تقييمات كل مقيم المقسمة */}
                                 {showEvalScoresGroup && (
-                                  <th className="p-2 text-right bg-[#1E40AF] border-l border-white/15 min-w-[125px] text-amber-200">
+                                  <th className={`p-2 ${textColAlignClass} bg-[#1E40AF] border-l border-white/15 min-w-[125px] text-amber-200`}>
                                     المقيم المعتمد
                                   </th>
                                 )}
@@ -14450,7 +14533,7 @@ function CompetitionReports({
                                   </th>
                                 )}
                                 {showEvalScoresGroup && (
-                                  <th className="p-2 text-right bg-[#1E40AF] border-l-2 border-amber-400 min-w-[110px]">
+                                  <th className={`p-2 ${textColAlignClass} bg-[#1E40AF] border-l-2 border-amber-400 min-w-[110px]`}>
                                     ملاحظات المقيم
                                   </th>
                                 )}
@@ -14627,9 +14710,14 @@ function CompetitionReports({
                                             {isCol('name') && (
                                               <td
                                                 rowSpan={spanCount}
-                                                className={`p-2.5 text-right align-middle border-l border-slate-300 dark:border-slate-700 font-black text-slate-900 dark:text-white text-xs ${studentMergedBg}`}
+                                                className={`p-2.5 ${textColAlignClass} align-middle border-l border-slate-300 dark:border-slate-700 font-black text-slate-900 dark:text-white text-xs ${studentMergedBg}`}
                                               >
-                                                {r.participant.name}
+                                                <AlignedTextCell
+                                                  mode={reportTextAlignMode}
+                                                  blockWidthPx={compBlockWidths?.name}
+                                                >
+                                                  {r.participant.name}
+                                                </AlignedTextCell>
                                               </td>
                                             )}
                                             {isCol('civilId') && (
@@ -14667,21 +14755,31 @@ function CompetitionReports({
                                             {isCol('level') && (
                                               <td
                                                 rowSpan={spanCount}
-                                                className={`p-2 text-right align-middle border-l border-slate-300 dark:border-slate-700 font-black text-indigo-950 dark:text-indigo-200 ${studentMergedBg}`}
+                                                className={`p-2 ${textColAlignClass} align-middle border-l border-slate-300 dark:border-slate-700 font-black text-indigo-950 dark:text-indigo-200 ${studentMergedBg}`}
                                               >
-                                                {r.level?.name || '-'}
+                                                <AlignedTextCell
+                                                  mode={reportTextAlignMode}
+                                                  blockWidthPx={compBlockWidths?.level}
+                                                >
+                                                  {r.level?.name || '-'}
+                                                </AlignedTextCell>
                                               </td>
                                             )}
                                             {isCol('juzsOrSurahs') && (
                                               <td
                                                 rowSpan={spanCount}
-                                                className={`p-2 text-right align-middle border-l border-slate-300 dark:border-slate-700 font-bold text-emerald-800 dark:text-emerald-300 text-[10px] ${studentMergedBg}`}
+                                                className={`p-2 ${textColAlignClass} align-middle border-l border-slate-300 dark:border-slate-700 font-bold text-emerald-800 dark:text-emerald-300 text-[10px] ${studentMergedBg}`}
                                               >
-                                                {formatJuzsOrSurahsDisplay(
-                                                  r.participant.juzsOrSurahs ||
-                                                    r.level?.juzsOrSurahs ||
-                                                    ''
-                                                )}
+                                                <AlignedTextCell
+                                                  mode={reportTextAlignMode}
+                                                  blockWidthPx={compBlockWidths?.juzsOrSurahs}
+                                                >
+                                                  {formatJuzsOrSurahsDisplay(
+                                                    r.participant.juzsOrSurahs ||
+                                                      r.level?.juzsOrSurahs ||
+                                                      ''
+                                                  )}
+                                                </AlignedTextCell>
                                               </td>
                                             )}
                                             {isCol('registrationDate') && (
@@ -14708,27 +14806,32 @@ function CompetitionReports({
                                         {/* 2. خلايا التقييم المقسمة لكل مقيم */}
                                         {showEvalScoresGroup && (
                                           <td
-                                            className={`p-2 text-right align-middle border-l border-sky-200 dark:border-slate-700 font-black text-blue-950 dark:text-sky-200 ${evRowBg}`}
+                                            className={`p-2 ${textColAlignClass} align-middle border-l border-sky-200 dark:border-slate-700 font-black text-blue-950 dark:text-sky-200 ${evRowBg}`}
                                           >
-                                            {ev ? (
-                                              <div className="flex items-center justify-between gap-1">
-                                                <span>
-                                                  {getEvaluatorName(
-                                                    ev.evaluatorId,
-                                                    ev.evaluatorName
-                                                  )}
-                                                </span>
-                                                {spanCount > 1 && (
-                                                  <span className="px-1.5 py-0.2 rounded bg-blue-900/10 text-[9px] text-blue-900 dark:text-sky-300">
-                                                    مقيم {evIdx + 1}
+                                            <AlignedTextCell
+                                              mode={reportTextAlignMode}
+                                              blockWidthPx={compBlockWidths?.evName}
+                                            >
+                                              {ev ? (
+                                                <div className={`flex items-center ${reportTextAlignMode === 'center' ? 'justify-center' : 'justify-between'} gap-1`}>
+                                                  <span>
+                                                    {getEvaluatorName(
+                                                      ev.evaluatorId,
+                                                      ev.evaluatorName
+                                                    )}
                                                   </span>
-                                                )}
-                                              </div>
-                                            ) : (
-                                              <span className="text-slate-400">
-                                                بانتظار التقييم
-                                              </span>
-                                            )}
+                                                  {spanCount > 1 && (
+                                                    <span className="px-1.5 py-0.2 rounded bg-blue-900/10 text-[9px] text-blue-900 dark:text-sky-300">
+                                                      مقيم {evIdx + 1}
+                                                    </span>
+                                                  )}
+                                                </div>
+                                              ) : (
+                                                <span className="text-slate-400">
+                                                  بانتظار التقييم
+                                                </span>
+                                              )}
+                                            </AlignedTextCell>
                                           </td>
                                         )}
 
@@ -14817,9 +14920,14 @@ function CompetitionReports({
 
                                         {showEvalScoresGroup && (
                                           <td
-                                            className={`p-2 text-right align-middle border-l-2 border-[#09152C] text-[10px] text-slate-600 dark:text-slate-300 ${evRowBg}`}
+                                            className={`p-2 ${textColAlignClass} align-middle border-l-2 border-[#09152C] text-[10px] text-slate-600 dark:text-slate-300 ${evRowBg}`}
                                           >
-                                            {ev?.notes ? ev.notes : '-'}
+                                            <AlignedTextCell
+                                              mode={reportTextAlignMode}
+                                              blockWidthPx={compBlockWidths?.evNotes}
+                                            >
+                                              {ev?.notes ? ev.notes : '-'}
+                                            </AlignedTextCell>
                                           </td>
                                         )}
 
@@ -14990,7 +15098,6 @@ function CompetitionReports({
                               </tbody>
                             )}
                           </table>
-                          </div>
                         </div>
                       </div>
                     </div>
@@ -15001,31 +15108,66 @@ function CompetitionReports({
           })()}
 
           {/* التوقيعات الرسمية */}
-          <div className="pdf-avoid-break pt-8 mt-6 border-t-2 border-amber-400/60 grid grid-cols-3 gap-4 text-center text-xs sm:text-sm font-black text-slate-900 dark:text-slate-200">
+          <div className={`${compWrapperClass} pdf-avoid-break pt-8 mt-6 border-t-2 border-amber-400/60 grid grid-cols-3 gap-3 sm:gap-4 text-center text-xs sm:text-sm font-black text-slate-900 dark:text-slate-200`}>
             <div className="p-3 rounded-2xl bg-slate-50/80 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700">
               <p>لجنة التقييم والتحكيم</p>
               <p className="mt-7 text-slate-400 font-bold">
-                التوقيع: ..........................
+                التوقيع: ...................
               </p>
             </div>
             <div className="p-3 rounded-2xl bg-slate-50/80 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700">
               <p>رئيس لجنة المسابقة</p>
               <p className="mt-7 text-slate-400 font-bold">
-                التوقيع: ..........................
+                التوقيع: ...................
               </p>
             </div>
             <div className="p-3 rounded-2xl bg-slate-50/80 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700">
               <p>يعتمد / مدير الإدارة</p>
               <p className="mt-7 text-slate-400 font-bold">
-                التوقيع والختم: ..........................
+                التوقيع: ...................
               </p>
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* ================ 2. تبويب ملخص التقارير ومتوسط كل متسابق بين المقيمين ================ */}
-      {reportSubTab === 'evaluator_averages' && (
+      {reportSubTab === 'evaluator_averages' && (() => {
+        const visSetEval = new Set<ReportTableColumnKey>(visibleTableColumns);
+        const hasWideEvalAvgCol =
+          visSetEval.has('evaluatorScores') || visSetEval.has('juzsOrSurahs');
+        const evalAvgColsActiveCount = (
+          [
+            'rankInLevel',
+            'overallRank',
+            'requestNumber',
+            'name',
+            'civilId',
+            'phone',
+            'wilayat',
+            'gender',
+            'level',
+            'juzsOrSurahs',
+            'maxScore',
+            'evalDate',
+            'evaluatorsCount',
+            'averageScore',
+            'percentage',
+            'grade',
+          ] as ReportTableColumnKey[]
+        ).filter(k => visSetEval.has(k)).length + (visSetEval.has('evaluatorsCount') ? 3 : 0);
+        const isEvalAvgCompact = !hasWideEvalAvgCol && evalAvgColsActiveCount <= 4;
+        const evalAvgWrapperClass =
+          hasWideEvalAvgCol || evalAvgColsActiveCount >= 6
+            ? 'w-full'
+            : evalAvgColsActiveCount <= 2
+            ? 'w-full max-w-[600px] mx-auto'
+            : evalAvgColsActiveCount <= 4
+            ? 'w-full max-w-2xl mx-auto'
+            : 'w-full max-w-4xl mx-auto';
+
+        return (
         <div
           id="official-report-evaluator-avg-container"
           dir="rtl"
@@ -15033,19 +15175,26 @@ function CompetitionReports({
             letterSpacing: '0px',
             fontFamily: "'Tajawal', 'Cairo', 'Amiri', sans-serif",
           }}
-          className="bg-white dark:bg-slate-900 p-4 sm:p-7 rounded-3xl border-2 border-amber-300/80 dark:border-slate-800 shadow-xl space-y-6"
+          className="bg-white dark:bg-slate-900 p-4 sm:p-7 rounded-3xl border-2 border-amber-300/80 dark:border-slate-800 shadow-xl space-y-6 print:border-none print:p-0 print:shadow-none"
         >
           {/* الديباجة الرسمية ونص الموسم */}
-          <OfficialReportHeader
-            seasonText={comp.seasonText}
-            compName={comp.name}
-            reportTitle="ملخص التقارير ومتوسط درجات المتسابقين بين المقيمين"
-            reportSubtitle="جدول رسمي مقارن لدرجات كل متسابق لدى جميع المقيمين وحساب المتوسط النهائي المعتمد وفارق التقييم"
-            metaStats={reportHeaderStats}
-          />
+          <div className={evalAvgWrapperClass}>
+            <OfficialReportHeader
+              compact={isEvalAvgCompact}
+              seasonText={comp.seasonText}
+              compName={comp.name}
+              reportTitle="ملخص التقارير ومتوسط درجات المتسابقين بين المقيمين"
+              reportSubtitle="جدول رسمي مقارن لدرجات كل متسابق لدى جميع المقيمين وحساب المتوسط النهائي المعتمد وفارق التقييم"
+              metaStats={reportHeaderStats}
+            />
+          </div>
 
           {/* ملخص سريع لمتوسطات المقيمين */}
-          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 md:grid-cols-4 gap-2.5 sm:gap-3">
+          <div
+            className={`${evalAvgWrapperClass} grid grid-cols-1 min-[360px]:grid-cols-2 ${
+              evalAvgColsActiveCount <= 4 && !hasWideEvalAvgCol ? '' : 'md:grid-cols-4'
+            } gap-2.5 sm:gap-3`}
+          >
             <div className="p-3 sm:p-3.5 rounded-2xl bg-amber-50/80 dark:bg-slate-800 border-2 border-amber-200 dark:border-slate-700 flex flex-col justify-between gap-1">
               <span className="text-[11px] font-bold text-amber-900 dark:text-amber-300 block leading-snug">
                 عدد المقيمين في الجدول
@@ -15261,7 +15410,7 @@ function CompetitionReports({
             const sections = buildEvalAvgSections();
 
             return (
-              <div className="space-y-6">
+              <div className={`${evalAvgWrapperClass} space-y-6`}>
                 {sections.map((sec, secIdx) => {
                   const shouldStartNewPage =
                     levelPageBreakMode === 'separate_per_level' && secIdx > 0;
@@ -15278,6 +15427,26 @@ function CompetitionReports({
                         )
                       : null;
 
+                  const evalAvgBlockWidths =
+                    reportTextAlignMode === 'center_right'
+                      ? {
+                          name: measureTextBlockWidthPx(
+                            sec.rows.map(x => x.participant.name),
+                            { fontSizePx: 14, isBold: true, maxWidthPx: 440 }
+                          ),
+                          level: measureTextBlockWidthPx(
+                            sec.rows.map(x => x.level?.name || '-'),
+                            { fontSizePx: 12, isBold: true, maxWidthPx: 340 }
+                          ),
+                          juzsOrSurahs: measureTextBlockWidthPx(
+                            sec.rows.map(
+                              x => x.participant.juzsOrSurahs || x.level?.juzsOrSurahs || '-'
+                            ),
+                            { fontSizePx: 12, isBold: true, maxWidthPx: 320 }
+                          ),
+                        }
+                      : undefined;
+
                   return (
                     <div
                       key={String(sec.levelId)}
@@ -15290,6 +15459,7 @@ function CompetitionReports({
                     >
                       {shouldStartNewPage && sec.isSingleLevel && (
                         <OfficialReportHeader
+                          compact={isEvalAvgCompact}
                           seasonText={comp.seasonText}
                           compName={comp.name}
                           reportTitle={`ملخص التقارير ومتوسط درجات المتسابقين بين المقيمين — ${sec.levelName}`}
@@ -15317,26 +15487,7 @@ function CompetitionReports({
                       )}
 
                       <div className="border-2 border-[#09152C]/25 dark:border-slate-700 rounded-2xl overflow-hidden bg-white dark:bg-slate-900 shadow-sm">
-                        <div
-                          className={
-                            totalCols <= 5
-                              ? 'p-3 sm:p-5 bg-slate-50/75 dark:bg-slate-800/30 overflow-x-auto'
-                              : 'overflow-x-auto'
-                          }
-                        >
-                          <div
-                            className={
-                              totalCols <= 5
-                                ? `w-full ${
-                                    totalCols <= 2
-                                      ? 'max-w-lg'
-                                      : totalCols <= 3
-                                      ? 'max-w-2xl'
-                                      : 'max-w-3xl'
-                                  } mx-auto rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xs`
-                                : ''
-                            }
-                          >
+                        <div className="overflow-x-auto">
                           <table
                             className={`w-full text-right ${
                               totalCols <= 4 ? 'text-xs sm:text-[13px]' : 'text-xs'
@@ -15397,7 +15548,7 @@ function CompetitionReports({
                                   </th>
                                 )}
                                 {isCol('name') && (
-                                  <th className="p-2.5 border-l border-white/15 min-w-[150px]">
+                                  <th className={`p-2.5 border-l border-white/15 min-w-[150px] ${textColAlignClass}`}>
                                     الاسم الكامل
                                   </th>
                                 )}
@@ -15422,12 +15573,12 @@ function CompetitionReports({
                                   </th>
                                 )}
                                 {isCol('level') && (
-                                  <th className="p-2.5 border-l border-white/15 min-w-[115px]">
+                                  <th className={`p-2.5 border-l border-white/15 min-w-[115px] ${textColAlignClass}`}>
                                     مستوى المشاركة
                                   </th>
                                 )}
                                 {isCol('juzsOrSurahs') && (
-                                  <th className="p-2.5 border-l border-white/15 min-w-[115px]">
+                                  <th className={`p-2.5 border-l border-white/15 min-w-[115px] ${textColAlignClass}`}>
                                     المقرر / الأجزاء
                                   </th>
                                 )}
@@ -15555,8 +15706,13 @@ function CompetitionReports({
                                     )}
 
                                     {isCol('name') && (
-                                      <td className="p-2.5 border-l border-slate-200 dark:border-slate-800 font-black text-slate-900 dark:text-white text-xs sm:text-sm">
-                                        {r.participant.name}
+                                      <td className={`p-2.5 border-l border-slate-200 dark:border-slate-800 font-black text-slate-900 dark:text-white text-xs sm:text-sm ${textColAlignClass}`}>
+                                        <AlignedTextCell
+                                          mode={reportTextAlignMode}
+                                          blockWidthPx={evalAvgBlockWidths?.name}
+                                        >
+                                          {r.participant.name}
+                                        </AlignedTextCell>
                                       </td>
                                     )}
 
@@ -15589,14 +15745,24 @@ function CompetitionReports({
                                     )}
 
                                     {isCol('level') && (
-                                      <td className="p-2.5 border-l border-slate-200 dark:border-slate-800 font-black text-slate-800 dark:text-slate-200 text-xs">
-                                        {r.level?.name || '-'}
+                                      <td className={`p-2.5 border-l border-slate-200 dark:border-slate-800 font-black text-slate-800 dark:text-slate-200 text-xs ${textColAlignClass}`}>
+                                        <AlignedTextCell
+                                          mode={reportTextAlignMode}
+                                          blockWidthPx={evalAvgBlockWidths?.level}
+                                        >
+                                          {r.level?.name || '-'}
+                                        </AlignedTextCell>
                                       </td>
                                     )}
 
                                     {isCol('juzsOrSurahs') && (
-                                      <td className="p-2.5 border-l border-slate-200 dark:border-slate-800 text-xs font-bold text-emerald-700 dark:text-emerald-400">
-                                        {r.participant.juzsOrSurahs || r.level?.juzsOrSurahs || '-'}
+                                      <td className={`p-2.5 border-l border-slate-200 dark:border-slate-800 text-xs font-bold text-emerald-700 dark:text-emerald-400 ${textColAlignClass}`}>
+                                        <AlignedTextCell
+                                          mode={reportTextAlignMode}
+                                          blockWidthPx={evalAvgBlockWidths?.juzsOrSurahs}
+                                        >
+                                          {r.participant.juzsOrSurahs || r.level?.juzsOrSurahs || '-'}
+                                        </AlignedTextCell>
                                       </td>
                                     )}
 
@@ -15874,7 +16040,6 @@ function CompetitionReports({
                               </tfoot>
                             )}
                           </table>
-                          </div>
                         </div>
                       </div>
                     </div>
@@ -15885,31 +16050,49 @@ function CompetitionReports({
           })()}
 
           {/* خانة الاعتماد والتوقيعات الرسمية */}
-          <div className="pt-8 mt-6 border-t-2 border-amber-400/60 grid grid-cols-3 gap-4 text-center text-xs sm:text-sm font-black text-slate-900 dark:text-slate-200">
+          <div className={`${evalAvgWrapperClass} pt-8 mt-6 border-t-2 border-amber-400/60 grid grid-cols-3 gap-3 sm:gap-4 text-center text-xs sm:text-sm font-black text-slate-900 dark:text-slate-200`}>
             <div className="p-3 rounded-2xl bg-slate-50/80 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700">
               <p>أعضاء لجنة التقييم والتحكيم</p>
               <p className="mt-7 text-slate-400 font-bold">
-                التوقيع: ..........................
+                التوقيع: ...................
               </p>
             </div>
             <div className="p-3 rounded-2xl bg-slate-50/80 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700">
               <p>رئيس لجنة المسابقة</p>
               <p className="mt-7 text-slate-400 font-bold">
-                التوقيع: ..........................
+                التوقيع: ...................
               </p>
             </div>
             <div className="p-3 rounded-2xl bg-slate-50/80 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700">
               <p>يعتمد / مدير الإدارة</p>
               <p className="mt-7 text-slate-400 font-bold">
-                التوقيع والختم: ..........................
+                التوقيع: ...................
               </p>
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* ================ 3. تبويب كشف الدرجات الشامل والفرز المتقدم ================ */}
-      {reportSubTab === 'table' && (
+      {reportSubTab === 'table' && (() => {
+        const visSetTbl = new Set<ReportTableColumnKey>(visibleTableColumns);
+        const hasWideTableCol =
+          visSetTbl.has('segmentAverages') ||
+          visSetTbl.has('evaluatorScores') ||
+          visSetTbl.has('juzsOrSurahs');
+        const tblColsActiveCount = visibleTableColumns.length;
+        const isTableCompact = !hasWideTableCol && tblColsActiveCount <= 4;
+        const tableWrapperClass =
+          hasWideTableCol || tblColsActiveCount >= 6
+            ? 'w-full'
+            : tblColsActiveCount <= 2
+            ? 'w-full max-w-[600px] mx-auto'
+            : tblColsActiveCount <= 4
+            ? 'w-full max-w-2xl mx-auto'
+            : 'w-full max-w-4xl mx-auto';
+
+        return (
         <div
           id="official-report-table-container"
           dir="rtl"
@@ -15917,16 +16100,19 @@ function CompetitionReports({
             letterSpacing: '0px',
             fontFamily: "'Tajawal', 'Cairo', 'Amiri', sans-serif",
           }}
-          className="bg-white dark:bg-slate-900 p-4 sm:p-7 rounded-3xl border-2 border-amber-300/80 dark:border-slate-800 shadow-xl space-y-5"
+          className="bg-white dark:bg-slate-900 p-4 sm:p-7 rounded-3xl border-2 border-amber-300/80 dark:border-slate-800 shadow-xl space-y-5 print:border-none print:p-0 print:shadow-none"
         >
           {/* الديباجة الرسمية ونص الموسم */}
-          <OfficialReportHeader
-            seasonText={comp.seasonText}
-            compName={comp.name}
-            reportTitle="كشف الدرجات والنتائج التفصيلي العام"
-            reportSubtitle="سجل شامل متعدد الحقول لنتائج المتسابقين ودرجات المقيمين والمقاطع والنسب المئوية"
-            metaStats={reportHeaderStats}
-          />
+          <div className={tableWrapperClass}>
+            <OfficialReportHeader
+              compact={isTableCompact}
+              seasonText={comp.seasonText}
+              compName={comp.name}
+              reportTitle="كشف الدرجات والنتائج التفصيلي العام"
+              reportSubtitle="سجل شامل متعدد الحقول لنتائج المتسابقين ودرجات المقيمين والمقاطع والنسب المئوية"
+              metaStats={reportHeaderStats}
+            />
+          </div>
 
           {/* تنبيه وعرض إمكانية استبعاد غير الحافظين */}
           {unmemorizedStudentsCount > 0 && (
@@ -16076,7 +16262,31 @@ function CompetitionReports({
             const g4Count = (['maxScore', 'deductions', 'averageScore', 'percentage', 'grade'] as ReportTableColumnKey[]).filter(isCol).length;
             const totalColSpan = 1 + g1Count + g2Count + g3Count + g4Count + 1;
 
-            const renderParticipantRow = (r: (typeof filteredResults)[number], idx: number) => {
+            const measureTableBlockWidths = (rowsList: (typeof filteredResults)) =>
+              reportTextAlignMode === 'center_right'
+                ? {
+                    name: measureTextBlockWidthPx(
+                      rowsList.map(x => x.participant.name),
+                      { fontSizePx: 14, isBold: true, maxWidthPx: 460 }
+                    ),
+                    level: measureTextBlockWidthPx(
+                      rowsList.map(x => x.level?.name || '-'),
+                      { fontSizePx: 12, isBold: true, maxWidthPx: 340 }
+                    ),
+                    juzsOrSurahs: measureTextBlockWidthPx(
+                      rowsList.map(
+                        x => x.participant.juzsOrSurahs || x.level?.juzsOrSurahs || '-'
+                      ),
+                      { fontSizePx: 12, isBold: true, maxWidthPx: 320 }
+                    ),
+                  }
+                : undefined;
+
+            const renderParticipantRow = (
+              r: (typeof filteredResults)[number],
+              idx: number,
+              tblBlockWidths?: { name: number; level: number; juzsOrSurahs: number }
+            ) => {
               const displayRank =
                 selectedLevelId !== 'all' || filterLevels.length === 1
                   ? r.rankInLevel
@@ -16168,8 +16378,13 @@ function CompetitionReports({
 
                   {/* الاسم الكامل (عمود مستقل) */}
                   {isCol('name') && (
-                    <td className="p-2.5 font-black text-slate-900 dark:text-white text-xs sm:text-sm border-l border-slate-200 dark:border-slate-800">
-                      {r.participant.name}
+                    <td className={`p-2.5 font-black text-slate-900 dark:text-white text-xs sm:text-sm border-l border-slate-200 dark:border-slate-800 ${textColAlignClass}`}>
+                      <AlignedTextCell
+                        mode={reportTextAlignMode}
+                        blockWidthPx={tblBlockWidths?.name}
+                      >
+                        {r.participant.name}
+                      </AlignedTextCell>
                     </td>
                   )}
 
@@ -16207,15 +16422,25 @@ function CompetitionReports({
 
                   {/* المستوى */}
                   {isCol('level') && (
-                    <td className="p-2.5 font-black text-slate-800 dark:text-slate-200 text-xs border-l border-slate-200 dark:border-slate-800">
-                      {r.level?.name}
+                    <td className={`p-2.5 font-black text-slate-800 dark:text-slate-200 text-xs border-l border-slate-200 dark:border-slate-800 ${textColAlignClass}`}>
+                      <AlignedTextCell
+                        mode={reportTextAlignMode}
+                        blockWidthPx={tblBlockWidths?.level}
+                      >
+                        {r.level?.name}
+                      </AlignedTextCell>
                     </td>
                   )}
 
                   {/* المقرر والأجزاء */}
                   {isCol('juzsOrSurahs') && (
-                    <td className="p-2.5 text-xs font-bold text-emerald-700 dark:text-emerald-400 border-l border-slate-200 dark:border-slate-800">
-                      {r.participant.juzsOrSurahs || r.level?.juzsOrSurahs}
+                    <td className={`p-2.5 text-xs font-bold text-emerald-700 dark:text-emerald-400 border-l border-slate-200 dark:border-slate-800 ${textColAlignClass}`}>
+                      <AlignedTextCell
+                        mode={reportTextAlignMode}
+                        blockWidthPx={tblBlockWidths?.juzsOrSurahs}
+                      >
+                        {r.participant.juzsOrSurahs || r.level?.juzsOrSurahs}
+                      </AlignedTextCell>
                     </td>
                   )}
 
@@ -16527,7 +16752,7 @@ function CompetitionReports({
                     </th>
                   )}
                   {isCol('name') && (
-                    <th className="p-2.5 border-l border-white/15 min-w-[145px]">
+                    <th className={`p-2.5 border-l border-white/15 min-w-[145px] ${textColAlignClass}`}>
                       الاسم الكامل
                     </th>
                   )}
@@ -16552,12 +16777,12 @@ function CompetitionReports({
                     </th>
                   )}
                   {isCol('level') && (
-                    <th className="p-2.5 border-l border-white/15 min-w-[110px]">
+                    <th className={`p-2.5 border-l border-white/15 min-w-[110px] ${textColAlignClass}`}>
                       مستوى المشاركة
                     </th>
                   )}
                   {isCol('juzsOrSurahs') && (
-                    <th className="p-2.5 border-l border-white/15 min-w-[115px]">
+                    <th className={`p-2.5 border-l border-white/15 min-w-[115px] ${textColAlignClass}`}>
                       المقرر / الأجزاء
                     </th>
                   )}
@@ -16572,7 +16797,7 @@ function CompetitionReports({
                     </th>
                   )}
                   {isCol('evaluatorScores') && (
-                    <th className="p-2.5 border-l border-white/15 min-w-[165px] bg-[#1D3F7A]">
+                    <th className={`p-2.5 border-l border-white/15 min-w-[165px] bg-[#1D3F7A] ${textColAlignClass}`}>
                       درجات المقيمين
                     </th>
                   )}
@@ -16663,9 +16888,10 @@ function CompetitionReports({
               })();
 
               return (
-                <div className="space-y-6">
+                <div className={`${tableWrapperClass} space-y-6`}>
                   {sections.map((sec, secIdx) => {
                     const shouldStartNewPage = secIdx > 0;
+                    const secBlockWidths = measureTableBlockWidths(sec.rows);
                     return (
                       <div
                         key={sec.levelId}
@@ -16678,6 +16904,7 @@ function CompetitionReports({
                       >
                         {shouldStartNewPage && (
                           <OfficialReportHeader
+                            compact={isTableCompact}
                             seasonText={comp.seasonText}
                             compName={comp.name}
                             reportTitle={`كشف الدرجات والنتائج التفصيلي — ${sec.levelName}`}
@@ -16701,44 +16928,22 @@ function CompetitionReports({
                           </span>
                         </div>
                         <div className="border-2 border-[#09152C]/25 dark:border-slate-700 rounded-2xl overflow-hidden bg-white dark:bg-slate-900 shadow-xs">
-                          {(() => {
-                            const dataColsCount = g1Count + g2Count + g3Count + g4Count;
-                            const isCompactTableCols = dataColsCount <= 4;
-                            return (
-                              <div
-                                className={
-                                  isCompactTableCols
-                                    ? 'p-3 sm:p-5 bg-slate-50/75 dark:bg-slate-800/30 overflow-x-auto'
-                                    : 'overflow-x-auto'
-                                }
-                              >
-                                <div
-                                  className={
-                                    isCompactTableCols
-                                      ? `w-full ${
-                                          dataColsCount <= 1
-                                            ? 'max-w-lg'
-                                            : dataColsCount <= 2
-                                            ? 'max-w-xl'
-                                            : 'max-w-2xl'
-                                        } mx-auto rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xs`
-                                      : ''
-                                  }
-                                >
-                                  <table
-                                    className={`w-full text-right ${
-                                      isCompactTableCols ? 'text-xs sm:text-[13px]' : 'text-xs'
-                                    } border-collapse`}
-                                  >
-                                    {renderTableThead(sec.rows)}
-                                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800 font-bold">
-                                      {sec.rows.map((r, idx) => renderParticipantRow(r, idx))}
-                                    </tbody>
-                                  </table>
-                                </div>
-                              </div>
-                            );
-                          })()}
+                          <div className="overflow-x-auto">
+                            <table
+                              className={`w-full text-right ${
+                                g1Count + g2Count + g3Count + g4Count <= 4
+                                  ? 'text-xs sm:text-[13px]'
+                                  : 'text-xs'
+                              } border-collapse`}
+                            >
+                              {renderTableThead(sec.rows)}
+                              <tbody className="divide-y divide-slate-200 dark:divide-slate-800 font-bold">
+                                {sec.rows.map((r, idx) =>
+                                  renderParticipantRow(r, idx, secBlockWidths)
+                                )}
+                              </tbody>
+                            </table>
+                          </div>
                         </div>
                       </div>
                     );
@@ -16748,103 +16953,92 @@ function CompetitionReports({
             }
 
             return (
-              <div className="border-2 border-[#09152C]/25 dark:border-slate-700 rounded-2xl overflow-hidden bg-white dark:bg-slate-900 shadow-xs">
-                {(() => {
-                  const dataColsCount = g1Count + g2Count + g3Count + g4Count;
-                  const isCompactTableCols = dataColsCount <= 4;
-                  return (
-                    <div
-                      className={
-                        isCompactTableCols
-                          ? 'p-3 sm:p-5 bg-slate-50/75 dark:bg-slate-800/30 overflow-x-auto'
-                          : 'overflow-x-auto'
-                      }
-                    >
-                      <div
-                        className={
-                          isCompactTableCols
-                            ? `w-full ${
-                                dataColsCount <= 1
-                                  ? 'max-w-lg'
-                                  : dataColsCount <= 2
-                                  ? 'max-w-xl'
-                                  : 'max-w-2xl'
-                              } mx-auto rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xs`
-                            : ''
-                        }
-                      >
-                        <table
-                          className={`w-full text-right ${
-                            isCompactTableCols ? 'text-xs sm:text-[13px]' : 'text-xs'
-                          } border-collapse`}
-                        >
-                          {renderTableThead(filteredResults)}
-                          <tbody className="divide-y divide-slate-200 dark:divide-slate-800 font-bold">
-                            {tableTopNMode === 'custom' && tableLevelSections && tableLevelSections.length > 0
-                              ? tableLevelSections.map(sec => (
-                                  <React.Fragment key={sec.levelId}>
-                                    <tr className="bg-gradient-to-l from-emerald-950 via-emerald-900 to-[#09152C] text-white">
-                                      <td
-                                        colSpan={totalColSpan}
-                                        className="px-3.5 py-2 font-black text-xs border-y border-amber-400/60"
-                                      >
-                                        <div className="flex flex-wrap items-center justify-between gap-2">
-                                          <span className="text-amber-300">
-                                            {sec.levelName}
-                                          </span>
-                                          <span className="text-[11px] text-emerald-100 tabular-nums">
-                                            أوائل {sec.rows.length} من أصل {sec.totalInLevel} متسابق • الدرجة العظمى: {sec.maxScore}
-                                          </span>
-                                        </div>
-                                      </td>
-                                    </tr>
-                                    {sec.rows.map((r, idx) => renderParticipantRow(r, idx))}
-                                  </React.Fragment>
-                                ))
-                              : filteredResults.map((r, idx) => renderParticipantRow(r, idx))}
-                            {filteredResults.length === 0 && (
-                              <tr>
-                                <td
-                                  colSpan={totalColSpan}
-                                  className="p-8 text-center text-slate-500 font-black text-sm"
-                                >
-                                  لا توجد نتائج مطابقة للبحث أو التصفية الحالية
-                                </td>
-                              </tr>
-                            )}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  );
-                })()}
+              <div
+                className={`${tableWrapperClass} border-2 border-[#09152C]/25 dark:border-slate-700 rounded-2xl overflow-hidden bg-white dark:bg-slate-900 shadow-xs`}
+              >
+                <div className="overflow-x-auto">
+                  <table
+                    className={`w-full text-right ${
+                      g1Count + g2Count + g3Count + g4Count <= 4
+                        ? 'text-xs sm:text-[13px]'
+                        : 'text-xs'
+                    } border-collapse`}
+                  >
+                    {renderTableThead(filteredResults)}
+                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800 font-bold">
+                      {tableTopNMode === 'custom' && tableLevelSections && tableLevelSections.length > 0
+                        ? tableLevelSections.map(sec => {
+                            const secBlockWidths = measureTableBlockWidths(sec.rows);
+                            return (
+                              <React.Fragment key={sec.levelId}>
+                                <tr className="bg-gradient-to-l from-emerald-950 via-emerald-900 to-[#09152C] text-white">
+                                  <td
+                                    colSpan={totalColSpan}
+                                    className="px-3.5 py-2 font-black text-xs border-y border-amber-400/60"
+                                  >
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <span className="text-amber-300">
+                                        {sec.levelName}
+                                      </span>
+                                      <span className="text-[11px] text-emerald-100 tabular-nums">
+                                        أوائل {sec.rows.length} من أصل {sec.totalInLevel} متسابق • الدرجة العظمى: {sec.maxScore}
+                                      </span>
+                                    </div>
+                                  </td>
+                                </tr>
+                                {sec.rows.map((r, idx) =>
+                                  renderParticipantRow(r, idx, secBlockWidths)
+                                )}
+                              </React.Fragment>
+                            );
+                          })
+                        : (() => {
+                            const allBlockWidths = measureTableBlockWidths(filteredResults);
+                            return filteredResults.map((r, idx) =>
+                              renderParticipantRow(r, idx, allBlockWidths)
+                            );
+                          })()}
+                      {filteredResults.length === 0 && (
+                        <tr>
+                          <td
+                            colSpan={totalColSpan}
+                            className="p-8 text-center text-slate-500 font-black text-sm"
+                          >
+                            لا توجد نتائج مطابقة للبحث أو التصفية الحالية
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             );
           })()}
 
           {/* التوقيعات الرسمية */}
-          <div className="pt-8 mt-6 border-t-2 border-amber-400/60 grid grid-cols-3 gap-4 text-center text-xs sm:text-sm font-black text-slate-900 dark:text-slate-200">
+          <div className={`${tableWrapperClass} pt-8 mt-6 border-t-2 border-amber-400/60 grid grid-cols-3 gap-3 sm:gap-4 text-center text-xs sm:text-sm font-black text-slate-900 dark:text-slate-200`}>
             <div className="p-3 rounded-2xl bg-slate-50/80 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700">
               <p>لجنة التقييم والتحكيم</p>
               <p className="mt-7 text-slate-400 font-bold">
-                التوقيع: ..........................
+                التوقيع: ...................
               </p>
             </div>
             <div className="p-3 rounded-2xl bg-slate-50/80 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700">
               <p>مشرف المسابقة</p>
               <p className="mt-7 text-slate-400 font-bold">
-                التوقيع: ..........................
+                التوقيع: ...................
               </p>
             </div>
             <div className="p-3 rounded-2xl bg-slate-50/80 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700">
               <p>يعتمد / مدير الإدارة</p>
               <p className="mt-7 text-slate-400 font-bold">
-                التوقيع والختم: ..........................
+                التوقيع: ...................
               </p>
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* ================ 4. تبويب الرسوم البيانية التحليلية ================ */}
       {reportSubTab === 'analytics' && (
@@ -18084,6 +18278,8 @@ function CompetitionReports({
               : undefined
           }
           initialPageBreakMode={levelPageBreakMode}
+          initialTextAlignMode={reportTextAlignMode}
+          onTextAlignModeChange={handleReportTextAlignChange}
         />
       )}
     </div>

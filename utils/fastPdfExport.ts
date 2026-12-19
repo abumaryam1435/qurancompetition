@@ -118,17 +118,54 @@ export async function getOfficialCrestImages(): Promise<OfficialCrestImages> {
 export function buildOfficialCrestsBannerHtml(params: {
   variant?: 'portrait' | 'landscape';
   crestDataUrls: OfficialCrestDataUrls;
+  containerWidthPx?: number;
 }): string {
-  const { variant = 'portrait', crestDataUrls } = params;
+  const { variant = 'portrait', crestDataUrls, containerWidthPx } = params;
   const isLandscape = variant === 'landscape';
+  const effectiveWidth = containerWidthPx ?? (isLandscape ? 1636 : 1004);
+  const isTight = effectiveWidth <= 620;
+  const isCompact = !isTight && effectiveWidth <= 840;
 
-  const topStripHeight = isLandscape ? '6px' : '9px';
-  const bannerPadding = isLandscape ? '7px 26px' : '11px 22px';
-  const sideLogoMaxH = isLandscape ? '50px' : '68px';
-  const sideLogoMaxW = isLandscape ? '185px' : '170px';
-  const centerLogoMaxH = isLandscape ? '56px' : '76px';
-  const centerLogoMaxW = isLandscape ? '420px' : '370px';
-  const cornerSize = isLandscape ? '18px' : '24px';
+  const topStripHeight = isTight ? '6px' : isCompact ? '7px' : isLandscape ? '6px' : '9px';
+  const bannerPadding = isTight
+    ? '7px 10px'
+    : isCompact
+    ? '9px 14px'
+    : isLandscape
+    ? '7px 26px'
+    : '11px 22px';
+  const flexGap = isTight ? '6px' : isCompact ? '10px' : '14px';
+  const sideLogoMaxH = isTight
+    ? '42px'
+    : isCompact
+    ? '54px'
+    : isLandscape
+    ? '50px'
+    : '68px';
+  const sideLogoMaxW = isTight
+    ? '102px'
+    : isCompact
+    ? '132px'
+    : isLandscape
+    ? '185px'
+    : '170px';
+  const centerLogoMaxH = isTight
+    ? '48px'
+    : isCompact
+    ? '62px'
+    : isLandscape
+    ? '56px'
+    : '76px';
+  const centerLogoMaxW = isTight
+    ? '215px'
+    : isCompact
+    ? '275px'
+    : isLandscape
+    ? '420px'
+    : '370px';
+  const sideFlex = isTight ? '0.9' : isCompact ? '0.95' : '1';
+  const centerFlex = isTight ? '1.6' : isCompact ? '1.65' : '1.75';
+  const cornerSize = isTight ? '14px' : isCompact ? '18px' : isLandscape ? '18px' : '24px';
 
   return `
     <div dir="rtl" style="width:100%;overflow:hidden;border-radius:10px 10px 0 0;border:1px solid rgba(212,175,55,0.75);border-bottom:2.5px solid #D4AF37;background:#ffffff;box-sizing:border-box;">
@@ -136,14 +173,14 @@ export function buildOfficialCrestsBannerHtml(params: {
       <div style="position:relative;width:100%;padding:${bannerPadding};box-sizing:border-box;background-color:#f4f9f4;background-image:repeating-linear-gradient(45deg,rgba(15,35,71,0.045) 0px,rgba(15,35,71,0.045) 1px,transparent 1px,transparent 22px),repeating-linear-gradient(-45deg,rgba(15,35,71,0.045) 0px,rgba(15,35,71,0.045) 1px,transparent 1px,transparent 22px),linear-gradient(to bottom,#f8fcf8,#f2f8f2,#eaf3ea);">
         <div style="position:absolute;top:5px;right:6px;width:${cornerSize};height:${cornerSize};border-top:2px solid rgba(184,134,11,0.45);border-right:2px solid rgba(184,134,11,0.45);border-top-right-radius:6px;"></div>
         <div style="position:absolute;top:5px;left:6px;width:${cornerSize};height:${cornerSize};border-top:2px solid rgba(184,134,11,0.45);border-left:2px solid rgba(184,134,11,0.45);border-top-left-radius:6px;"></div>
-        <div style="position:relative;z-index:1;display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:14px;width:100%;direction:rtl;">
-          <div style="flex:1;display:flex;align-items:center;justify-content:flex-start;min-width:0;">
+        <div style="position:relative;z-index:1;display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:${flexGap};width:100%;direction:rtl;">
+          <div style="flex:${sideFlex};display:flex;align-items:center;justify-content:flex-start;min-width:0;">
             <img src="${crestDataUrls.rightGov}" alt="محافظة الظاهرة" style="max-height:${sideLogoMaxH};max-width:${sideLogoMaxW};width:auto;height:auto;object-fit:contain;display:block;" />
           </div>
-          <div style="flex:1.75;display:flex;align-items:center;justify-content:center;text-align:center;min-width:0;">
+          <div style="flex:${centerFlex};display:flex;align-items:center;justify-content:center;text-align:center;min-width:0;">
             <img src="${crestDataUrls.centerComp}" alt="مسابقة محافظة الظاهرة للقرآن الكريم" style="max-height:${centerLogoMaxH};max-width:${centerLogoMaxW};width:auto;height:auto;object-fit:contain;display:block;margin:0 auto;" />
           </div>
-          <div style="flex:1;display:flex;align-items:center;justify-content:flex-end;min-width:0;">
+          <div style="flex:${sideFlex};display:flex;align-items:center;justify-content:flex-end;min-width:0;">
             <img src="${crestDataUrls.leftAwqaf}" alt="وزارة الأوقاف والشؤون الدينية — محافظة الظاهرة" style="max-height:${sideLogoMaxH};max-width:${sideLogoMaxW};width:auto;height:auto;object-fit:contain;display:block;" />
           </div>
         </div>

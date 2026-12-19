@@ -14,6 +14,13 @@ import {
   inlineAndDecodeImages,
   OfficialCrestDataUrls,
 } from './fastPdfExport';
+import {
+  DEFAULT_REPORT_TEXT_ALIGN,
+  ReportTextAlignMode,
+  getAlignedTextAlignCss,
+  measureTextBlockWidthPx,
+  renderAlignedTextHtml,
+} from './textAlignUtils';
 
 export type ComprehensivePdfPageBreakMode = 'separate_per_level' | 'fit_multiple';
 
@@ -25,6 +32,7 @@ export interface ComprehensivePdfOptions {
   levelSectionsOverride?: { level: CompetitionLevel; results: any[] }[];
   visibleColumns?: string[];
   pageBreakMode?: ComprehensivePdfPageBreakMode;
+  textAlignMode?: ReportTextAlignMode;
   wilayatOptions: { value: string; label: string; count: number }[];
   genderOptions: { value: string; label: string; count: number }[];
   getEvaluatorName: (evaluatorId: number, fallbackName?: string) => string;
@@ -343,10 +351,123 @@ function buildMergedColSpecs(
   return { specs, widths, hasEvalGroup };
 }
 
+function computeComprehensiveUnifiedLayout(params: {
+  specs: PdfColSpec[];
+  results: any[];
+  maxContentWidthPx: number;
+  getEvaluatorName: (evaluatorId: number, fallbackName?: string) => string;
+  formatJuzsDisplay: (raw?: string) => string;
+}): { unifiedWidthPx: number; estimatedRawWidthPx: number } {
+  const { specs, results, maxContentWidthPx, getEvaluatorName, formatJuzsDisplay } = params;
+
+  const colNeeds = specs.map(spec => {
+    const cleanHeader = spec.labelHtml.replace(/<[^>]+>/g, ' ').trim();
+    const headerNeed = cleanHeader.length * 9.2 + 22;
+    let maxValLen = cleanHeader.length;
+
+    (results || []).forEach(r => {
+      let sample = '';
+      switch (spec.colKey) {
+        case 'serial':
+          sample = '999';
+          break;
+        case 'rankInLevel':
+          sample = r?.isUnmemorized ? 'غير حافظ' : String(r?.rankInLevel ?? '-');
+          break;
+        case 'overallRank':
+          sample = r?.isUnmemorized ? 'غير حافظ' : String(r?.overallRank ?? '-');
+          break;
+        case 'requestNumber':
+          sample = String(r?.participant?.requestNumber || '-');
+          break;
+        case 'name':
+          sample = String(r?.participant?.name || '-');
+          break;
+        case 'civilId':
+          sample = String(r?.participant?.civilId || '-');
+          break;
+        case 'phone':
+          sample = String(r?.participant?.phone || '-');
+          break;
+        case 'gender':
+          sample = String(r?.participant?.gender || '-');
+          break;
+        case 'wilayat':
+          sample = String(r?.participant?.wilayat || '-');
+          break;
+        case 'level':
+          sample = String(r?.level?.name || '-');
+          break;
+        case 'juzsOrSurahs':
+          sample = formatJuzsDisplay(r?.participant?.juzsOrSurahs || r?.level?.juzsOrSurahs || '');
+          break;
+        case 'registrationDate':
+          sample = r?.participant?.registrationDate ? String(r.participant.registrationDate).split(' ')[0] : '-';
+          break;
+        case 'evName':
+          (r?.evaluations || []).forEach((ev: any) => {
+            const n = getEvaluatorName(ev.evaluatorId, ev.evaluatorName);
+            if (n.length > maxValLen) maxValLen = n.length;
+          });
+          sample = '';
+          break;
+        case 'evDate':
+          sample = '2026-12-18';
+          break;
+        case 'evNotes':
+          (r?.evaluations || []).forEach((ev: any) => {
+            const nt = String(ev?.notes || '').trim();
+            if (nt.length > maxValLen) maxValLen = nt.length;
+          });
+          sample = '';
+          break;
+        case 'grade':
+          sample = String(r?.gradeInfo?.label || '-');
+          break;
+        case 'averageScore':
+          sample = r?.isUnmemorized ? 'غير حافظ (0)' : String(r?.averageScore ?? '100');
+          break;
+        case 'percentage':
+          sample = '100%';
+          break;
+        default:
+          sample = cleanHeader;
+      }
+      if (sample.length > maxValLen) {
+        maxValLen = sample.length;
+      }
+    });
+
+    const isWide = spec.colKey === 'juzsOrSurahs' || spec.colKey === 'evNotes';
+    const isShortNumeric =
+      spec.colKey === 'civilId' ||
+      spec.colKey === 'phone' ||
+      spec.colKey === 'requestNumber' ||
+      spec.colKey === 'registrationDate' ||
+      spec.colKey === 'evDate';
+
+    if (spec.colKey === 'serial') return 42;
+    if (spec.colKey === 'evSeg' || spec.colKey === 'avgSeg') {
+      return Math.max(headerNeed, spec.baseWeight + 8);
+    }
+    const cappedLen = isWide ? Math.min(maxValLen, 36) : Math.min(maxValLen, 48);
+    const charPx = isShortNumeric ? 8.2 : 8.6;
+    return Math.max(headerNeed, cappedLen * charPx + 30, spec.baseWeight);
+  });
+
+  const estimatedRawWidthPx = Math.round(colNeeds.reduce((a, b) => a + b, 0));
+  const targetIdeal = Math.round(estimatedRawWidthPx * 1.12) + 20;
+  const clamped = Math.max(500, Math.min(maxContentWidthPx, targetIdeal));
+  const unifiedWidthPx = clamped >= maxContentWidthPx - 65 ? maxContentWidthPx : clamped;
+
+  return { unifiedWidthPx, estimatedRawWidthPx };
+}
+
 interface MergedTableBlock {
   sectionTitle: string;
   sectionSubtitle: string;
   pageResults: any[];
+  allSectionResults?: any[];
   startIndex: number;
   maxSegments: number;
   palette: LevelPalette;
@@ -362,10 +483,12 @@ function renderSingleMergedTableHtml(params: {
   tableWidthPx: number;
   withOuterBorder: boolean;
   pageResults: any[];
+  allSectionResults?: any[];
   startIndex: number;
   maxSegments: number;
   palette: LevelPalette;
   boostTypography: boolean;
+  textAlignMode: ReportTextAlignMode;
   fillerRowsCount?: number;
   getEvaluatorName: (evaluatorId: number, fallbackName?: string) => string;
   formatJuzsDisplay: (raw?: string) => string;
@@ -377,10 +500,12 @@ function renderSingleMergedTableHtml(params: {
     tableWidthPx,
     withOuterBorder,
     pageResults,
+    allSectionResults,
     startIndex,
     maxSegments,
     palette,
     boostTypography,
+    textAlignMode,
     fillerRowsCount = 0,
     getEvaluatorName,
     formatJuzsDisplay,
@@ -393,13 +518,72 @@ function renderSingleMergedTableHtml(params: {
   const studentSpecs = specs.filter(s => s.group === 'student');
   const evalSpecs = specs.filter(s => s.group === 'eval');
   const summarySpecs = specs.filter(s => s.group === 'summary');
-  const centerLoneCol = specs.length === 1;
+  const textColCssAlign = getAlignedTextAlignCss(textAlignMode);
 
   const groupFont = boostTypography ? '12px' : '11px';
   const subHdrFontDefault = boostTypography ? '11.5px' : '9.5px';
   const cellFont = boostTypography ? '12px' : '10px';
   const nameFont = boostTypography ? '12.5px' : '10.5px';
   const cellPad = boostTypography ? '6px 8px' : '4px 3px';
+
+  // حساب عرض موحد لكل عمود نصي داخل هذا القسم ليبقى بداية كل اسم/سطر متوازية في وضع التوسيط مع محاذاة يمين
+  const colBlockWidths: Record<string, number> = {};
+  if (textAlignMode === 'center_right') {
+    const measureSource =
+      allSectionResults && allSectionResults.length > 0
+        ? allSectionResults
+        : pageResults;
+    specs.forEach((spec, idx) => {
+      if (spec.align !== 'right') return;
+      const colMaxW = Math.max(40, (widths[idx] || 120) - 16);
+      const vals: string[] = [];
+      let fSize = boostTypography ? 12 : 10;
+      if (spec.colKey === 'name') {
+        fSize = boostTypography ? 12.5 : 10.5;
+        measureSource.forEach(r => vals.push(String(r?.participant?.name || '-')));
+      } else if (spec.colKey === 'level') {
+        fSize = boostTypography ? 11.5 : 9.5;
+        measureSource.forEach(r => vals.push(String(r?.level?.name || '-')));
+      } else if (spec.colKey === 'juzsOrSurahs') {
+        fSize = 9.5;
+        measureSource.forEach(r =>
+          vals.push(
+            formatJuzsDisplay(
+              r?.participant?.juzsOrSurahs || r?.level?.juzsOrSurahs || ''
+            )
+          )
+        );
+      } else if (spec.colKey === 'evName') {
+        fSize = boostTypography ? 12 : 10;
+        measureSource.forEach(r => {
+          const evList =
+            Array.isArray(r?.evaluations) && r.evaluations.length > 0
+              ? r.evaluations
+              : [null];
+          evList.forEach((ev: any) =>
+            vals.push(
+              ev ? getEvaluatorName(ev.evaluatorId, ev.evaluatorName) : 'بانتظار التقييم'
+            )
+          );
+        });
+      } else if (spec.colKey === 'evNotes') {
+        fSize = 9.5;
+        measureSource.forEach(r => {
+          (r?.evaluations || []).forEach((ev: any) =>
+            vals.push(ev?.notes ? String(ev.notes).trim() : '-')
+          );
+        });
+      }
+      if (vals.length > 0) {
+        colBlockWidths[spec.colKey] = measureTextBlockWidthPx(vals, {
+          fontSizePx: fSize,
+          isBold: spec.colKey !== 'evNotes',
+          maxWidthPx: colMaxW,
+          paddingPx: 6,
+        });
+      }
+    });
+  }
 
   const groupRowHtml = `
     <tr>
@@ -458,7 +642,7 @@ function renderSingleMergedTableHtml(params: {
         if (spec.colKey === 'averageScore') color = '#FDE68A';
       }
 
-      const align = centerLoneCol ? 'center' : spec.align || 'center';
+      const align = spec.align === 'right' ? textColCssAlign : 'center';
       const pad = boostTypography ? '7px 8px' : align === 'right' ? '5px 4px' : '5px 2px';
       const fs = boostTypography ? subHdrFontDefault : spec.fontSize || '9.5px';
       return `<th style="padding:${pad};text-align:${align};background:${bg};color:${color};border-left:${leftBorder};border-bottom:2px solid #0F172A;box-sizing:border-box;font-size:${fs};line-height:1.25;">${spec.labelHtml}</th>`;
@@ -599,7 +783,7 @@ function renderSingleMergedTableHtml(params: {
                 : '1px solid #93C5FD';
 
               if (spec.colKey === 'evName') {
-                return `<td style="padding:${cellPad};text-align:right;vertical-align:middle;background:${evRowBg};color:#1E3A8A;font-weight:800;border-left:${leftBorder};border-bottom:${bottomBorder};box-sizing:border-box;overflow:hidden;word-wrap:break-word;font-size:${cellFont};">${escapeHtml(evName)}</td>`;
+                return `<td style="padding:${cellPad};text-align:${textColCssAlign};vertical-align:middle;background:${evRowBg};color:#1E3A8A;font-weight:800;border-left:${leftBorder};border-bottom:${bottomBorder};box-sizing:border-box;overflow:hidden;word-wrap:break-word;font-size:${cellFont};">${renderAlignedTextHtml(escapeHtml(evName), textAlignMode, colBlockWidths.evName)}</td>`;
               }
               if (spec.colKey === 'evDate') {
                 return `<td style="padding:${cellPad};text-align:center;vertical-align:middle;background:${evRowBg};color:#1E3A8A;font-weight:700;border-left:${leftBorder};border-bottom:${bottomBorder};box-sizing:border-box;font-size:${boostTypography ? '11px' : '9px'};white-space:nowrap;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;white-space:nowrap;">${escapeHtml(evEvalDateShort)}</span></td>`;
@@ -635,7 +819,7 @@ function renderSingleMergedTableHtml(params: {
                   : 'لم يقيم';
                 return `<td style="padding:${cellPad};text-align:center;vertical-align:middle;background:${evScoreBg};color:#0C4A6E;font-weight:900;border-left:${leftBorder};border-bottom:${bottomBorder};box-sizing:border-box;font-size:${cellFont};">${scStr}</td>`;
               }
-              return `<td style="padding:4px 4px;text-align:right;vertical-align:middle;background:${evRowBg};color:#334155;font-weight:700;border-left:${leftBorder};border-bottom:${bottomBorder};box-sizing:border-box;overflow:hidden;word-wrap:break-word;font-size:9.5px;">${escapeHtml(ev?.notes ? String(ev.notes).trim() : '-')}</td>`;
+              return `<td style="padding:4px 4px;text-align:${textColCssAlign};vertical-align:middle;background:${evRowBg};color:#334155;font-weight:700;border-left:${leftBorder};border-bottom:${bottomBorder};box-sizing:border-box;overflow:hidden;word-wrap:break-word;font-size:9.5px;">${renderAlignedTextHtml(escapeHtml(ev?.notes ? String(ev.notes).trim() : '-'), textAlignMode, colBlockWidths.evNotes)}</td>`;
             }
 
             if (!isFirstSubRow) return '';
@@ -645,8 +829,6 @@ function renderSingleMergedTableHtml(params: {
               : isGroupBoundary
               ? '2px solid #0F172A'
               : '1px solid #CBD5E1';
-
-            const nameAlign = centerLoneCol ? 'center' : 'right';
 
             switch (spec.colKey) {
               case 'serial':
@@ -658,7 +840,7 @@ function renderSingleMergedTableHtml(params: {
               case 'requestNumber':
                 return `<td rowspan="${spanCount}" style="padding:${cellPad};text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:700;border-left:${leftBorder};${mergedCellStyle}font-size:${boostTypography ? '11px' : '9px'};white-space:nowrap;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;white-space:nowrap;">${escapeHtml(r.participant?.requestNumber || '-')}</span></td>`;
               case 'name':
-                return `<td rowspan="${spanCount}" style="padding:${boostTypography ? '6px 10px' : '4px 5px'};text-align:${nameAlign};vertical-align:middle;background:${studentBg};color:#0F172A;font-weight:900;border-left:${leftBorder};${mergedCellStyle}font-size:${nameFont};">${escapeHtml(r.participant?.name || '-')}</td>`;
+                return `<td rowspan="${spanCount}" style="padding:${boostTypography ? '6px 10px' : '4px 5px'};text-align:${textColCssAlign};vertical-align:middle;background:${studentBg};color:#0F172A;font-weight:900;border-left:${leftBorder};${mergedCellStyle}font-size:${nameFont};">${renderAlignedTextHtml(escapeHtml(r.participant?.name || '-'), textAlignMode, colBlockWidths.name)}</td>`;
               case 'civilId':
                 return `<td rowspan="${spanCount}" style="padding:${cellPad};text-align:center;vertical-align:middle;background:${studentBg};color:#334155;font-weight:700;border-left:${leftBorder};${mergedCellStyle}font-size:${boostTypography ? '11px' : '9.5px'};white-space:nowrap;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;">${escapeHtml(r.participant?.civilId || '-')}</span></td>`;
               case 'phone':
@@ -668,9 +850,9 @@ function renderSingleMergedTableHtml(params: {
               case 'wilayat':
                 return `<td rowspan="${spanCount}" style="padding:${cellPad};text-align:center;vertical-align:middle;background:${studentBg};color:#0F172A;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:${cellFont};">${escapeHtml(r.participant?.wilayat || '-')}</td>`;
               case 'level':
-                return `<td rowspan="${spanCount}" style="padding:${cellPad};text-align:right;vertical-align:middle;background:#EEF2FF;color:#312E81;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:${boostTypography ? '11.5px' : '9.5px'};">${escapeHtml(r.level?.name || '-')}</td>`;
+                return `<td rowspan="${spanCount}" style="padding:${cellPad};text-align:${textColCssAlign};vertical-align:middle;background:#EEF2FF;color:#312E81;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:${boostTypography ? '11.5px' : '9.5px'};">${renderAlignedTextHtml(escapeHtml(r.level?.name || '-'), textAlignMode, colBlockWidths.level)}</td>`;
               case 'juzsOrSurahs':
-                return `<td rowspan="${spanCount}" style="padding:4px 4px;text-align:right;vertical-align:middle;background:#F0FDF4;color:#065F46;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:9.5px;">${escapeHtml(formatJuzsDisplay(r.participant?.juzsOrSurahs || r.level?.juzsOrSurahs || ''))}</td>`;
+                return `<td rowspan="${spanCount}" style="padding:4px 4px;text-align:${textColCssAlign};vertical-align:middle;background:#F0FDF4;color:#065F46;font-weight:800;border-left:${leftBorder};${mergedCellStyle}font-size:9.5px;">${renderAlignedTextHtml(escapeHtml(formatJuzsDisplay(r.participant?.juzsOrSurahs || r.level?.juzsOrSurahs || '')), textAlignMode, colBlockWidths.juzsOrSurahs)}</td>`;
               case 'registrationDate':
                 return `<td rowspan="${spanCount}" style="padding:${cellPad};text-align:center;vertical-align:middle;background:${studentBg};color:#475569;font-weight:700;border-left:${leftBorder};${mergedCellStyle}font-size:${boostTypography ? '11px' : '9px'};white-space:nowrap;"><span dir="ltr" style="display:inline-block;unicode-bidi:isolate;white-space:nowrap;">${escapeHtml(regDateShort)}</span></td>`;
               case 'maxScore':
@@ -743,140 +925,56 @@ function renderSingleMergedTableHtml(params: {
 function buildMergedTableBlockHtml(params: {
   block: MergedTableBlock;
   visibleColumns?: string[];
+  unifiedWidthPx: number;
+  textAlignMode: ReportTextAlignMode;
   getEvaluatorName: (evaluatorId: number, fallbackName?: string) => string;
   formatJuzsDisplay: (raw?: string) => string;
 }): string {
-  const { block, visibleColumns, getEvaluatorName, formatJuzsDisplay } = params;
+  const { block, visibleColumns, unifiedWidthPx, textAlignMode, getEvaluatorName, formatJuzsDisplay } = params;
   const {
     sectionTitle,
     sectionSubtitle,
     pageResults,
+    allSectionResults,
     startIndex,
     maxSegments,
     palette,
   } = block;
 
-  const { specs: baseSpecs, widths: baseWidths, hasEvalGroup } = buildMergedColSpecs(
+  const { specs, widths, hasEvalGroup } = buildMergedColSpecs(
     maxSegments,
-    visibleColumns
+    visibleColumns,
+    unifiedWidthPx - 4
   );
-  const hasWideCol = baseSpecs.some(
+  const hasWideCol = specs.some(
     s => s.colKey === 'juzsOrSurahs' || s.colKey === 'evNotes'
   );
-  const useDualColumn =
-    !hasEvalGroup &&
-    baseSpecs.length <= 4 &&
-    !hasWideCol &&
-    pageResults.length >= 2;
-  const useCenteredCard = !useDualColumn && baseSpecs.length <= 5;
+  const boostTypography = specs.length <= 5 && !hasWideCol;
+  const isTightWidth = unifiedWidthPx <= 640;
 
-  let bodyHtml = '';
-
-  if (useDualColumn) {
-    const halfWidthPx = 817; // 817 + 2px divider + 817 = 1636px
-    const { specs, widths } = buildMergedColSpecs(
-      maxSegments,
-      visibleColumns,
-      halfWidthPx
-    );
-    const mid = Math.ceil(pageResults.length / 2);
-    const rightRows = pageResults.slice(0, mid);
-    const leftRows = pageResults.slice(mid);
-    const fillerCount = Math.max(0, rightRows.length - leftRows.length);
-
-    const rightTable = renderSingleMergedTableHtml({
-      specs,
-      widths,
-      hasEvalGroup: false,
-      tableWidthPx: halfWidthPx,
-      withOuterBorder: false,
-      pageResults: rightRows,
-      startIndex,
-      maxSegments,
-      palette,
-      boostTypography: true,
-      getEvaluatorName,
-      formatJuzsDisplay,
-    });
-
-    const leftTable = renderSingleMergedTableHtml({
-      specs,
-      widths,
-      hasEvalGroup: false,
-      tableWidthPx: halfWidthPx,
-      withOuterBorder: false,
-      pageResults: leftRows,
-      startIndex: startIndex + mid,
-      maxSegments,
-      palette,
-      boostTypography: true,
-      fillerRowsCount: fillerCount,
-      getEvaluatorName,
-      formatJuzsDisplay,
-    });
-
-    bodyHtml = `
-      <div style="width:1636px;display:grid;grid-template-columns:${halfWidthPx}px ${halfWidthPx}px;border:2px solid #0F172A;border-top:none;box-sizing:border-box;background:#FFFFFF;direction:rtl;">
-        <div style="border-left:2px solid #0F172A;box-sizing:border-box;overflow:hidden;">
-          ${rightTable}
-        </div>
-        <div style="box-sizing:border-box;overflow:hidden;">
-          ${leftTable}
-        </div>
-      </div>
-    `;
-  } else if (useCenteredCard) {
-    const compactWidthPx = Math.min(1600, Math.max(680, baseSpecs.length * 240));
-    const { specs, widths } = buildMergedColSpecs(
-      maxSegments,
-      visibleColumns,
-      compactWidthPx
-    );
-    const innerTable = renderSingleMergedTableHtml({
-      specs,
-      widths,
-      hasEvalGroup,
-      tableWidthPx: compactWidthPx,
-      withOuterBorder: false,
-      pageResults,
-      startIndex,
-      maxSegments,
-      palette,
-      boostTypography: true,
-      getEvaluatorName,
-      formatJuzsDisplay,
-    });
-
-    bodyHtml = `
-      <div style="width:1636px;background:#F8FAFC;border:2px solid #0F172A;border-top:1px solid #CBD5E1;padding:14px 18px;box-sizing:border-box;">
-        <div style="width:${compactWidthPx}px;margin:0 auto;border:2px solid #0F172A;border-radius:8px;overflow:hidden;background:#FFFFFF;box-shadow:0 1px 4px rgba(15,23,42,0.06);">
-          ${innerTable}
-        </div>
-      </div>
-    `;
-  } else {
-    bodyHtml = renderSingleMergedTableHtml({
-      specs: baseSpecs,
-      widths: baseWidths,
-      hasEvalGroup,
-      tableWidthPx: 1636,
-      withOuterBorder: true,
-      pageResults,
-      startIndex,
-      maxSegments,
-      palette,
-      boostTypography: false,
-      getEvaluatorName,
-      formatJuzsDisplay,
-    });
-  }
+  const bodyHtml = renderSingleMergedTableHtml({
+    specs,
+    widths,
+    hasEvalGroup,
+    tableWidthPx: unifiedWidthPx,
+    withOuterBorder: true,
+    pageResults,
+    allSectionResults,
+    startIndex,
+    maxSegments,
+    palette,
+    boostTypography,
+    textAlignMode,
+    getEvaluatorName,
+    formatJuzsDisplay,
+  });
 
   return `
-    <div style="margin-bottom:10px;">
-      <div style="background:${palette.bannerBg};color:${palette.bannerText};padding:8px 14px;text-align:center;font-size:14.5px;font-weight:900;border:2px solid #0F172A;border-bottom:none;border-radius:10px 10px 0 0;">
+    <div style="width:${unifiedWidthPx}px;max-width:100%;margin-bottom:10px;box-sizing:border-box;">
+      <div style="background:${palette.bannerBg};color:${palette.bannerText};padding:${isTightWidth ? '7px 10px' : '8px 14px'};text-align:center;font-size:${isTightWidth ? '12.5px' : '14.5px'};font-weight:900;border:2px solid #0F172A;border-bottom:none;border-radius:10px 10px 0 0;box-sizing:border-box;line-height:1.35;">
         ${escapeHtml(sectionTitle)}
       </div>
-      <div style="background:${palette.subBannerBg};color:${palette.subBannerText};padding:5px 14px;text-align:center;font-size:11px;font-weight:800;border:2px solid #0F172A;border-bottom:none;">
+      <div style="background:${palette.subBannerBg};color:${palette.subBannerText};padding:${isTightWidth ? '4px 10px' : '5px 14px'};text-align:center;font-size:${isTightWidth ? '10px' : '11px'};font-weight:800;border:2px solid #0F172A;border-bottom:none;box-sizing:border-box;line-height:1.35;">
         ${escapeHtml(sectionSubtitle)}
       </div>
       ${bodyHtml}
@@ -885,7 +983,7 @@ function buildMergedTableBlockHtml(params: {
 }
 
 /**
- * بناء HTML لصفحة واحدة أفقية (Landscape) من الجدول الشامل المدمج — تدعم عرض قسم واحد أو تجميع أكثر من مستوى في نفس الصفحة
+ * بناء HTML لصفحة واحدة من الجدول الشامل المدمج — متناسقة العرض من الترويسة إلى التذييل
  */
 function buildMergedTableSheetHtml(params: {
   compName: string;
@@ -893,6 +991,10 @@ function buildMergedTableSheetHtml(params: {
   headerRightLabel: string;
   blocks: MergedTableBlock[];
   visibleColumns?: string[];
+  sheetWidthPx: number;
+  minSheetHeightPx: number;
+  unifiedWidthPx: number;
+  textAlignMode: ReportTextAlignMode;
   globalPageNumber: number;
   showSignatures: boolean;
   crestBannerHtml: string;
@@ -905,6 +1007,10 @@ function buildMergedTableSheetHtml(params: {
     headerRightLabel,
     blocks,
     visibleColumns,
+    sheetWidthPx,
+    minSheetHeightPx,
+    unifiedWidthPx,
+    textAlignMode,
     globalPageNumber,
     showSignatures,
     crestBannerHtml,
@@ -912,11 +1018,16 @@ function buildMergedTableSheetHtml(params: {
     formatJuzsDisplay,
   } = params;
 
+  const isTightWidth = unifiedWidthPx <= 640;
+  const sigDots = isTightWidth ? '..............' : '............................';
+
   const blocksHtml = blocks
     .map(block =>
       buildMergedTableBlockHtml({
         block,
         visibleColumns,
+        unifiedWidthPx,
+        textAlignMode,
         getEvaluatorName,
         formatJuzsDisplay,
       })
@@ -924,22 +1035,22 @@ function buildMergedTableSheetHtml(params: {
     .join('');
 
   return `
-    <div class="pdf-landscape-sheet" style="width:1680px;min-height:1140px;background:#FFFFFF;padding:14px 22px;box-sizing:border-box;direction:rtl;font-family:'Tajawal','Cairo',sans-serif;display:flex;flex-direction:column;justify-content:space-between;page-break-after:always;break-after:page;">
-      <div>
+    <div class="pdf-landscape-sheet" style="width:${sheetWidthPx}px;min-height:${minSheetHeightPx}px;background:#FFFFFF;padding:14px 22px;box-sizing:border-box;direction:rtl;font-family:'Tajawal','Cairo',sans-serif;display:flex;flex-direction:column;justify-content:space-between;page-break-after:always;break-after:page;">
+      <div style="width:${unifiedWidthPx}px;max-width:100%;margin:0 auto;">
         <!-- الترويسة الرسمية بالشعارات الثلاثة -->
         ${crestBannerHtml}
 
         <!-- شريط معلومات المسابقة والموسم -->
-        <div style="display:flex;align-items:center;justify-content:space-between;background:#09152C;color:#FFFFFF;padding:5px 14px;margin-bottom:6px;border-bottom:2px solid #D97706;">
-          <div style="display:flex;align-items:center;gap:10px;">
-            <span style="font-size:12.5px;font-weight:900;color:#FDE68A;">${escapeHtml(compName)}</span>
+        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;background:#09152C;color:#FFFFFF;padding:${isTightWidth ? '5px 10px' : '5px 14px'};margin-bottom:6px;border-bottom:2px solid #D97706;">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+            <span style="font-size:${isTightWidth ? '11px' : '12.5px'};font-weight:900;color:#FDE68A;">${escapeHtml(compName)}</span>
             ${
               seasonText
-                ? `<span style="font-size:10.5px;font-weight:800;color:#FEF3C7;background:rgba(212,175,55,0.18);padding:2px 10px;border-radius:6px;border:1px solid rgba(212,175,55,0.55);">${escapeHtml(seasonText)}</span>`
+                ? `<span style="font-size:${isTightWidth ? '9.5px' : '10.5px'};font-weight:800;color:#FEF3C7;background:rgba(212,175,55,0.18);padding:2px 8px;border-radius:6px;border:1px solid rgba(212,175,55,0.55);">${escapeHtml(seasonText)}</span>`
                 : ''
             }
           </div>
-          <div style="font-size:11px;font-weight:800;color:#E2E8F0;">
+          <div style="font-size:${isTightWidth ? '9.5px' : '11px'};font-weight:800;color:#E2E8F0;">
             ${escapeHtml(headerRightLabel)}
           </div>
         </div>
@@ -948,22 +1059,22 @@ function buildMergedTableSheetHtml(params: {
       </div>
 
       <!-- تذييل الصفحة والتوقيعات الرسمية -->
-      <div style="margin-top:8px;">
+      <div style="width:${unifiedWidthPx}px;max-width:100%;margin:8px auto 0 auto;">
         ${
           showSignatures
             ? `
-          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-bottom:8px;padding-top:8px;border-top:2px solid #F59E0B;text-align:center;font-size:11px;font-weight:900;color:#0F172A;">
+          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:${isTightWidth ? '8px' : '14px'};margin-bottom:8px;padding-top:8px;border-top:2px solid #F59E0B;text-align:center;font-size:${isTightWidth ? '9.5px' : '11px'};font-weight:900;color:#0F172A;">
             <div style="padding:6px;background:#F8FAFC;border:1px solid #CBD5E1;border-radius:8px;">
               <div>لجنة التقييم والتحكيم</div>
-              <div style="margin-top:14px;color:#64748B;font-weight:700;">التوقيع: ............................</div>
+              <div style="margin-top:14px;color:#64748B;font-weight:700;">التوقيع: ${sigDots}</div>
             </div>
             <div style="padding:6px;background:#F8FAFC;border:1px solid #CBD5E1;border-radius:8px;">
               <div>رئيس لجنة المسابقة</div>
-              <div style="margin-top:14px;color:#64748B;font-weight:700;">التوقيع: ............................</div>
+              <div style="margin-top:14px;color:#64748B;font-weight:700;">التوقيع: ${sigDots}</div>
             </div>
             <div style="padding:6px;background:#F8FAFC;border:1px solid #CBD5E1;border-radius:8px;">
               <div>يعتمد / مدير الإدارة</div>
-              <div style="margin-top:14px;color:#64748B;font-weight:700;">التوقيع والختم: ............................</div>
+              <div style="margin-top:14px;color:#64748B;font-weight:700;">التوقيع: ${sigDots}</div>
             </div>
           </div>
         `
@@ -986,9 +1097,36 @@ function buildSummarySheetPageHtml(params: {
   comp: Competition;
   summaryRows: Record<string, any>[];
   globalPageNumber: number;
+  sheetWidthPx: number;
+  minSheetHeightPx: number;
+  textAlignMode: ReportTextAlignMode;
   crestBannerHtml: string;
 }): string {
-  const { comp, summaryRows, globalPageNumber, crestBannerHtml } = params;
+  const {
+    comp,
+    summaryRows,
+    globalPageNumber,
+    sheetWidthPx,
+    minSheetHeightPx,
+    textAlignMode,
+    crestBannerHtml,
+  } = params;
+  const innerWidthPx = sheetWidthPx - 44;
+  const textColCssAlign = getAlignedTextAlignCss(textAlignMode);
+  const catBlockWidth =
+    textAlignMode === 'center_right'
+      ? measureTextBlockWidthPx(
+          summaryRows.map(r => r['التصنيف الإحصائي']),
+          { fontSizePx: 11.5, isBold: true, maxWidthPx: Math.round(innerWidthPx * 0.17) - 18 }
+        )
+      : 0;
+  const labelBlockWidth =
+    textAlignMode === 'center_right'
+      ? measureTextBlockWidthPx(
+          summaryRows.map(r => r['الفئة']),
+          { fontSizePx: 11.5, isBold: true, maxWidthPx: Math.round(innerWidthPx * 0.24) - 18 }
+        )
+      : 0;
 
   const rowsHtml = summaryRows
     .map((row, idx) => {
@@ -996,8 +1134,8 @@ function buildSummarySheetPageHtml(params: {
       const bg = isEven ? '#FFFFFF' : '#F8FAFC';
       return `
         <tr>
-          <td style="padding:7px 10px;text-align:right;background:#EEF2FF;color:#312E81;font-weight:900;border-left:1px solid #CBD5E1;border-bottom:1px solid #CBD5E1;box-sizing:border-box;font-size:11.5px;">${escapeHtml(row['التصنيف الإحصائي'])}</td>
-          <td style="padding:7px 10px;text-align:right;background:${bg};color:#0F172A;font-weight:900;border-left:1px solid #CBD5E1;border-bottom:1px solid #CBD5E1;box-sizing:border-box;font-size:11.5px;">${escapeHtml(row['الفئة'])}</td>
+          <td style="padding:7px 10px;text-align:${textColCssAlign};background:#EEF2FF;color:#312E81;font-weight:900;border-left:1px solid #CBD5E1;border-bottom:1px solid #CBD5E1;box-sizing:border-box;font-size:11.5px;">${renderAlignedTextHtml(escapeHtml(row['التصنيف الإحصائي']), textAlignMode, catBlockWidth)}</td>
+          <td style="padding:7px 10px;text-align:${textColCssAlign};background:${bg};color:#0F172A;font-weight:900;border-left:1px solid #CBD5E1;border-bottom:1px solid #CBD5E1;box-sizing:border-box;font-size:11.5px;">${renderAlignedTextHtml(escapeHtml(row['الفئة']), textAlignMode, labelBlockWidth)}</td>
           <td style="padding:7px 10px;text-align:center;background:${bg};color:#0F172A;font-weight:800;border-left:1px solid #CBD5E1;border-bottom:1px solid #CBD5E1;box-sizing:border-box;font-size:11.5px;">${escapeHtml(row['إجمالي المسجلين'])}</td>
           <td style="padding:7px 10px;text-align:center;background:#F0FDF4;color:#065F46;font-weight:900;border-left:1px solid #CBD5E1;border-bottom:1px solid #CBD5E1;box-sizing:border-box;font-size:11.5px;">${escapeHtml(row['تم تقييمهم (حافظون)'])}</td>
           <td style="padding:7px 10px;text-align:center;background:#FFF1F2;color:#9F1239;font-weight:800;border-left:1px solid #CBD5E1;border-bottom:1px solid #CBD5E1;box-sizing:border-box;font-size:11.5px;">${escapeHtml(row['غير حافظين'])}</td>
@@ -1009,7 +1147,7 @@ function buildSummarySheetPageHtml(params: {
     .join('');
 
   return `
-    <div class="pdf-landscape-sheet" style="width:1680px;min-height:1140px;background:#FFFFFF;padding:14px 22px;box-sizing:border-box;direction:rtl;font-family:'Tajawal','Cairo',sans-serif;display:flex;flex-direction:column;justify-content:space-between;page-break-after:always;break-after:page;">
+    <div class="pdf-landscape-sheet" style="width:${sheetWidthPx}px;min-height:${minSheetHeightPx}px;background:#FFFFFF;padding:14px 22px;box-sizing:border-box;direction:rtl;font-family:'Tajawal','Cairo',sans-serif;display:flex;flex-direction:column;justify-content:space-between;page-break-after:always;break-after:page;">
       <div>
         ${crestBannerHtml}
 
@@ -1025,20 +1163,20 @@ function buildSummarySheetPageHtml(params: {
           ملخص إحصائي شامل مصنف حسب مستوى المشاركة والولاية والجنس ومتوسط الأداء العام
         </div>
 
-        <table style="width:1636px;border-collapse:separate;border-spacing:0;table-layout:fixed;direction:rtl;border:2px solid #0F172A;box-sizing:border-box;">
+        <table style="width:${innerWidthPx}px;border-collapse:separate;border-spacing:0;table-layout:fixed;direction:rtl;border:2px solid #0F172A;box-sizing:border-box;">
           <colgroup>
-            <col style="width:280px;" />
-            <col style="width:392px;" />
-            <col style="width:192px;" />
-            <col style="width:210px;" />
-            <col style="width:176px;" />
-            <col style="width:192px;" />
-            <col style="width:190px;" />
+            <col style="width:17%;" />
+            <col style="width:24%;" />
+            <col style="width:12%;" />
+            <col style="width:13%;" />
+            <col style="width:11%;" />
+            <col style="width:12%;" />
+            <col style="width:11%;" />
           </colgroup>
           <thead>
-            <tr style="background:#6D28D9;color:#FFFFFF;font-weight:900;font-size:12px;">
-              <th style="padding:8px 10px;text-align:right;border-left:1px solid #CBD5E1;border-bottom:2px solid #0F172A;box-sizing:border-box;">التصنيف الإحصائي</th>
-              <th style="padding:8px 10px;text-align:right;border-left:1px solid #CBD5E1;border-bottom:2px solid #0F172A;box-sizing:border-box;">الفئة</th>
+            <tr style="background:#6D28D9;color:#FFFFFF;font-weight:900;font-size:11.5px;">
+              <th style="padding:8px 10px;text-align:${textColCssAlign};border-left:1px solid #CBD5E1;border-bottom:2px solid #0F172A;box-sizing:border-box;">التصنيف الإحصائي</th>
+              <th style="padding:8px 10px;text-align:${textColCssAlign};border-left:1px solid #CBD5E1;border-bottom:2px solid #0F172A;box-sizing:border-box;">الفئة</th>
               <th style="padding:8px 10px;text-align:center;border-left:1px solid #CBD5E1;border-bottom:2px solid #0F172A;box-sizing:border-box;">إجمالي المسجلين</th>
               <th style="padding:8px 10px;text-align:center;border-left:1px solid #CBD5E1;border-bottom:2px solid #0F172A;box-sizing:border-box;">تم تقييمهم (حافظون)</th>
               <th style="padding:8px 10px;text-align:center;border-left:1px solid #CBD5E1;border-bottom:2px solid #0F172A;box-sizing:border-box;">غير حافظين</th>
@@ -1094,28 +1232,53 @@ export async function exportComprehensiveWorkbookStylePdf(
     levelSectionsOverride,
     visibleColumns,
     pageBreakMode = 'separate_per_level',
+    textAlignMode = DEFAULT_REPORT_TEXT_ALIGN,
     wilayatOptions,
     genderOptions,
     getEvaluatorName,
     formatJuzsDisplay,
   } = options;
 
+  const { specs: initialSpecs, hasEvalGroup } = buildMergedColSpecs(3, visibleColumns);
+  const preMeasure = computeComprehensiveUnifiedLayout({
+    specs: initialSpecs,
+    results: filteredResults,
+    maxContentWidthPx: 1636,
+    getEvaluatorName,
+    formatJuzsDisplay,
+  });
+  const usePortrait =
+    initialSpecs.length <= 5 && preMeasure.estimatedRawWidthPx <= 940;
+  const orientation: 'portrait' | 'landscape' = usePortrait ? 'portrait' : 'landscape';
+  const sheetWidthPx = usePortrait ? 1040 : 1680;
+  const minSheetHeightPx = usePortrait ? 1340 : 1140;
+  const maxInnerWidthPx = sheetWidthPx - 44;
+
+  const { unifiedWidthPx } = computeComprehensiveUnifiedLayout({
+    specs: initialSpecs,
+    results: filteredResults,
+    maxContentWidthPx: maxInnerWidthPx,
+    getEvaluatorName,
+    formatJuzsDisplay,
+  });
+
   const crestDataUrls: OfficialCrestDataUrls = await getOfficialCrestDataUrls();
-  const landscapeCrestBannerHtml = buildOfficialCrestsBannerHtml({
-    variant: 'landscape',
+  const unifiedCrestBannerHtml = buildOfficialCrestsBannerHtml({
+    variant: orientation,
     crestDataUrls,
+    containerWidthPx: unifiedWidthPx,
+  });
+  const summaryCrestBannerHtml = buildOfficialCrestsBannerHtml({
+    variant: orientation,
+    crestDataUrls,
+    containerWidthPx: maxInnerWidthPx,
   });
 
   const pageHtmlList: string[] = [];
   let globalPageNumber = 1;
 
-  const { specs: initialSpecs, hasEvalGroup } = buildMergedColSpecs(3, visibleColumns);
-  const isDualCapable =
-    !hasEvalGroup &&
-    initialSpecs.length <= 4 &&
-    !initialSpecs.some(s => s.colKey === 'juzsOrSurahs');
-  const maxRowsPerChunk = isDualCapable ? 28 : 14;
-  const maxSinglePackRows = isDualCapable ? 26 : 13;
+  const maxRowsPerChunk = usePortrait ? 17 : 14;
+  const maxSinglePackRows = usePortrait ? 15 : 13;
 
   // 1. أقسام المستويات (مع احترام الترتيب وعدد الأوائل)
   const levels: CompetitionLevel[] = comp.levels || [];
@@ -1191,9 +1354,13 @@ export async function exportComprehensiveWorkbookStylePdf(
           headerRightLabel: packedNames.join(' • '),
           blocks: packedBlocks,
           visibleColumns,
+          sheetWidthPx,
+          minSheetHeightPx,
+          unifiedWidthPx,
+          textAlignMode,
           globalPageNumber: globalPageNumber++,
           showSignatures: true,
-          crestBannerHtml: landscapeCrestBannerHtml,
+          crestBannerHtml: unifiedCrestBannerHtml,
           getEvaluatorName,
           formatJuzsDisplay,
         })
@@ -1204,13 +1371,13 @@ export async function exportComprehensiveWorkbookStylePdf(
     };
 
     preparedSections.forEach(sec => {
-      const visualRows = isDualCapable ? Math.ceil(sec.totalSubRows / 2) : sec.totalSubRows;
-      const weightCost = 4 + visualRows;
-      if (sec.totalSubRows <= maxSinglePackRows && packedWeight + weightCost <= 17) {
+      const weightCost = 4 + sec.totalSubRows;
+      if (sec.totalSubRows <= maxSinglePackRows && packedWeight + weightCost <= (usePortrait ? 20 : 17)) {
         packedBlocks.push({
           sectionTitle: sec.sectionTitle,
           sectionSubtitle: sec.sectionSubtitle,
           pageResults: sec.levelResults,
+          allSectionResults: sec.levelResults,
           startIndex: 0,
           maxSegments: sec.maxSegsForLevel,
           palette: sec.palette,
@@ -1226,6 +1393,7 @@ export async function exportComprehensiveWorkbookStylePdf(
           sectionTitle: sec.sectionTitle,
           sectionSubtitle: sec.sectionSubtitle,
           pageResults: sec.levelResults,
+          allSectionResults: sec.levelResults,
           startIndex: 0,
           maxSegments: sec.maxSegsForLevel,
           palette: sec.palette,
@@ -1250,6 +1418,7 @@ export async function exportComprehensiveWorkbookStylePdf(
                   sectionTitle: sec.sectionTitle,
                   sectionSubtitle: sec.sectionSubtitle,
                   pageResults: chunk,
+                  allSectionResults: sec.levelResults,
                   startIndex: runningIdx,
                   maxSegments: sec.maxSegsForLevel,
                   palette: sec.palette,
@@ -1259,9 +1428,13 @@ export async function exportComprehensiveWorkbookStylePdf(
                 },
               ],
               visibleColumns,
+              sheetWidthPx,
+              minSheetHeightPx,
+              unifiedWidthPx,
+              textAlignMode,
               globalPageNumber: globalPageNumber++,
               showSignatures: chunkIdx === chunks.length - 1,
-              crestBannerHtml: landscapeCrestBannerHtml,
+              crestBannerHtml: unifiedCrestBannerHtml,
               getEvaluatorName,
               formatJuzsDisplay,
             })
@@ -1288,6 +1461,7 @@ export async function exportComprehensiveWorkbookStylePdf(
                 sectionTitle: sec.sectionTitle,
                 sectionSubtitle: sec.sectionSubtitle,
                 pageResults: chunk,
+                allSectionResults: sec.levelResults,
                 startIndex: runningIdx,
                 maxSegments: sec.maxSegsForLevel,
                 palette: sec.palette,
@@ -1297,9 +1471,13 @@ export async function exportComprehensiveWorkbookStylePdf(
               },
             ],
             visibleColumns,
+            sheetWidthPx,
+            minSheetHeightPx,
+            unifiedWidthPx,
+            textAlignMode,
             globalPageNumber: globalPageNumber++,
             showSignatures: chunkIdx === chunks.length - 1,
-            crestBannerHtml: landscapeCrestBannerHtml,
+            crestBannerHtml: unifiedCrestBannerHtml,
             getEvaluatorName,
             formatJuzsDisplay,
           })
@@ -1309,7 +1487,7 @@ export async function exportComprehensiveWorkbookStylePdf(
     });
   }
 
-  // 2. قسم الجدول الشامل المدمج العام (جميع المستويات معاً) في صفحات أفقية خاصة به
+  // 2. قسم الجدول الشامل المدمج العام (جميع المستويات معاً) في صفحات خاصة به
   const maxSegsOverall = Math.max(
     1,
     ...(comp.levels || []).map(l => Number(l.segmentsCount || 3)),
@@ -1317,7 +1495,7 @@ export async function exportComprehensiveWorkbookStylePdf(
   );
   const allChunks = chunkResultsBySubRows(filteredResults, maxRowsPerChunk, hasEvalGroup);
   const overallTitle = `${comp.name} — الكشف الشامل المدمج العام (جميع المستويات)`;
-  const overallSubtitle = `إجمالي المتسابقين بالكشف الشامل: ${filteredResults.length} | كل متسابق في سجل موحد (بيانات المتسابق مدمجة + تقييم كل مقيم في صف مستقل + المتوسطات والدرجة النهائية مدمجة)`;
+  const overallSubtitle = `إجمالي المتسابقين بالكشف الشامل: ${filteredResults.length} | كل متسابق في سجل موحد متناسق العرض`;
 
   let overallRunningIdx = 0;
   allChunks.forEach((chunk, chunkIdx) => {
@@ -1331,6 +1509,7 @@ export async function exportComprehensiveWorkbookStylePdf(
             sectionTitle: overallTitle,
             sectionSubtitle: overallSubtitle,
             pageResults: chunk,
+            allSectionResults: filteredResults,
             startIndex: overallRunningIdx,
             maxSegments: maxSegsOverall,
             palette: {
@@ -1348,9 +1527,13 @@ export async function exportComprehensiveWorkbookStylePdf(
           },
         ],
         visibleColumns,
+        sheetWidthPx,
+        minSheetHeightPx,
+        unifiedWidthPx,
+        textAlignMode,
         globalPageNumber: globalPageNumber++,
         showSignatures: chunkIdx === allChunks.length - 1,
-        crestBannerHtml: landscapeCrestBannerHtml,
+        crestBannerHtml: unifiedCrestBannerHtml,
         getEvaluatorName,
         formatJuzsDisplay,
       })
@@ -1446,7 +1629,10 @@ export async function exportComprehensiveWorkbookStylePdf(
       comp,
       summaryRows,
       globalPageNumber: globalPageNumber++,
-      crestBannerHtml: landscapeCrestBannerHtml,
+      sheetWidthPx,
+      minSheetHeightPx,
+      textAlignMode,
+      crestBannerHtml: summaryCrestBannerHtml,
     })
   );
 
@@ -1462,7 +1648,7 @@ export async function exportComprehensiveWorkbookStylePdf(
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Tajawal:wght@400;500;700;800;900&display=swap" rel="stylesheet">
   <style>
     @page {
-      size: A4 landscape;
+      size: A4 ${orientation};
       margin: 5mm;
     }
     *, *::before, *::after {
@@ -1480,7 +1666,7 @@ export async function exportComprehensiveWorkbookStylePdf(
       direction: rtl;
     }
     .pdf-landscape-sheet {
-      width: 1680px !important;
+      width: ${sheetWidthPx}px !important;
       min-height: auto !important;
       page-break-after: always !important;
       break-after: page !important;
@@ -1502,7 +1688,7 @@ export async function exportComprehensiveWorkbookStylePdf(
 
     const downloaded = await tryServerPdfDownload(
       fullVectorHtml,
-      'landscape',
+      orientation,
       fileName
     );
     if (downloaded) return;
@@ -1516,7 +1702,7 @@ export async function exportComprehensiveWorkbookStylePdf(
   host.style.position = 'fixed';
   host.style.top = '0';
   host.style.left = '-20000px';
-  host.style.width = '1680px';
+  host.style.width = `${sheetWidthPx}px`;
   host.style.background = '#FFFFFF';
   host.style.zIndex = '-9999';
   host.style.visibility = 'visible';
@@ -1540,14 +1726,14 @@ export async function exportComprehensiveWorkbookStylePdf(
 
   try {
     const pdf = new jsPDF({
-      orientation: 'landscape',
+      orientation,
       unit: 'mm',
       format: 'a4',
       compress: true,
     });
 
-    const pdfPageWidth = pdf.internal.pageSize.getWidth(); // 297mm
-    const pdfPageHeight = pdf.internal.pageSize.getHeight(); // 210mm
+    const pdfPageWidth = pdf.internal.pageSize.getWidth();
+    const pdfPageHeight = pdf.internal.pageSize.getHeight();
     const marginMm = 4;
     const maxWidthMm = pdfPageWidth - marginMm * 2;
     const maxHeightMm = pdfPageHeight - marginMm * 2;
@@ -1566,7 +1752,7 @@ export async function exportComprehensiveWorkbookStylePdf(
           useCORS: true,
           logging: false,
           backgroundColor: '#FFFFFF',
-          windowWidth: 1680,
+          windowWidth: sheetWidthPx,
           scrollX: 0,
           scrollY: 0,
           ignoreElements: ignoreFilter,
@@ -1590,7 +1776,7 @@ export async function exportComprehensiveWorkbookStylePdf(
               clonedHost.style.setProperty('display', 'block', 'important');
               clonedHost.style.setProperty('visibility', 'visible', 'important');
               clonedHost.style.setProperty('opacity', '1', 'important');
-              clonedHost.style.setProperty('width', '1680px', 'important');
+              clonedHost.style.setProperty('width', `${sheetWidthPx}px`, 'important');
               clonedHost.style.setProperty('height', 'auto', 'important');
             }
             const fixStyle = clonedDoc.createElement('style');
@@ -1614,7 +1800,7 @@ export async function exportComprehensiveWorkbookStylePdf(
 
         const imgData = canvas.toDataURL('image/jpeg', jpegQuality);
         if (i > 0) {
-          pdf.addPage('a4', 'landscape');
+          pdf.addPage('a4', orientation);
         }
 
         const ratio = canvas.width / Math.max(1, canvas.height);

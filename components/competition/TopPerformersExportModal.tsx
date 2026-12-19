@@ -29,6 +29,12 @@ import {
   TopReportPageBreakMode,
   TopReportSortMode,
 } from '../../utils/topPerformersReportExport';
+import {
+  DEFAULT_REPORT_TEXT_ALIGN,
+  ReportTextAlignMode,
+  measureTextBlockWidthPx,
+} from '../../utils/textAlignUtils';
+import ReportTextAlignSelector, { AlignedTextCell } from './ReportTextAlignSelector';
 
 interface TopPerformersExportModalProps {
   isOpen: boolean;
@@ -41,6 +47,8 @@ interface TopPerformersExportModalProps {
   initialSortMode?: TopReportSortMode;
   initialColumns?: TopReportColumnKey[];
   initialPageBreakMode?: TopReportPageBreakMode;
+  initialTextAlignMode?: ReportTextAlignMode;
+  onTextAlignModeChange?: (next: ReportTextAlignMode) => void;
 }
 
 export const TopPerformersExportModal: React.FC<TopPerformersExportModalProps> = ({
@@ -54,6 +62,8 @@ export const TopPerformersExportModal: React.FC<TopPerformersExportModalProps> =
   initialSortMode = 'score_desc',
   initialColumns = DEFAULT_TOP_REPORT_COLUMNS,
   initialPageBreakMode = 'separate_per_level',
+  initialTextAlignMode = DEFAULT_REPORT_TEXT_ALIGN,
+  onTextAlignModeChange,
 }) => {
   const resolvedInitialTop: number | 'all' = initialTopCount ?? 5;
   const [topCountMode, setTopCountMode] = useState<'custom' | 'all'>(
@@ -69,9 +79,17 @@ export const TopPerformersExportModal: React.FC<TopPerformersExportModalProps> =
   const [pageBreakMode, setPageBreakMode] = useState<TopReportPageBreakMode>(
     initialPageBreakMode
   );
+  const [textAlignMode, setTextAlignMode] = useState<ReportTextAlignMode>(
+    initialTextAlignMode
+  );
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [pdfProgress, setPdfProgress] = useState('');
   const [showColumnPicker, setShowColumnPicker] = useState(true);
+
+  const handleTextAlignChange = (next: ReportTextAlignMode) => {
+    setTextAlignMode(next);
+    onTextAlignModeChange?.(next);
+  };
 
   const effectiveTopCount: number | 'all' = topCountMode === 'all' ? 'all' : Math.max(1, topCountNum);
 
@@ -119,6 +137,7 @@ export const TopPerformersExportModal: React.FC<TopPerformersExportModalProps> =
       selectedColumns: activeColDefs.map(c => c.key),
       topCount: effectiveTopCount,
       sortMode,
+      textAlignMode,
       getEvaluatorName,
     });
     onToast?.(
@@ -146,6 +165,7 @@ export const TopPerformersExportModal: React.FC<TopPerformersExportModalProps> =
         topCount: effectiveTopCount,
         sortMode,
         pageBreakMode,
+        textAlignMode,
         getEvaluatorName,
         onProgress: msg => setPdfProgress(msg),
       });
@@ -473,6 +493,12 @@ export const TopPerformersExportModal: React.FC<TopPerformersExportModalProps> =
             </div>
           </div>
 
+          {/* 1-ج. خيار محاذاة النصوص والأسماء داخل الأعمدة */}
+          <ReportTextAlignSelector
+            value={textAlignMode}
+            onChange={handleTextAlignChange}
+          />
+
           {/* 2. زر وتخصيص الأعمدة الظاهرة في التقرير */}
           <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -584,87 +610,103 @@ export const TopPerformersExportModal: React.FC<TopPerformersExportModalProps> =
               </div>
             ) : (
               <div className="space-y-4">
-                {sections.map(sec => {
-                  const gradientClass =
-                    LEVEL_BADGE_THEMES[sec.levelIndex % LEVEL_BADGE_THEMES.length];
-                  return (
-                    <div
-                      key={sec.level.id}
-                      className="rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xs"
-                    >
-                      <div
-                        className={`bg-gradient-to-l ${gradientClass} text-white px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 border-b-2 border-amber-400`}
-                      >
-                        <span className="font-black text-xs sm:text-sm text-amber-200">
-                          {sec.level.name}
-                        </span>
-                        <span className="px-2.5 py-0.5 rounded-full bg-white/15 text-[11px] font-black tabular-nums">
-                          {sec.rows.length} من {sec.totalEvaluatedInLevel}
-                        </span>
-                      </div>
+                {(() => {
+                  const hasWidePreviewCol = activeColDefs.some(
+                    d => d.key === 'evaluatorScores' || d.key === 'juzsOrSurahs'
+                  );
+                  const previewCardWidthClass =
+                    hasWidePreviewCol || activeColDefs.length >= 5
+                      ? 'w-full'
+                      : activeColDefs.length <= 2
+                      ? 'w-full sm:max-w-[540px] mx-auto'
+                      : 'w-full sm:max-w-2xl mx-auto';
+                  const textAlignClass =
+                    textAlignMode === 'right' ? 'text-right' : 'text-center';
 
-                      {/* عرض الهاتف: بطاقات مرتبة متجاوبة بدون تمرير أفقي */}
-                      <div className="sm:hidden divide-y divide-slate-200 dark:divide-slate-800">
-                        {sec.rows.map((r, rIdx) => (
-                          <div
-                            key={r.participant?.id || rIdx}
-                            className={`p-3 space-y-1.5 ${
-                              r.rankInLevel === 1
-                                ? 'bg-amber-50/70 dark:bg-amber-950/20'
-                                : rIdx % 2 === 1
-                                ? 'bg-slate-50/70 dark:bg-slate-800/30'
-                                : ''
-                            }`}
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="font-black text-sm text-slate-900 dark:text-white leading-snug">
-                                {r.rankInLevel ? (
-                                  <span className="inline-block ml-1.5 px-2 py-0.5 rounded-lg bg-[#09152C] text-amber-300 text-[10px] tabular-nums">
-                                    #{r.rankInLevel}
-                                  </span>
-                                ) : null}
-                                {r.participant?.name}
-                              </div>
-                              {selectedColumns.includes('score') && (
-                                <span className="px-2.5 py-1 rounded-xl bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 font-black text-xs tabular-nums shrink-0">
-                                  {getTopReportCellValue(r, 'score', rIdx, getEvaluatorName)}
-                                </span>
-                              )}
-                            </div>
-
-                            <div className="flex flex-wrap gap-1.5 text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                              {activeColDefs
-                                .filter(d => d.key !== 'name' && d.key !== 'score')
-                                .map(d => (
-                                  <span
-                                    key={d.key}
-                                    className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
-                                  >
-                                    {d.shortLabel}:{' '}
-                                    <strong className="text-slate-900 dark:text-white">
-                                      {getTopReportCellValue(r, d.key, rIdx, getEvaluatorName)}
-                                    </strong>
-                                  </span>
-                                ))}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-
-                      {/* عرض الحاسوب والشاشات المتوسطة والكبيرة: جدول منسق متوازن مع عدد الأعمدة */}
-                      {(() => {
-                        const hasWideCol = activeColDefs.some(
-                          d => d.key === 'evaluatorScores' || d.key === 'juzsOrSurahs'
+                  return sections.map(sec => {
+                    const secBlockWidths: Partial<Record<TopReportColumnKey, number>> = {};
+                    if (textAlignMode === 'center_right') {
+                      activeColDefs.forEach(d => {
+                        if (d.pdfAlign !== 'right') return;
+                        const vals = sec.rows.map((r, rIdx) =>
+                          getTopReportCellValue(r, d.key, rIdx, getEvaluatorName)
                         );
-                        const isCompact = activeColDefs.length <= 3 && !hasWideCol;
-                        const useDual = isCompact && sec.rows.length >= 2;
-                        const centerLoneCol = activeColDefs.length === 1;
+                        secBlockWidths[d.key] = measureTextBlockWidthPx(vals, {
+                          fontSizePx: d.key === 'name' ? 13 : 12,
+                          isBold: true,
+                          maxWidthPx: 460,
+                          paddingPx: 6,
+                        });
+                      });
+                    }
+                    const gradientClass =
+                      LEVEL_BADGE_THEMES[sec.levelIndex % LEVEL_BADGE_THEMES.length];
+                    return (
+                      <div
+                        key={sec.level.id}
+                        className={`${previewCardWidthClass} rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xs`}
+                      >
+                        <div
+                          className={`bg-gradient-to-l ${gradientClass} text-white px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 border-b-2 border-amber-400`}
+                        >
+                          <span className="font-black text-xs sm:text-sm text-amber-200">
+                            {sec.level.name}
+                          </span>
+                          <span className="px-2.5 py-0.5 rounded-full bg-white/15 text-[11px] font-black tabular-nums">
+                            {sec.rows.length} من {sec.totalEvaluatedInLevel}
+                          </span>
+                        </div>
 
-                        const renderPreviewTable = (
-                          rowsSubset: any[],
-                          offsetIdx: number,
-                          fillerCount = 0
-                        ) => (
+                        {/* عرض الهاتف: بطاقات مرتبة متجاوبة بدون تمرير أفقي */}
+                        <div className="sm:hidden divide-y divide-slate-200 dark:divide-slate-800">
+                          {sec.rows.map((r, rIdx) => (
+                            <div
+                              key={r.participant?.id || rIdx}
+                              className={`p-3 space-y-1.5 ${
+                                r.rankInLevel === 1
+                                  ? 'bg-amber-50/70 dark:bg-amber-950/20'
+                                  : rIdx % 2 === 1
+                                  ? 'bg-slate-50/70 dark:bg-slate-800/30'
+                                  : ''
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="font-black text-sm text-slate-900 dark:text-white leading-snug">
+                                  {r.rankInLevel ? (
+                                    <span className="inline-block ml-1.5 px-2 py-0.5 rounded-lg bg-[#09152C] text-amber-300 text-[10px] tabular-nums">
+                                      #{r.rankInLevel}
+                                    </span>
+                                  ) : null}
+                                  {r.participant?.name}
+                                </div>
+                                {selectedColumns.includes('score') && (
+                                  <span className="px-2.5 py-1 rounded-xl bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 font-black text-xs tabular-nums shrink-0">
+                                    {getTopReportCellValue(r, 'score', rIdx, getEvaluatorName)}
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="flex flex-wrap gap-1.5 text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                                {activeColDefs
+                                  .filter(d => d.key !== 'name' && d.key !== 'score')
+                                  .map(d => (
+                                    <span
+                                      key={d.key}
+                                      className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                                    >
+                                      {d.shortLabel}:{' '}
+                                      <strong className="text-slate-900 dark:text-white">
+                                        {getTopReportCellValue(r, d.key, rIdx, getEvaluatorName)}
+                                      </strong>
+                                    </span>
+                                  ))}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+
+                        {/* عرض الحاسوب والشاشات المتوسطة والكبيرة: جدول واحد متناسب العرض ومتطابق مع رأس البطاقة */}
+                        <div className="hidden sm:block overflow-x-auto">
                           <table className="w-full text-right text-xs sm:text-[13px] border-collapse">
                             <thead>
                               <tr className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 border-b border-slate-200 dark:border-slate-700 font-black">
@@ -672,9 +714,7 @@ export const TopPerformersExportModal: React.FC<TopPerformersExportModalProps> =
                                   <th
                                     key={d.key}
                                     className={`p-2.5 border-l border-slate-200 dark:border-slate-700 last:border-l-0 ${
-                                      centerLoneCol || d.pdfAlign === 'center'
-                                        ? 'text-center'
-                                        : 'text-right'
+                                      d.pdfAlign === 'right' ? textAlignClass : 'text-center'
                                     }`}
                                   >
                                     {d.shortLabel}
@@ -683,112 +723,60 @@ export const TopPerformersExportModal: React.FC<TopPerformersExportModalProps> =
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-200 dark:divide-slate-800 font-bold">
-                              {rowsSubset.map((r, rIdx) => {
-                                const realIdx = offsetIdx + rIdx;
-                                return (
-                                  <tr
-                                    key={r.participant?.id || realIdx}
-                                    className={
-                                      r.rankInLevel === 1
-                                        ? 'bg-amber-50/70 dark:bg-amber-950/15'
-                                        : realIdx % 2 === 1
-                                        ? 'bg-slate-50/60 dark:bg-slate-800/30'
-                                        : ''
-                                    }
-                                  >
-                                    {activeColDefs.map(d => {
-                                      const val = getTopReportCellValue(
-                                        r,
-                                        d.key,
-                                        realIdx,
-                                        getEvaluatorName
-                                      );
-                                      return (
-                                        <td
-                                          key={d.key}
-                                          className={`p-2.5 border-l border-slate-200 dark:border-slate-800 last:border-l-0 ${
-                                            centerLoneCol || d.pdfAlign === 'center'
-                                              ? 'text-center'
-                                              : 'text-right'
-                                          } ${
-                                            d.key === 'name'
-                                              ? 'font-black text-slate-900 dark:text-white'
-                                              : d.key === 'score'
-                                              ? 'font-black text-emerald-700 dark:text-emerald-300 tabular-nums'
-                                              : ''
-                                          }`}
-                                        >
-                                          {val}
-                                        </td>
-                                      );
-                                    })}
-                                  </tr>
-                                );
-                              })}
-                              {fillerCount > 0 &&
-                                Array.from({ length: fillerCount }).map((_, fIdx) => (
-                                  <tr
-                                    key={`filler-${fIdx}`}
-                                    className="bg-slate-50/40 dark:bg-slate-900/40"
-                                  >
-                                    {activeColDefs.map(d => (
+                              {sec.rows.map((r, rIdx) => (
+                                <tr
+                                  key={r.participant?.id || rIdx}
+                                  className={
+                                    r.rankInLevel === 1
+                                      ? 'bg-amber-50/70 dark:bg-amber-950/15'
+                                      : rIdx % 2 === 1
+                                      ? 'bg-slate-50/60 dark:bg-slate-800/30'
+                                      : ''
+                                  }
+                                >
+                                  {activeColDefs.map(d => {
+                                    const val = getTopReportCellValue(
+                                      r,
+                                      d.key,
+                                      rIdx,
+                                      getEvaluatorName
+                                    );
+                                    const isTextCol = d.pdfAlign === 'right';
+                                    return (
                                       <td
                                         key={d.key}
-                                        className="p-2.5 text-center text-transparent select-none border-l border-slate-200 dark:border-slate-800 last:border-l-0"
+                                        className={`p-2.5 border-l border-slate-200 dark:border-slate-800 last:border-l-0 ${
+                                          isTextCol ? textAlignClass : 'text-center'
+                                        } ${
+                                          d.key === 'name'
+                                            ? 'font-black text-slate-900 dark:text-white'
+                                            : d.key === 'score'
+                                            ? 'font-black text-emerald-700 dark:text-emerald-300 tabular-nums'
+                                            : ''
+                                        }`}
                                       >
-                                        —
+                                        {isTextCol ? (
+                                          <AlignedTextCell
+                                            mode={textAlignMode}
+                                            blockWidthPx={secBlockWidths[d.key]}
+                                          >
+                                            {val}
+                                          </AlignedTextCell>
+                                        ) : (
+                                          val
+                                        )}
                                       </td>
-                                    ))}
-                                  </tr>
-                                ))}
+                                    );
+                                  })}
+                                </tr>
+                              ))}
                             </tbody>
                           </table>
-                        );
-
-                        if (useDual) {
-                          const mid = Math.ceil(sec.rows.length / 2);
-                          const rightRows = sec.rows.slice(0, mid);
-                          const leftRows = sec.rows.slice(mid);
-                          const fillerCount = Math.max(0, rightRows.length - leftRows.length);
-                          return (
-                            <div className="hidden sm:grid sm:grid-cols-2 divide-x divide-x-reverse divide-[#09152C]/25 dark:divide-slate-700">
-                              <div className="min-w-0">
-                                {renderPreviewTable(rightRows, 0)}
-                              </div>
-                              <div className="min-w-0">
-                                {renderPreviewTable(leftRows, mid, fillerCount)}
-                              </div>
-                            </div>
-                          );
-                        }
-
-                        if (isCompact) {
-                          return (
-                            <div className="hidden sm:block p-4 bg-slate-50/70 dark:bg-slate-800/30">
-                              <div
-                                className={`w-full ${
-                                  activeColDefs.length === 1
-                                    ? 'max-w-lg'
-                                    : activeColDefs.length === 2
-                                    ? 'max-w-xl'
-                                    : 'max-w-2xl'
-                                } mx-auto rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xs`}
-                              >
-                                {renderPreviewTable(sec.rows, 0)}
-                              </div>
-                            </div>
-                          );
-                        }
-
-                        return (
-                          <div className="hidden sm:block overflow-x-auto">
-                            {renderPreviewTable(sec.rows, 0)}
-                          </div>
-                        );
-                      })()}
-                    </div>
-                  );
-                })}
+                        </div>
+                      </div>
+                    );
+                  });
+                })()}
               </div>
             )}
           </div>

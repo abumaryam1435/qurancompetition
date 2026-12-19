@@ -9,6 +9,7 @@ const LEFT_AWQAF_GOLD_LOGO_URL = '/awqaf_gold_transparent.png';
 
 interface OfficialBannerCrestsBandProps {
   compactMobile?: boolean;
+  compact?: boolean;
   variant?: 'default' | 'supervisor' | 'login';
   className?: string;
 }
@@ -23,6 +24,7 @@ interface OfficialBannerCrestsBandProps {
  */
 export const OfficialBannerCrestsBand: React.FC<OfficialBannerCrestsBandProps> = ({
   compactMobile = false,
+  compact = false,
   variant = 'default',
   className = '',
 }) => {
@@ -89,28 +91,37 @@ export const OfficialBannerCrestsBand: React.FC<OfficialBannerCrestsBandProps> =
     ? 'bg-gradient-to-b from-[#FAFDF9]/90 via-[#F4F8F4]/85 to-[#ECF3EE]/90 dark:from-[#0B172E]/95 dark:via-[#112346]/90 dark:to-[#0B172E]/95 backdrop-blur-md border-b border-[#D4AF37]/60'
     : 'bg-gradient-to-b from-[#FAFDF9]/95 via-[#F3F8F3]/90 to-[#EAF3EC]/95 dark:from-[#0B172E]/95 dark:via-[#112346]/90 dark:to-[#0B172E]/95 backdrop-blur-md border-b border-[#D4AF37]/60';
 
-  const innerPaddingClasses = isSupervisor
+  const innerPaddingClasses = compact
+    ? 'mx-auto px-2.5 sm:px-4 py-2 sm:py-2.5'
+    : isSupervisor
     ? 'max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-2 sm:py-3'
     : compactMobile
     ? 'max-w-7xl mx-auto px-2.5 sm:px-6 md:px-10 py-2 sm:py-3.5 md:py-4'
     : 'max-w-7xl mx-auto px-2.5 sm:px-6 md:px-10 py-2.5 sm:py-4 md:py-5';
 
-  const gridClasses =
-    'grid-cols-[minmax(0,1fr)_minmax(0,2.05fr)_minmax(0,1fr)] sm:grid-cols-[minmax(0,1fr)_minmax(0,1.8fr)_minmax(0,1fr)] gap-2 sm:gap-4';
+  const gridClasses = compact
+    ? 'grid-cols-[minmax(0,0.9fr)_minmax(0,1.75fr)_minmax(0,0.9fr)] gap-1.5 sm:gap-2.5'
+    : 'grid-cols-[minmax(0,1fr)_minmax(0,2.05fr)_minmax(0,1fr)] sm:grid-cols-[minmax(0,1fr)_minmax(0,1.8fr)_minmax(0,1fr)] gap-2 sm:gap-4';
 
-  const sideLogoSizeClasses = isSupervisor
+  const sideLogoSizeClasses = compact
+    ? 'max-h-[40px] sm:max-h-[50px] max-w-full sm:max-w-[125px]'
+    : isSupervisor
     ? 'max-h-[42px] sm:max-h-[60px] md:max-h-[70px] max-w-full sm:max-w-[165px]'
     : compactMobile
     ? 'max-h-[48px] sm:max-h-[76px] md:max-h-[88px] max-w-full sm:max-w-[180px]'
     : 'max-h-[54px] sm:max-h-[84px] md:max-h-[96px] max-w-full sm:max-w-[185px]';
 
-  const leftAwqafSizeClasses = isSupervisor
+  const leftAwqafSizeClasses = compact
+    ? 'max-h-[40px] sm:max-h-[50px] max-w-full sm:max-w-[135px]'
+    : isSupervisor
     ? 'max-h-[42px] sm:max-h-[60px] md:max-h-[70px] max-w-full sm:max-w-[190px]'
     : compactMobile
     ? 'max-h-[48px] sm:max-h-[76px] md:max-h-[88px] max-w-full sm:max-w-[205px]'
     : 'max-h-[54px] sm:max-h-[84px] md:max-h-[96px] max-w-full sm:max-w-[210px]';
 
-  const centerLogoSizeClasses = isSupervisor
+  const centerLogoSizeClasses = compact
+    ? 'max-h-[46px] sm:max-h-[58px] max-w-full sm:max-w-[270px]'
+    : isSupervisor
     ? 'max-h-[48px] sm:max-h-[68px] md:max-h-[78px] max-w-full sm:max-w-[380px] md:max-w-[440px]'
     : compactMobile
     ? 'max-h-[54px] sm:max-h-[84px] md:max-h-[96px] max-w-full sm:max-w-[440px] md:max-w-[500px]'
