@@ -1,10 +1,14 @@
 import type { Competition, GlobalEvaluator, User } from '../types';
+import XLSXStyle from 'xlsx-js-style';
 import {
   appendStyledSheet,
   createStyledSheetFromRows,
   createStyledWorkbook,
   writeStyledWorkbookFile,
 } from './excelStyledExport';
+import { importFullBackupFromExcel } from './backupExcelImport';
+
+export { importFullBackupFromExcel };
 
 export interface StyledBackupExcelOptions {
   appName: string;
@@ -12,6 +16,10 @@ export interface StyledBackupExcelOptions {
   competitions: Competition[];
   globalEvaluators: GlobalEvaluator[];
   users: User[];
+  customLogo?: string | null;
+  supervisorPassword?: string;
+  setupPdfColumns?: Record<string, any>;
+  darkMode?: boolean;
 }
 
 function formatDateTimeAr(ts?: number | string): string {
@@ -448,6 +456,33 @@ export function exportFullBackupToStyledExcel(options: StyledBackupExcelOptions)
       },
     });
     appendStyledSheet(wb, configSheet, 'الخصومات والمقاطع', 6);
+  }
+
+  // 7. ورقة تقنية مدمجة لحفظ البيانات الخام لضمان استعادة فورية دقيقة 100%
+  try {
+    const rawBackupPayload = {
+      version: '3.0-competitions-complete',
+      exportedAt: new Date().toISOString(),
+      appName,
+      customLogo: options.customLogo ?? null,
+      supervisorPassword: options.supervisorPassword,
+      activeCompetitionId,
+      darkMode: options.darkMode,
+      setupPdfColumns: options.setupPdfColumns,
+      competitions: safeComps,
+      globalEvaluators: safeGlobalEvals,
+      users: safeUsers,
+    };
+    const rawStr = JSON.stringify(rawBackupPayload);
+    const CHUNK_SIZE = 25000;
+    const chunkRows: any[][] = [['_SYS_BACKUP_CHUNK_']];
+    for (let i = 0; i < rawStr.length; i += CHUNK_SIZE) {
+      chunkRows.push([rawStr.slice(i, i + CHUNK_SIZE)]);
+    }
+    const rawSheet = XLSXStyle.utils.aoa_to_sheet(chunkRows);
+    appendStyledSheet(wb, rawSheet, '_SYSTEM_BACKUP_RAW_', 7);
+  } catch (err) {
+    console.warn('Could not append raw backup sheet:', err);
   }
 
   const fileName = `نسخة_احتياطية_شاملة_المسابقات_واللجان_${dateStr}.xlsx`;

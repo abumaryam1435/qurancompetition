@@ -14,7 +14,10 @@ import {
   reconnectFirebaseCloud,
   sanitizeForFirebase,
 } from '../utils/firebase';
-import { exportFullBackupToStyledExcel } from '../utils/backupExcelExport';
+import {
+  exportFullBackupToStyledExcel,
+  importFullBackupFromExcel,
+} from '../utils/backupExcelExport';
 import {
   Cloud,
   RefreshCw,
@@ -56,9 +59,11 @@ export const Settings: React.FC = () => {
   const [showRestoreArchiveModal, setShowRestoreArchiveModal] = useState(false);
   const [isUploadingToNewDb, setIsUploadingToNewDb] = useState(false);
   const [isSyncingNow, setIsSyncingNow] = useState(false);
+  const [isImportingExcel, setIsImportingExcel] = useState(false);
 
   const logoInputRef = useRef<HTMLInputElement>(null);
   const backupInputRef = useRef<HTMLInputElement>(null);
+  const excelBackupInputRef = useRef<HTMLInputElement>(null);
   const { isInstallable, isInstalled, install } = usePWAInstall();
 
   const showFeedback = (type: 'success' | 'error', text: string) => {
@@ -312,6 +317,9 @@ export const Settings: React.FC = () => {
         competitions: competitions || [],
         globalEvaluators: globalEvaluators || [],
         users: users || [],
+        customLogo: customLogo,
+        supervisorPassword: supervisorPassword,
+        darkMode: darkMode,
       });
       showFeedback(
         'success',
@@ -328,6 +336,11 @@ export const Settings: React.FC = () => {
   const handleImportBackup = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+
+    if (file.name.toLowerCase().endsWith('.xlsx') || file.name.toLowerCase().endsWith('.xls')) {
+      handleImportExcelBackup(e);
+      return;
+    }
 
     const reader = new FileReader();
     reader.onload = () => {
@@ -359,6 +372,58 @@ export const Settings: React.FC = () => {
     };
     reader.readAsText(file);
     if (backupInputRef.current) backupInputRef.current.value = '';
+  };
+
+  const handleImportExcelBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (file.name.toLowerCase().endsWith('.json')) {
+      handleImportBackup(e);
+      return;
+    }
+
+    try {
+      setIsImportingExcel(true);
+      const parsed = await importFullBackupFromExcel(file);
+      const importedComps = Array.isArray(parsed.competitions) ? parsed.competitions : (competitions || []);
+      const totalLevels = importedComps.reduce((s, c) => s + (c.levels?.length || 0), 0);
+      const totalCommittees = importedComps.reduce(
+        (s, c) => s + (c.levels || []).reduce((ls, l) => ls + (l.committees?.length || 0), 0),
+        0
+      );
+      const totalParticipants = importedComps.reduce((s, c) => s + (c.participants?.length || 0), 0);
+      const totalEvaluations = importedComps.reduce((s, c) => s + (c.evaluations?.length || 0), 0);
+
+      importFullBackup({
+        competitions: importedComps,
+        users: Array.isArray(parsed.users) ? parsed.users : users,
+        globalEvaluators: Array.isArray(parsed.globalEvaluators) ? parsed.globalEvaluators : globalEvaluators,
+        customLogo: parsed.customLogo !== undefined ? parsed.customLogo : customLogo,
+        supervisorPassword: parsed.supervisorPassword || supervisorPassword,
+        appName: parsed.appName || appName,
+        activeCompetitionId:
+          parsed.activeCompetitionId !== undefined ? parsed.activeCompetitionId : activeCompetitionId,
+        setupPdfColumns:
+          parsed.setupPdfColumns && typeof parsed.setupPdfColumns === 'object'
+            ? parsed.setupPdfColumns
+            : undefined,
+        darkMode: typeof parsed.darkMode === 'boolean' ? parsed.darkMode : undefined,
+      });
+
+      showFeedback(
+        'success',
+        `تم استيراد واستعادة النسخة الاحتياطية من ملف الإكسل بنجاح (${importedComps.length} مسابقة، ${totalLevels} مستوى، ${totalCommittees} لجنة، ${totalParticipants} متسابق، ${totalEvaluations} تقييم، مع اللجان والمقيمين والنتائج والإعدادات).`
+      );
+    } catch (err: any) {
+      showFeedback(
+        'error',
+        `تعذر استيراد ملف الإكسل: ${String(err?.message || err || 'ملف غير صالح')}`
+      );
+    } finally {
+      setIsImportingExcel(false);
+      if (excelBackupInputRef.current) excelBackupInputRef.current.value = '';
+    }
   };
 
   const isConnected = firebaseConnectionStatus === 'connected';
@@ -502,11 +567,12 @@ export const Settings: React.FC = () => {
         </p>
 
         <div className="flex flex-col sm:flex-row flex-wrap gap-2.5">
-          <div className="grid grid-cols-1 sm:flex sm:flex-wrap gap-2.5 w-full sm:w-auto">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2.5 w-full sm:w-auto">
             <button
               type="button"
               onClick={handleExportBackup}
               className="min-h-[46px] px-3.5 sm:px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs sm:text-sm transition active:scale-95 shadow-sm flex items-center justify-center gap-1.5 cursor-pointer"
+              title="تصدير نسخة احتياطية كاملة بصيغة JSON"
             >
               <Download size={16} />
               <span>تصدير نسخة (JSON)</span>
@@ -516,6 +582,7 @@ export const Settings: React.FC = () => {
               type="button"
               onClick={handleExportExcelBackup}
               className="min-h-[46px] px-3.5 sm:px-4 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-bold text-xs sm:text-sm transition active:scale-95 shadow-sm flex items-center justify-center gap-1.5 cursor-pointer"
+              title="تصدير نسخة احتياطية منسقة بالألوان واللجان بصيغة Excel (XLSX)"
             >
               <FileSpreadsheet size={16} />
               <span>تصدير نسخة (XLSX منسق)</span>
@@ -524,17 +591,40 @@ export const Settings: React.FC = () => {
             <input
               ref={backupInputRef}
               type="file"
-              accept=".json"
+              accept=".json,.xlsx,.xls"
               onChange={handleImportBackup}
               className="hidden"
             />
             <button
               type="button"
               onClick={() => backupInputRef.current?.click()}
-              className="min-h-[46px] px-3.5 sm:px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs sm:text-sm transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
+              className="min-h-[46px] px-3.5 sm:px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs sm:text-sm transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer border border-slate-200 dark:border-slate-700"
+              title="استيراد واستعادة نسخة احتياطية من ملف JSON"
             >
               <Upload size={16} />
-              <span>استيراد نسخة</span>
+              <span>استيراد نسخة (JSON)</span>
+            </button>
+
+            <input
+              ref={excelBackupInputRef}
+              type="file"
+              accept=".xlsx,.xls,.json"
+              onChange={handleImportExcelBackup}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={isImportingExcel}
+              onClick={() => excelBackupInputRef.current?.click()}
+              className="min-h-[46px] px-3.5 sm:px-4 py-2.5 rounded-xl bg-teal-50 dark:bg-teal-950/40 hover:bg-teal-100 dark:hover:bg-teal-900/60 text-teal-800 dark:text-teal-200 border border-teal-300 dark:border-teal-800 font-bold text-xs sm:text-sm transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              title="استيراد واستعادة نسخة احتياطية كاملة من ملف إكسل (XLSX)"
+            >
+              {isImportingExcel ? (
+                <RefreshCw size={16} className="animate-spin" />
+              ) : (
+                <FileSpreadsheet size={16} />
+              )}
+              <span>{isImportingExcel ? 'جارٍ الاستيراد...' : 'استيراد نسخة (XLSX / Excel)'}</span>
             </button>
           </div>
 

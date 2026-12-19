@@ -3674,35 +3674,37 @@ function CompetitionSettings({
         )}
       </div>
 
-      <div className="max-w-2xl space-y-6">
+      <div className="w-full max-w-2xl space-y-6">
       {/* إدارة كلمات مرور المقيمين في هذه المسابقة */}
       <div className="p-4 sm:p-5 rounded-2xl border-2 border-amber-300 dark:border-amber-800/70 bg-gradient-to-br from-amber-50/70 via-white to-emerald-50/40 dark:from-slate-800/90 dark:via-slate-900 dark:to-slate-800/80 space-y-4 shadow-xs">
-        <div className="flex flex-wrap items-start justify-between gap-2.5">
-          <div className="space-y-1 min-w-0 flex-1">
-            <h3 className="text-sm sm:text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
-              <KeyRound size={19} className="text-amber-600 dark:text-amber-400 shrink-0" />
-              <span>إدارة كلمات مرور المقيمين في هذه المسابقة</span>
-            </h3>
-            <p className="text-xs font-bold text-slate-600 dark:text-slate-300 leading-relaxed">
-              الافتراضي هو تعيين كلمة مرور واحدة موحدة لجميع المقيمين في هذه المسابقة، ويمكنك في أي وقت التبديل إلى كلمة مرور خاصة لكل مقيم.
-            </p>
+        <div className="space-y-2">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <KeyRound size={20} className="text-amber-600 dark:text-amber-400 shrink-0" />
+              <h3 className="text-sm sm:text-base font-black text-slate-900 dark:text-white leading-snug">
+                إدارة كلمات مرور المقيمين في هذه المسابقة
+              </h3>
+            </div>
+            <span
+              className={`self-start sm:self-auto px-3 py-1 rounded-full text-[11px] font-black shrink-0 whitespace-nowrap shadow-xs ${
+                passwordMode === 'shared'
+                  ? 'bg-emerald-700 text-white'
+                  : 'bg-indigo-700 text-white'
+              }`}
+            >
+              {passwordMode === 'shared' ? 'كلمة مرور موحدة (الافتراضي)' : 'كلمة مرور لكل مقيم'}
+            </span>
           </div>
-          <span
-            className={`px-3 py-1 rounded-full text-[11px] font-black shrink-0 ${
-              passwordMode === 'shared'
-                ? 'bg-emerald-700 text-white'
-                : 'bg-indigo-700 text-white'
-            }`}
-          >
-            {passwordMode === 'shared' ? 'كلمة مرور موحدة (الافتراضي)' : 'كلمة مرور لكل مقيم'}
-          </span>
+          <p className="text-xs font-bold text-slate-600 dark:text-slate-300 leading-relaxed block w-full">
+            الافتراضي هو تعيين كلمة مرور واحدة موحدة لجميع المقيمين في هذه المسابقة، ويمكنك في أي وقت التبديل إلى كلمة مرور خاصة لكل مقيم.
+          </p>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <button
             type="button"
             onClick={() => handleSwitchPasswordMode('shared')}
-            className={`p-3.5 rounded-xl border-2 text-right transition cursor-pointer flex items-start gap-2.5 ${
+            className={`p-3.5 rounded-xl border-2 text-right transition cursor-pointer flex items-start gap-2.5 w-full ${
               passwordMode === 'shared'
                 ? 'bg-emerald-700 text-white border-emerald-700 shadow-sm'
                 : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
@@ -3717,7 +3719,7 @@ function CompetitionSettings({
             >
               {passwordMode === 'shared' && <Check size={13} strokeWidth={3} />}
             </div>
-            <div className="space-y-0.5">
+            <div className="space-y-0.5 min-w-0 flex-1">
               <div className="font-black text-xs sm:text-sm flex flex-wrap items-center gap-1.5">
                 <span>كلمة مرور واحدة للمسابقة</span>
                 <span
@@ -3745,7 +3747,7 @@ function CompetitionSettings({
           <button
             type="button"
             onClick={() => handleSwitchPasswordMode('individual')}
-            className={`p-3.5 rounded-xl border-2 text-right transition cursor-pointer flex items-start gap-2.5 ${
+            className={`p-3.5 rounded-xl border-2 text-right transition cursor-pointer flex items-start gap-2.5 w-full ${
               passwordMode === 'individual'
                 ? 'bg-indigo-700 text-white border-indigo-700 shadow-sm'
                 : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-indigo-400'
@@ -3760,7 +3762,7 @@ function CompetitionSettings({
             >
               {passwordMode === 'individual' && <Check size={13} strokeWidth={3} />}
             </div>
-            <div className="space-y-0.5">
+            <div className="space-y-0.5 min-w-0 flex-1">
               <div className="font-black text-xs sm:text-sm">
                 كلمة مرور خاصة لكل مقيم
               </div>
@@ -3845,28 +3847,30 @@ function CompetitionSettings({
             : 'border-red-300 dark:border-red-900/60 bg-red-50/50 dark:bg-red-950/20'
         }`}
       >
-        <div className="flex items-start justify-between gap-3">
-          <div className="space-y-1">
-            <h3 className="text-sm sm:text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
+        <div className="space-y-2">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
               <ShieldCheck
-                size={19}
-                className={comp.isActive ? 'text-emerald-600' : 'text-red-600'}
+                size={20}
+                className={`shrink-0 ${comp.isActive ? 'text-emerald-600' : 'text-red-600'}`}
               />
-              <span>حالة تفعيل المسابقة للمقيمين والمعلمين</span>
-            </h3>
-            <p className="text-xs font-bold text-slate-600 dark:text-slate-300 leading-relaxed">
-              إذا لم يتم تفعيل المسابقة: لن يتمكن المقيمون من تسجيل الدخول للتطبيق، ولن تظهر أسماء المشاركين للمعلمين/المقيمين حتى يتم تفعيلها.
-            </p>
+              <h3 className="text-sm sm:text-base font-black text-slate-900 dark:text-white leading-snug">
+                حالة تفعيل المسابقة للمقيمين والمعلمين
+              </h3>
+            </div>
+            <span
+              className={`self-start sm:self-auto px-3 py-1 rounded-full text-xs font-black shrink-0 whitespace-nowrap shadow-xs ${
+                comp.isActive
+                  ? 'bg-emerald-700 text-white'
+                  : 'bg-red-600 text-white'
+              }`}
+            >
+              {comp.isActive ? 'مفعّلة حالياً ✓' : 'غير مفعّلة ✕'}
+            </span>
           </div>
-          <span
-            className={`px-3 py-1 rounded-full text-xs font-black shrink-0 ${
-              comp.isActive
-                ? 'bg-emerald-700 text-white'
-                : 'bg-red-600 text-white'
-            }`}
-          >
-            {comp.isActive ? 'مفعّلة حالياً ✓' : 'غير مفعّلة ✕'}
-          </span>
+          <p className="text-xs font-bold text-slate-600 dark:text-slate-300 leading-relaxed block w-full">
+            إذا لم يتم تفعيل المسابقة: لن يتمكن المقيمون من تسجيل الدخول للتطبيق، ولن تظهر أسماء المشاركين للمعلمين/المقيمين حتى يتم تفعيلها.
+          </p>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
@@ -3877,7 +3881,7 @@ function CompetitionSettings({
                 onToggleActive(true);
               }
             }}
-            className={`min-h-[46px] px-4 py-2.5 rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition cursor-pointer border-2 ${
+            className={`w-full min-h-[46px] px-4 py-2.5 rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition cursor-pointer border-2 ${
               comp.isActive
                 ? 'bg-emerald-700 text-white border-emerald-700 shadow-sm'
                 : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
@@ -3894,7 +3898,7 @@ function CompetitionSettings({
                 onToggleActive(false);
               }
             }}
-            className={`min-h-[46px] px-4 py-2.5 rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition cursor-pointer border-2 ${
+            className={`w-full min-h-[46px] px-4 py-2.5 rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition cursor-pointer border-2 ${
               !comp.isActive
                 ? 'bg-red-600 text-white border-red-600 shadow-sm'
                 : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-red-400'

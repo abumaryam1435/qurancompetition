@@ -353,9 +353,12 @@ export function isOfficialDhahirahCompetition(comp: Partial<Competition> | undef
  */
 export function needsOfficialDhahirahCloudRepair(comp: Partial<Competition> | undefined): boolean {
   if (!comp) return false;
+  if ((comp as any)._isIncompleteStub || (comp as any)._storedInSeparateDoc) return false;
+  const pLen = (comp.participants || []).length;
+  if (pLen < 50) return false;
+
   const info = getOfficialDhahirahMatchInfo(comp);
   const name = String(comp.name || '');
-  const pLen = (comp.participants || []).length;
   const isStrongAutoMatch =
     String(comp.id) === '1794213672451' ||
     info.matchedCount >= 15 ||

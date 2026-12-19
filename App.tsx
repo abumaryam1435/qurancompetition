@@ -1069,15 +1069,27 @@ const App: React.FC = () => {
           return { ...prev, users: INITIAL_USERS };
         }
         if (key === 'competitions') {
-          if (incomingList.some(rawComp => Boolean((rawComp as any)?._isIncompleteStub))) {
+          if (
+            incomingList.some(
+              rawComp =>
+                Boolean((rawComp as any)?._isIncompleteStub) ||
+                Boolean(
+                  (rawComp as any)?._storedInSeparateDoc &&
+                    (!Array.isArray((rawComp as any)?.participants) ||
+                      (rawComp as any).participants.length === 0)
+                )
+            )
+          ) {
+            // تجاهل المسودات غير المكتملة وانتظار قراءة المستند الكامل للمسابقة
             return prev;
           }
           const repairCandidates = incomingList.filter(
             rawComp =>
               rawComp &&
               !(rawComp as any)._isIncompleteStub &&
-              (!(rawComp as any)._storedInSeparateDoc ||
-                (Array.isArray(rawComp.participants) && rawComp.participants.length > 0)) &&
+              !(rawComp as any)._storedInSeparateDoc &&
+              Array.isArray(rawComp.participants) &&
+              rawComp.participants.length >= 50 &&
               !autoRepairedDhahirahIdsRef.current.has(String(rawComp.id)) &&
               needsOfficialDhahirahCloudRepair(rawComp)
           );
@@ -1482,7 +1494,14 @@ const App: React.FC = () => {
   const contextValue = useMemo(
     () => ({
       users: data.users || [],
-      competitions: (data.competitions || []).map(normalizeCompetition),
+      competitions: [...(data.competitions || [])]
+        .map(normalizeCompetition)
+        .sort((a, b) => {
+          const numA = Number(a.id) || 0;
+          const numB = Number(b.id) || 0;
+          if (numB !== numA) return numB - numA;
+          return 0;
+        }),
       updateCompetitions,
       setCompetitionsLocally,
       globalEvaluators,

@@ -320,10 +320,6 @@ function getOrderedColumnDefs(selectedColumns: TopReportColumnKey[]): TopReportC
     : TOP_REPORT_COLUMN_DEFS.filter(d => DEFAULT_TOP_REPORT_COLUMNS.includes(d.key));
 }
 
-function getSortModeTitle(sortMode: TopReportSortMode): string {
-  return TOP_REPORT_SORT_OPTIONS.find(o => o.value === sortMode)?.label || 'تنازلياً حسب الدرجة';
-}
-
 const EXCEL_THIN_BORDER = {
   top: { style: 'thin', color: { rgb: 'CBD5E1' } },
   bottom: { style: 'thin', color: { rgb: 'CBD5E1' } },
@@ -357,15 +353,12 @@ export function exportTopPerformersExcel(params: {
     sections,
     selectedColumns,
     topCount,
-    sortMode,
     textAlignMode = DEFAULT_REPORT_TEXT_ALIGN,
     getEvaluatorName,
   } = params;
   const colDefs = getOrderedColumnDefs(selectedColumns);
   const colCount = Math.max(1, colDefs.length);
   const topLabel = topCount === 'all' ? 'جميع المتسابقين المُقيّمين' : `الأوائل (${topCount}) من كل مستوى`;
-  const sortLabel = getSortModeTitle(sortMode);
-  const totalShown = sections.reduce((sum, s) => sum + s.rows.length, 0);
 
   const wb = createStyledWorkbook();
   let sheetCounter = 1;
@@ -392,7 +385,7 @@ export function exportTopPerformersExcel(params: {
   rowMeta.set(0, { kind: 'banner' });
 
   const subRow = new Array(colCount).fill('');
-  subRow[0] = `الترتيب داخل كل مستوى: ${sortLabel} | إجمالي الأسماء بالتقرير: ${totalShown} | تاريخ التصدير: ${new Date().toLocaleDateString('ar-OM')}`;
+  subRow[0] = `تاريخ التصدير: ${new Date().toLocaleDateString('ar-OM')}`;
   aoa.push(subRow);
   merges.push({ s: { r: 1, c: 0 }, e: { r: 1, c: colCount - 1 } });
   rowHeights.push({ hpt: 24 });
@@ -583,7 +576,7 @@ export function exportTopPerformersExcel(params: {
 
     const wsLevel = createStyledSheetFromRows(levelRows, {
       titleBanner: `${comp.name} — ${sec.level.name} (${topLabel})`,
-      subtitleBanner: `الترتيب: ${sortLabel} | المعروض: ${sec.rows.length} من أصل ${sec.totalEvaluatedInLevel} متسابق مُقيّم | الدرجة العظمى: ${sec.level.maxScore}`,
+      subtitleBanner: `المعروض: ${sec.rows.length} من أصل ${sec.totalEvaluatedInLevel} متسابق مُقيّم | الدرجة العظمى: ${sec.level.maxScore}`,
       colWidths: colDefs.map(d => d.excelWidth),
       theme: getLevelSheetTheme(sec.levelIndex),
     });
@@ -899,7 +892,6 @@ export async function exportTopPerformersPdf(params: {
     sections,
     selectedColumns,
     topCount,
-    sortMode,
     pageBreakMode = 'separate_per_level',
     textAlignMode = DEFAULT_REPORT_TEXT_ALIGN,
     getEvaluatorName,
@@ -934,8 +926,6 @@ export async function exportTopPerformersPdf(params: {
     topCount === 'all'
       ? 'جميع المتسابقين المُقيّمين'
       : `الأوائل (${topCount}) من كل مستوى`;
-  const sortLabel = getSortModeTitle(sortMode);
-  const totalShown = sections.reduce((sum, s) => sum + s.rows.length, 0);
   const issueDateStr = new Date().toLocaleDateString('ar-OM', {
     year: 'numeric',
     month: 'long',
@@ -1119,14 +1109,12 @@ export async function exportTopPerformersPdf(params: {
           </div>
           <div style="text-align:${isTightHeader ? 'right' : 'left'};">
             <div style="font-weight:900;font-size:${isTightHeader ? '12px' : '14px'};color:#FFFFFF;">تقرير ${escapeHtml(topLabel)}</div>
-            <div style="font-size:${isTightHeader ? '9.5px' : '10.5px'};font-weight:700;color:#FDE68A;margin-top:2px;">الترتيب: ${escapeHtml(sortLabel)} • الإجمالي: ${totalShown}</div>
           </div>
         </div>
       `
       : `
         <div style="background:#09152C;color:#FDE68A;padding:${isTightHeader ? '6px 12px' : '7px 16px'};border-bottom:2px solid #D4AF37;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;font-size:${isTightHeader ? '10.5px' : '11.5px'};font-weight:900;">
           <span>${escapeHtml(comp.name)}${levelHeadingForBanner ? ` — ${escapeHtml(levelHeadingForBanner)} (تابع)` : ` — تقرير ${escapeHtml(topLabel)}`}</span>
-          <span style="color:#E2E8F0;">${escapeHtml(sortLabel)}</span>
         </div>
       `;
 
