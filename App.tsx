@@ -30,6 +30,7 @@ import {
   disconnectFirebase,
   persistCompetitionsDirectlyToCloud,
   archiveDeletedCompetitionToCloud,
+  clearPendingCloudEvaluations,
   getCloudConnectionIssue,
   subscribeCloudConnectionIssue,
   flushPendingEvaluationsToCloud,
@@ -43,10 +44,7 @@ import {
 import { initSwipeNavigation } from './utils/navigationHistory';
 import { reconcileEvaluationForCompetition } from './utils/cloudMergeCore';
 import {
-  applyOfficialDhahirahCommitteesWithReport,
-  buildOfficialDhahirahCompetitionSeed,
   ensureOfficialDhahirahCommitteesApplied,
-  isOfficialDhahirahCompetition,
   needsOfficialDhahirahCloudRepair,
 } from './utils/dhahirahCommitteeDistribution';
 import LiveExecutiveDashboard from './components/competition/LiveExecutiveDashboard';
@@ -215,6 +213,7 @@ const normalizeCompetition = (c: any): Competition =>
           timestamp: Number(ev?.timestamp || 0),
           notes: ev?.notes ? String(ev.notes) : undefined,
           isUnmemorized: Boolean(ev?.isUnmemorized),
+          round: Number(ev?.round) === 2 ? (2 as const) : undefined,
           segments: toArray<any>(ev?.segments).map((seg, idx) => ({
             ...seg,
             segmentNumber: Number(seg?.segmentNumber || idx + 1),
@@ -225,14 +224,15 @@ const normalizeCompetition = (c: any): Competition =>
         };
         const evTs = Number(normalizedEv.timestamp || 0);
         if (resetAt > 0 && evTs <= resetAt) return;
+        const roundSuffix = normalizedEv.round === 2 ? '_r2' : '';
         if (tombstones) {
-          const pairKey = `${Number(normalizedEv.evaluatorId || 0)}_${Number(normalizedEv.participantId || 0)}`;
+          const pairKey = `${Number(normalizedEv.evaluatorId || 0)}_${Number(normalizedEv.participantId || 0)}${roundSuffix}`;
           const pairDeletedAt = Number(tombstones[pairKey] || 0);
           if (pairDeletedAt > 0 && evTs <= pairDeletedAt) return;
           const idDeletedAt = Number(tombstones[`id_${String(normalizedEv.id)}`] || 0);
           if (idDeletedAt > 0 && evTs <= idDeletedAt) return;
         }
-        const dedupeKey = `${normalizedEv.evaluatorId}_${normalizedEv.participantId}`;
+        const dedupeKey = `${normalizedEv.evaluatorId}_${normalizedEv.participantId}${roundSuffix}`;
         const prev = evalByPair.get(dedupeKey);
         if (!prev || Number(normalizedEv.timestamp || 0) >= Number(prev.timestamp || 0)) {
           evalByPair.set(dedupeKey, normalizedEv);
@@ -287,6 +287,32 @@ const normalizeCompetition = (c: any): Competition =>
           }
         : undefined,
     attendanceCertificate: normalizeAttendanceCertificateConfig(c?.attendanceCertificate),
+    activeRound: Number(c?.activeRound) === 2 && c?.round2Config?.enabled ? (2 as const) : (1 as const),
+    round2Config:
+      c?.round2Config && typeof c.round2Config === 'object'
+        ? {
+            enabled: Boolean(c.round2Config.enabled),
+            defaultTopCount:
+              Number(c.round2Config.defaultTopCount) > 0
+                ? Number(c.round2Config.defaultTopCount)
+                : 10,
+            defaultMinScorePercent:
+              c.round2Config.defaultMinScorePercent !== undefined &&
+              Number.isFinite(Number(c.round2Config.defaultMinScorePercent))
+                ? Number(c.round2Config.defaultMinScorePercent)
+                : 60,
+            defaultExcludeWeak:
+              c.round2Config.defaultExcludeWeak !== undefined
+                ? Boolean(c.round2Config.defaultExcludeWeak)
+                : true,
+            levelConfigs:
+              c.round2Config.levelConfigs && typeof c.round2Config.levelConfigs === 'object'
+                ? c.round2Config.levelConfigs
+                : {},
+            activatedAt: c.round2Config.activatedAt ? Number(c.round2Config.activatedAt) : undefined,
+            updatedAt: c.round2Config.updatedAt ? Number(c.round2Config.updatedAt) : undefined,
+          }
+        : undefined,
   });
 
 interface AppDataState {
@@ -309,7 +335,15 @@ export interface AppContextType {
   deleteAllData: () => Promise<void>;
   customLogo: string | null;
   setCustomLogo: (logo: string | null) => void;
-  importFullBackup: (backupData: FullBackupData) => void;
+  importFullBackup: (
+    backupData: FullBackupData,
+    options?: { pendingEvalStrategy?: 'keep_newer' | 'keep_all' | 'clear_all' }
+  ) => Promise<{
+    ok: boolean;
+    syncedToCloud: boolean;
+    error?: string;
+    clearedPendingCount?: number;
+  }>;
   supervisorPassword: string;
   setSupervisorPassword: (password: string) => void;
   logout: () => void;
@@ -685,7 +719,6 @@ const App: React.FC = () => {
 
   const isProcessingQueue = useRef(false);
   const autoRepairedDhahirahIdsRef = useRef<Set<string>>(new Set());
-  const migratedEmptyCloudDbRef = useRef(false);
 
   const writeData = useCallback(
     async (path: string, value: any) => {
@@ -1138,88 +1171,16 @@ const App: React.FC = () => {
         }
       }
 
-      // ترحيل تلقائي آمن لمرة واحدة عند ربط قاعدة بيانات Firebase جديدة فارغة دون حذف أي بيانات سابقة (والحفاظ على الـ 526 متسابقاً)
+      // السحابة هي المرجع الوحيد المعتمد: لا نقوم بسحب أي نسخ احتياطية أو بيانات من الهاتف إلى السحابة تلقائياً،
+      // ولا ننشئ بيانات تجريبية تلقائياً. الاستعادة تتم حصرياً عبر زر "استيراد نسخة احتياطية" من طرف المشرف.
       const cloudDocExists =
         typeof activeDb.getCloudCompetitionsDocExists === 'function'
           ? activeDb.getCloudCompetitionsDocExists()
           : null;
       const confirmedCloudEmpty =
         cloudDocExists === false || (cloudDocExists === true && !cloudHasCompetitions);
-
-      if (confirmedCloudEmpty && !cloudHasCompetitions && !migratedEmptyCloudDbRef.current) {
-        migratedEmptyCloudDbRef.current = true;
-        try {
-          const localCompsRaw = toArray<Competition>(initialState.data.competitions);
-          let compsToMigrate: Competition[] = [];
-
-          if (localCompsRaw.length > 0) {
-            compsToMigrate = localCompsRaw.map(c => {
-              const normalized = normalizeCompetition(c);
-              if (
-                isOfficialDhahirahCompetition(normalized) &&
-                (normalized.participants || []).length < 526
-              ) {
-                return applyOfficialDhahirahCommitteesWithReport(normalized, {
-                  includeMissingRosterParticipants: true,
-                }).updatedComp;
-              }
-              return normalized;
-            });
-
-            const totalParticipantsAfterRestore = compsToMigrate.reduce(
-              (sum, c) => sum + (Array.isArray(c.participants) ? c.participants.length : 0),
-              0
-            );
-            if (totalParticipantsAfterRestore === 0) {
-              compsToMigrate = [buildOfficialDhahirahCompetitionSeed(), ...compsToMigrate];
-            }
-          } else {
-            compsToMigrate = [buildOfficialDhahirahCompetitionSeed()];
-          }
-
-          const persistRes = await persistCompetitionsDirectlyToCloud(compsToMigrate);
-          if (persistRes.ok) {
-            handleSnapshotValue('competitions', compsToMigrate);
-
-            const localUsers =
-              toArray<User>(initialState.data.users).length > 0
-                ? toArray<User>(initialState.data.users)
-                : INITIAL_USERS;
-            if (!fullVal?.users || toArray<User>(fullVal.users).length === 0) {
-              await activeDb.ref('data/users').set(sanitizeForFirebase(localUsers));
-            }
-            if (
-              (!fullVal?.globalEvaluators || toArray<any>(fullVal.globalEvaluators).length === 0) &&
-              globalEvaluators.length > 0
-            ) {
-              await activeDb.ref('data/globalEvaluators').set(sanitizeForFirebase(globalEvaluators));
-            }
-
-            const existingCfgSnap = await configRef.once('value');
-            if (!existingCfgSnap.exists()) {
-              await activeDb.ref('config').set(
-                sanitizeForFirebase({
-                  appName: initialState.appName || DEFAULT_APP_NAME,
-                  customLogo: initialState.logo || null,
-                  supervisorPassword: initialState.supPass || '123',
-                })
-              );
-            }
-
-            setFirebaseConnectionStatus('connected');
-            const totalMigratedParticipants = compsToMigrate.reduce(
-              (sum, c) => sum + (Array.isArray(c.participants) ? c.participants.length : 0),
-              0
-            );
-            showToast(
-              `تم ربط قاعدة بيانات Firebase الفورية بنجاح مع الحفاظ على البيانات (${totalMigratedParticipants} متسابقاً).`,
-              'success'
-            );
-          }
-        } catch (migrationErr) {
-          console.warn('Initial cloud migration note:', migrationErr);
-          migratedEmptyCloudDbRef.current = false;
-        }
+      if (confirmedCloudEmpty && !cloudHasCompetitions) {
+        handleSnapshotValue('competitions', []);
       }
 
       setIsLoadingFirebase(false);
@@ -1319,44 +1280,114 @@ const App: React.FC = () => {
   };
 
   const handleImportFullBackup = useCallback(
-    (d: FullBackupData) => {
-      const normalizedComps = (d.competitions || []).map(normalizeCompetition);
-      const usersList = d.users && d.users.length > 0 ? d.users : INITIAL_USERS;
-      const evaluatorsList = Array.isArray(d.globalEvaluators) ? d.globalEvaluators : [];
+    async (
+      d: FullBackupData,
+      options?: { pendingEvalStrategy?: 'keep_newer' | 'keep_all' | 'clear_all' }
+    ): Promise<{
+      ok: boolean;
+      syncedToCloud: boolean;
+      error?: string;
+      clearedPendingCount?: number;
+    }> => {
+      if (!d || !Array.isArray(d.competitions)) {
+        return {
+          ok: false,
+          syncedToCloud: false,
+          error: 'بيانات النسخة الاحتياطية غير صالحة أو لا تحتوي على قائمة مسابقات صحيحة.',
+        };
+      }
 
-      const db = getDb();
-      if (db) {
-        const cleanData = sanitizeForFirebase({
-          users: usersList,
-          competitions: normalizedComps,
-          globalEvaluators: evaluatorsList,
+      const seenCompIds = new Set<string>();
+      const normalizedComps = d.competitions
+        .filter(c => c && typeof c === 'object')
+        .map((raw, idx) => {
+          const normalized = normalizeCompetition(raw);
+          let safeId = String(normalized.id || `comp_${Date.now()}_${idx}`);
+          while (seenCompIds.has(safeId)) {
+            safeId = `${safeId}_${idx + 1}`;
+          }
+          seenCompIds.add(safeId);
+          return { ...normalized, id: safeId };
         });
-        db.ref('data').set(cleanData);
-        db.ref('config').set(
-          sanitizeForFirebase({
-            appName: d.appName || DEFAULT_APP_NAME,
-            customLogo: d.customLogo || null,
-            supervisorPassword: d.supervisorPassword || '123',
-          })
-        );
+
+      const usersList = Array.isArray(d.users) && d.users.length > 0 ? d.users : INITIAL_USERS;
+      const evaluatorsList = Array.isArray(d.globalEvaluators) ? d.globalEvaluators : [];
+      const strategy = options?.pendingEvalStrategy || 'keep_newer';
+
+      let clearedPendingCount = 0;
+      if (strategy === 'clear_all') {
+        clearedPendingCount = clearPendingCloudEvaluations();
+      } else if (strategy === 'keep_newer') {
+        const exportedTs = d.exportedAt ? new Date(d.exportedAt).getTime() : 0;
+        if (Number.isFinite(exportedTs) && exportedTs > 0) {
+          clearedPendingCount = clearPendingCloudEvaluations({ keepNewerThanMs: exportedTs });
+        }
       }
 
-      if (normalizedComps.length > 0) {
-        void persistCompetitionsDirectlyToCloud(normalizedComps);
+      // 1. حفظ المسابقات بشكل ذرّي وموثوق أولاً بدون كتابة مزدوجة متعارضة
+      let syncedToCloud = false;
+      let cloudError: string | undefined;
+
+      const persistRes = await persistCompetitionsDirectlyToCloud(normalizedComps, {
+        authoritativeReplace: true,
+        allowEvaluationDeletion: true,
+      });
+
+      if (persistRes.ok) {
+        syncedToCloud = true;
+      } else {
+        cloudError = persistRes.error || 'تعذر حفظ بيانات المسابقات في السحابة حالياً.';
       }
 
+      // 2. حفظ المستخدمين والمقيمين العامين والإعدادات بالتسلسل بعد المسابقات
+      const db = getDb();
+      if (db && persistRes.ok) {
+        try {
+          await db.ref('data/users').set(sanitizeForFirebase(usersList));
+          await db.ref('data/globalEvaluators').set(sanitizeForFirebase(evaluatorsList));
+          await db.ref('config').set(
+            sanitizeForFirebase({
+              appName: d.appName || DEFAULT_APP_NAME,
+              customLogo: d.customLogo ?? null,
+              supervisorPassword: d.supervisorPassword || '123',
+            })
+          );
+        } catch (err: any) {
+          syncedToCloud = false;
+          cloudError =
+            String(err?.message || err || '') ||
+            'تم حفظ المسابقات لكن تعذر حفظ بعض الإعدادات أو المستخدمين في السحابة.';
+        }
+      }
+
+      if (!persistRes.ok) {
+        return {
+          ok: false,
+          syncedToCloud: false,
+          error: cloudError,
+          clearedPendingCount,
+        };
+      }
+
+      // 3. تحديث حالة الواجهة بعد تأكيد نجاح الحفظ السحابي
       setData({
         users: usersList,
         competitions: normalizedComps,
       });
-      if (evaluatorsList.length > 0) {
-        updateGlobalEvaluators(evaluatorsList);
-      }
+      setGlobalEvaluatorsState(evaluatorsList);
+      safeLocalStorage.setItem('competitionGlobalEvaluators', JSON.stringify(evaluatorsList));
+
       if (d.activeCompetitionId !== undefined) {
         const matched = normalizedComps.find(c => String(c.id) === String(d.activeCompetitionId));
         if (matched) {
           setActiveCompetitionId(matched.id);
+        } else if (normalizedComps[0]) {
+          setActiveCompetitionId(normalizedComps[0].id);
+        } else {
+          setActiveCompetitionId(null);
         }
+      } else if (normalizedComps[0]) {
+        setActiveCompetitionId(normalizedComps[0].id);
       }
       if (d.setupPdfColumns && typeof d.setupPdfColumns === 'object') {
         try {
@@ -1374,8 +1405,15 @@ const App: React.FC = () => {
       if (d.appName) setAppNameState(d.appName);
       if (d.customLogo !== undefined) setCustomLogoState(d.customLogo);
       if (d.supervisorPassword) setSupervisorPasswordState(d.supervisorPassword);
+
+      return {
+        ok: syncedToCloud,
+        syncedToCloud,
+        error: cloudError,
+        clearedPendingCount,
+      };
     },
-    [updateGlobalEvaluators, setActiveCompetitionId]
+    [setActiveCompetitionId]
   );
 
   const setAppName = useCallback(

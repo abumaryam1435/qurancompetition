@@ -1,6 +1,8 @@
 import React, { useState, useContext, useMemo, useEffect, useRef } from 'react';
 import { AppContext } from '../../App';
 import { commitParticipantEvaluationToCloud } from '../../utils/firebase';
+import { getEvalRound, evalPairTombstoneKey } from '../../utils/cloudMergeCore';
+import { getCompetitionActiveRound } from '../../utils/round2Utils';
 import {
   Competition,
   CompetitionEvaluator,
@@ -203,11 +205,13 @@ export default function ParticipantEvaluation({
   evaluator,
   participant,
   onBack,
+  round: roundProp,
 }: {
   comp: Competition;
   evaluator: CompetitionEvaluator;
   participant: CompetitionParticipant;
   onBack: () => void;
+  round?: 1 | 2;
   key?: React.Key;
 }) {
   const context = useContext(AppContext);
@@ -236,18 +240,22 @@ export default function ParticipantEvaluation({
     [currentComp.participants, participant]
   );
 
-  // التقييم الحالي الخاص بهذا المقيم تحديداً لهذا المتسابق
+  const evaluationRound: 1 | 2 = roundProp ?? getCompetitionActiveRound(currentComp);
+
+  // التقييم الحالي الخاص بهذا المقيم تحديداً لهذا المتسابق في التصفية النشطة فقط
   const existingEval = (currentComp.evaluations || []).find(
     ev =>
       Number(ev.participantId) === Number(participant.id) &&
-      Number(ev.evaluatorId) === Number(evaluator.id)
+      Number(ev.evaluatorId) === Number(evaluator.id) &&
+      getEvalRound(ev) === evaluationRound
   );
 
-  // التقييمات المرصودة لهذا المتسابق من مقيمين آخرين في نفس المسابقة
+  // التقييمات المرصودة لهذا المتسابق من مقيمين آخرين في نفس المسابقة ونفس التصفية
   const otherEvaluations = (currentComp.evaluations || []).filter(
     ev =>
       Number(ev.participantId) === Number(participant.id) &&
-      Number(ev.evaluatorId) !== Number(evaluator.id)
+      Number(ev.evaluatorId) !== Number(evaluator.id) &&
+      getEvalRound(ev) === evaluationRound
   );
 
   // قراءة بيانات المقيم الحالية من المسابقة للتحقق من أحدث صلاحيات التعديل المسندة من المشرف
@@ -268,8 +276,8 @@ export default function ParticipantEvaluation({
 
   const isReadOnly = Boolean(existingEval && !isEditAllowed);
 
-  // مفتاح المسودة المحلية الخاصة بهذا المقيم وهذا المتسابق (حفظ محلي 100% أثناء التقييم لمنع أي تعارض بين المقيمين)
-  const draftStorageKey = `quran_eval_draft_${comp.id}_${evaluator.id}_${participant.id}`;
+  // مفتاح المسودة المحلية الخاصة بهذا المقيم وهذا المتسابق وهذه التصفية
+  const draftStorageKey = `quran_eval_draft_${comp.id}_${evalPairTombstoneKey(evaluator.id, participant.id, evaluationRound)}`;
 
   const savedDraft = useMemo<LocalEvaluationDraft | null>(() => {
     if (isReadOnly) return null;
@@ -280,7 +288,7 @@ export default function ParticipantEvaluation({
       if (parsed && typeof parsed === 'object') {
         const draftTs = Number(parsed.updatedAt || 0);
         const resetAt = Number(currentComp.evaluationsResetAt || 0);
-        const pairKey = `${Number(evaluator.id)}_${Number(participant.id)}`;
+        const pairKey = evalPairTombstoneKey(evaluator.id, participant.id, evaluationRound);
         const pairDeletedAt = Number(
           currentComp.deletedEvalTombstones?.[pairKey] || 0
         );
@@ -304,6 +312,7 @@ export default function ParticipantEvaluation({
     currentComp.deletedEvalTombstones,
     evaluator.id,
     participant.id,
+    evaluationRound,
   ]);
 
   // ترتيب المتسابق الموحد داخل نفس المستوى (0 للمتسابق الأول، 1 للثاني، 2 للثالث...)
@@ -1059,6 +1068,7 @@ export default function ParticipantEvaluation({
         timestamp: Date.now(),
         notes: evaluationNotes.trim() || undefined,
         isUnmemorized: allSegmentsUnmemorized,
+        ...(evaluationRound === 2 ? { round: 2 as const } : {}),
       };
 
       const nextJuzsOverride =
@@ -1155,6 +1165,11 @@ export default function ParticipantEvaluation({
                 <span className="text-slate-600 dark:text-slate-400 leading-tight break-words whitespace-normal">
                   المقيم: {evaluator.name}
                 </span>
+                {evaluationRound === 2 && (
+                  <span className="px-2 py-0.5 rounded-full bg-[#09152C] text-amber-300 text-[10px] font-black border border-amber-400/70">
+                    التصفية الثانية
+                  </span>
+                )}
               </div>
             </div>
           </div>

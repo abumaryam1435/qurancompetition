@@ -8,6 +8,7 @@ import {
   CompetitionParticipant,
   CompetitionErrorCategory,
   CompetitionErrorType,
+  CompetitionRound,
   ErrorCategoryColorKey,
   EvaluatorPasswordMode,
 } from '../../types';
@@ -80,7 +81,17 @@ import {
   measureTextBlockWidthPx,
   saveReportTextAlignMode,
 } from '../../utils/textAlignUtils';
-import { reconcileEvaluationForCompetition } from '../../utils/cloudMergeCore';
+import {
+  evalPairTombstoneKey,
+  getEvalRound,
+  reconcileEvaluationForCompetition,
+} from '../../utils/cloudMergeCore';
+import {
+  countEvaluationsForRound,
+  getCompetitionActiveRound,
+  isParticipantQualifiedForRound2,
+} from '../../utils/round2Utils';
+import Round2Manager from './Round2Manager';
 import { ensureLiveShareConfig, generateLiveShareToken } from '../../utils/liveShareUrl';
 import DhahirahCommitteeRestoreCard from './DhahirahCommitteeRestoreCard';
 import { exportCommitteesDistributionPDF } from '../../utils/committeesPdfExport';
@@ -110,6 +121,7 @@ import {
   extractJuzCount,
   compareArabicNames,
   sortByArabicName,
+  matchesArabicSmartSearchAny,
   getArabicCommitteeOrdinalName,
   resolveLevelCommittees,
   resolveParticipantCommitteeId,
@@ -2067,7 +2079,7 @@ export default function CompetitionManager({
   const [isViewingDetails, setIsViewingDetails] = useState<boolean>(false);
 
   const [activeTab, setActiveTab] = useState<
-    'general' | 'settings' | 'evaluators' | 'participants' | 'reports' | 'attendance'
+    'general' | 'settings' | 'evaluators' | 'participants' | 'round2' | 'reports' | 'attendance'
   >('settings');
   const [setupPdfColumns, setSetupPdfColumns] = useState<SetupPdfColumnConfig>(() =>
     loadSetupPdfColumns()
@@ -2726,6 +2738,16 @@ export default function CompetitionManager({
           label={`المشاركين (${(activeCompetition.participants || []).length})`}
         />
         <TabButton
+          active={activeTab === 'round2'}
+          onClick={() => setActiveTab('round2')}
+          icon={<Trophy size={17} />}
+          label={
+            getCompetitionActiveRound(activeCompetition) === 2
+              ? 'التصفية الثانية ●'
+              : 'التصفية الثانية'
+          }
+        />
+        <TabButton
           active={activeTab === 'reports'}
           onClick={() => setActiveTab('reports')}
           icon={<FileText size={17} />}
@@ -2804,6 +2826,13 @@ export default function CompetitionManager({
           <CompetitionParticipants
             comp={activeCompetition}
             onUpdate={handleUpdateActiveComp}
+          />
+        )}
+        {activeTab === 'round2' && (
+          <Round2Manager
+            comp={activeCompetition}
+            onUpdate={handleUpdateActiveComp}
+            showToast={showToast}
           />
         )}
         {activeTab === 'reports' && (
@@ -10464,6 +10493,14 @@ function CompetitionReports({
   const [selectedEvaluatorId, setSelectedEvaluatorId] = useState<number | 'all'>(
     'all'
   );
+  const [reportRound, setReportRound] = useState<CompetitionRound>(() =>
+    getCompetitionActiveRound(comp)
+  );
+  const round1TotalCount = React.useMemo(() => countEvaluationsForRound(comp, 1), [comp.evaluations]);
+  const round2TotalCount = React.useMemo(() => countEvaluationsForRound(comp, 2), [comp.evaluations]);
+  useEffect(() => {
+    setReportRound(getCompetitionActiveRound(comp));
+  }, [comp.id]);
 
   // فلاتر التصفية متعددة الاختيارات مع البحث وتحديد/إلغاء الكل (إذا لم يتم تحديد شيء يعني الكل)
   const [filterLevels, setFilterLevels] = useState<string[]>([]);
@@ -10576,17 +10613,18 @@ function CompetitionReports({
     return `${yyyy}-${mm}-${dd} ${hh}:${mi}`;
   };
 
-  // تطبيع التقييمات وإعادة ربط المعرفات القديمة بالمسجلين لضمان تطابق التقارير مع الداشبورد 100%
+  // تطبيع التقييمات وإعادة ربط المعرفات القديمة بالمسجلين مع التصفية حسب الجولة المحددة (التصفية الأولى / التصفية الثانية)
   const reconciledEvaluations = React.useMemo(() => {
     const raw = Array.isArray(comp.evaluations) ? comp.evaluations : [];
     const byPair = new Map<string, (typeof raw)[number]>();
     raw.forEach((ev, idx) => {
+      if (getEvalRound(ev) !== reportRound) return;
       const reconciled = reconcileEvaluationForCompetition(comp, ev);
       const evId = Number(reconciled.evaluatorId || 0);
       const pId = Number(reconciled.participantId || 0);
       const key =
         evId > 0 && pId > 0
-          ? `${evId}_${pId}`
+          ? evalPairTombstoneKey(evId, pId, reconciled.round)
           : String(reconciled.id || `__idx_${idx}`);
       const existing = byPair.get(key);
       if (!existing || Number(reconciled.timestamp || 0) >= Number(existing.timestamp || 0)) {
@@ -10594,7 +10632,7 @@ function CompetitionReports({
       }
     });
     return Array.from(byPair.values());
-  }, [comp]);
+  }, [comp, reportRound]);
 
   // قائمة المقيمين الشاملة (المسجلين + أي مقيم وردت له تقييمات مرصودة)
   const activeEvaluatorsList = React.useMemo(() => {
@@ -10618,24 +10656,36 @@ function CompetitionReports({
     return sortByArabicName(list);
   }, [comp.evaluators, reconciledEvaluations]);
 
-  // تجميع كافة المشاركين + ربط التقييمات المطبّعة دون استحداث مكررين
+  // تجميع كافة المشاركين + ربط التقييمات المطبّعة (في التصفية الثانية: المتأهلون ومن لديهم تقييم بالجولة الثانية)
   const mergedParticipantsList: CompetitionParticipant[] = React.useMemo(() => {
-    const baseList = [...(comp.participants || [])];
+    const baseList =
+      reportRound === 2
+        ? [...(comp.participants || [])].filter(p =>
+            isParticipantQualifiedForRound2(comp, p)
+          )
+        : [...(comp.participants || [])];
     const existingIds = new Set(baseList.map(p => String(p.id)));
     reconciledEvaluations.forEach((ev, idx) => {
       const pIdStr = String(ev.participantId);
       if (pIdStr && !existingIds.has(pIdStr)) {
+        const fromAll = (comp.participants || []).find(
+          p => String(p.id) === pIdStr
+        );
         existingIds.add(pIdStr);
-        baseList.push({
-          id: Number(ev.participantId) || Date.now() + idx,
-          name: (ev as any).participantName || `متسابق #${idx + 1}`,
-          levelId: Number(ev.levelId) || comp.levels?.[0]?.id || 1,
-          isUnmemorized: Boolean(ev.isUnmemorized),
-        });
+        if (fromAll) {
+          baseList.push(fromAll);
+        } else {
+          baseList.push({
+            id: Number(ev.participantId) || Date.now() + idx,
+            name: (ev as any).participantName || `متسابق #${idx + 1}`,
+            levelId: Number(ev.levelId) || comp.levels?.[0]?.id || 1,
+            isUnmemorized: Boolean(ev.isUnmemorized),
+          });
+        }
       }
     });
     return sortByArabicName(baseList);
-  }, [comp.participants, reconciledEvaluations, comp.levels]);
+  }, [comp, comp.participants, reconciledEvaluations, comp.levels, reportRound]);
 
   // حساب نتائج كل طالب (جميع التقييمات المتوفرة من كل مقيم + المتوسط + متوسط كل مقطع + الترتيب على المستوى والترتيب العام)
   const rawResults = React.useMemo(() => {
@@ -11006,17 +11056,19 @@ function CompetitionReports({
         return false;
       }
       if (searchQuery.trim()) {
-        const q = searchQuery.trim().toLowerCase();
-        const matchesAny =
-          r.participant.name.toLowerCase().includes(q) ||
-          (r.participant.requestNumber || '').toLowerCase().includes(q) ||
-          (r.participant.civilId || '').toLowerCase().includes(q) ||
-          (r.participant.phone || '').toLowerCase().includes(q) ||
-          (r.participant.wilayat || '').toLowerCase().includes(q) ||
-          (r.participant.gender || '').toLowerCase().includes(q) ||
-          (r.level?.name || '').toLowerCase().includes(q) ||
-          (r.evaluationDateDisplay !== '-' &&
-            r.evaluationDateDisplay.toLowerCase().includes(q));
+        const matchesAny = matchesArabicSmartSearchAny(
+          [
+            r.participant.name,
+            r.participant.requestNumber,
+            r.participant.civilId,
+            r.participant.phone,
+            r.participant.wilayat,
+            r.participant.gender,
+            r.level?.name,
+            r.evaluationDateDisplay !== '-' ? r.evaluationDateDisplay : '',
+          ],
+          searchQuery
+        );
         if (!matchesAny) return false;
       }
       return true;
@@ -12073,6 +12125,7 @@ function CompetitionReports({
                   evaluatorId: Number(targetEval.evaluatorId),
                   participantId: Number(targetEval.participantId),
                   id: targetEval.id,
+                  round: getEvalRound(targetEval),
                 },
               ]
             : undefined,
@@ -12192,6 +12245,7 @@ function CompetitionReports({
             evaluatorId: Number(ev.evaluatorId),
             participantId: Number(ev.participantId),
             id: ev.id,
+            round: getEvalRound(ev),
           })),
         });
         if (!res.ok) {
@@ -12259,6 +12313,7 @@ function CompetitionReports({
             evaluatorId: Number(ev.evaluatorId),
             participantId: Number(ev.participantId),
             id: ev.id,
+            round: getEvalRound(ev),
           })),
         });
         if (!res.ok) {
@@ -12419,6 +12474,62 @@ function CompetitionReports({
         fontFamily: "'Tajawal', 'Cairo', 'Amiri', sans-serif",
       }}
     >
+      {/* شريط التصفية حسب الجولة (التصفية الأولى / التصفية الثانية) */}
+      <div className="p-2.5 sm:p-3 rounded-2xl bg-white dark:bg-slate-900 border-2 border-[#09152C]/15 dark:border-slate-700 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 no-print">
+        <div className="flex items-center gap-2">
+          <span className="w-8 h-8 rounded-xl bg-[#09152C] text-amber-300 flex items-center justify-center shrink-0">
+            <Trophy size={16} />
+          </span>
+          <div>
+            <h4 className="text-xs sm:text-sm font-black text-slate-900 dark:text-white leading-tight">
+              عرض تقارير التقييم حسب التصفية
+            </h4>
+            <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+              المعروض حالياً:{' '}
+              <strong className="text-emerald-700 dark:text-amber-300">
+                {reportRound === 2 ? 'التصفية الثانية (النهائيات)' : 'التصفية الأولى'}
+              </strong>
+            </p>
+          </div>
+        </div>
+        <div className="grid grid-cols-2 gap-1.5 sm:flex sm:items-center">
+          <button
+            type="button"
+            onClick={() => {
+              setReportRound(1);
+              setSelectedEvalIds(new Set());
+            }}
+            className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-black border-2 transition cursor-pointer inline-flex items-center justify-center gap-1.5 ${
+              reportRound === 1
+                ? 'bg-[#09152C] text-amber-300 border-amber-400 shadow-sm'
+                : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <span>التصفية الأولى</span>
+            <span className="px-1.5 py-0.5 rounded-md bg-white/15 text-[10px] tabular-nums">
+              {round1TotalCount}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setReportRound(2);
+              setSelectedEvalIds(new Set());
+            }}
+            className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-black border-2 transition cursor-pointer inline-flex items-center justify-center gap-1.5 ${
+              reportRound === 2
+                ? 'bg-emerald-700 text-white border-emerald-500 shadow-sm'
+                : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <span>التصفية الثانية</span>
+            <span className="px-1.5 py-0.5 rounded-md bg-black/10 dark:bg-white/15 text-[10px] tabular-nums">
+              {round2TotalCount}
+            </span>
+          </button>
+        </div>
+      </div>
+
       {/* شريط إحصائيات النتائج المتوفرة السريع أعلى صفحة التقارير */}
       <div className="grid grid-cols-1 min-[360px]:grid-cols-2 md:grid-cols-4 gap-2.5 sm:gap-3 no-print">
         <div className="p-3.5 sm:p-4 rounded-2xl bg-gradient-to-br from-[#09152C] to-[#163363] text-white border border-amber-400/40 shadow-sm flex flex-col justify-between gap-2">
@@ -18153,15 +18264,16 @@ function CompetitionReports({
             {/* قائمة التقييمات */}
             <div className="p-3 sm:p-4 overflow-y-auto max-h-[60vh] space-y-2.5">
               {(() => {
-                const searchClean = manageEvalsSearchQuery.trim().toLowerCase();
+                const searchClean = manageEvalsSearchQuery.trim();
                 const filteredEvals = (comp.evaluations || []).filter(ev => {
                   if (!searchClean) return true;
                   const part = (comp.participants || []).find(p => Number(p.id) === Number(ev.participantId));
                   const lvl = (comp.levels || []).find(l => Number(l.id) === Number(ev.levelId || part?.levelId));
-                  const evName = getEvaluatorName(ev.evaluatorId, ev.evaluatorName).toLowerCase();
-                  const pName = (part?.name || '').toLowerCase();
-                  const lName = (lvl?.name || '').toLowerCase();
-                  return pName.includes(searchClean) || evName.includes(searchClean) || lName.includes(searchClean);
+                  const evName = getEvaluatorName(ev.evaluatorId, ev.evaluatorName);
+                  return matchesArabicSmartSearchAny(
+                    [part?.name, evName, lvl?.name],
+                    searchClean
+                  );
                 });
 
                 if (filteredEvals.length === 0) {
@@ -18209,6 +18321,15 @@ function CompetitionReports({
                             </span>
                             <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 text-[10px] font-bold">
                               {lvl?.name || 'مستوى المسابقة'}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-black ${
+                                getEvalRound(ev) === 2
+                                  ? 'bg-[#09152C] text-amber-300'
+                                  : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                              }`}
+                            >
+                              {getEvalRound(ev) === 2 ? 'التصفية الثانية' : 'التصفية الأولى'}
                             </span>
                             {part?.wilayat && (
                               <span className="text-[10px] text-slate-500 font-bold">

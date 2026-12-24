@@ -27,6 +27,7 @@ import {
   getEvaluatedParticipantsEntries,
   printAttendanceCertificatesA4,
 } from '../../utils/attendanceCertificate';
+import { matchesArabicSmartSearchAny } from '../../utils/juzUtils';
 
 interface AttendanceCertificatePublicPageProps {
   competitionId: string;
@@ -104,7 +105,7 @@ export const AttendanceCertificatePublicPage: React.FC<
   }, [evaluatedEntries]);
 
   const filteredEntries = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = searchQuery.trim();
     return evaluatedEntries.filter(entry => {
       if (
         selectedLevelId !== 'all' &&
@@ -119,12 +120,15 @@ export const AttendanceCertificatePublicPage: React.FC<
         return false;
       }
       if (!q) return true;
-      return (
-        entry.participant.name.toLowerCase().includes(q) ||
-        entry.levelName.toLowerCase().includes(q) ||
-        entry.wilayat.toLowerCase().includes(q) ||
-        entry.civilId.toLowerCase().includes(q) ||
-        entry.requestNumber.toLowerCase().includes(q)
+      return matchesArabicSmartSearchAny(
+        [
+          entry.participant.name,
+          entry.levelName,
+          entry.wilayat,
+          entry.civilId,
+          entry.requestNumber,
+        ],
+        q
       );
     });
   }, [evaluatedEntries, searchQuery, selectedLevelId, selectedDateKey]);

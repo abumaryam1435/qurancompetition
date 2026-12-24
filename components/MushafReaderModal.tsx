@@ -2,7 +2,12 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { surahNames, pageSurahsMap, juzPagesMap } from '../utils/quranData';
 import { isPagePreloaded, preloadMushafPages, preloadSurroundingPages } from '../utils/mushafPreload';
 import { SuggestedTestPassage } from '../utils/testPassageGenerator';
-import { toArabicDigits, getErrorColorStyle } from '../utils/juzUtils';
+import {
+  toArabicDigits,
+  getErrorColorStyle,
+  matchesArabicSmartSearch,
+  scoreArabicSmartMatch,
+} from '../utils/juzUtils';
 import { CompetitionErrorType, CompetitionErrorCategory } from '../types';
 import { preloadVerseLinesForPages } from '../utils/mushafVerseHighlightService';
 import { MushafImagePage } from './MushafImagePage';
@@ -164,17 +169,22 @@ export const MushafReaderModal: React.FC<MushafReaderModalProps> = ({
 
   const filteredSardStudents = useMemo(() => {
     if (!studentSearchTerm.trim()) return sardGroupStudents;
-    const term = studentSearchTerm.trim().toLowerCase();
-    return sardGroupStudents.filter(s => s.name.toLowerCase().includes(term));
+    return sardGroupStudents
+      .filter(s => matchesArabicSmartSearch(s.name, studentSearchTerm))
+      .sort(
+        (a, b) =>
+          scoreArabicSmartMatch(b.name, studentSearchTerm) -
+          scoreArabicSmartMatch(a.name, studentSearchTerm)
+      );
   }, [sardGroupStudents, studentSearchTerm]);
 
   const filteredDropdownPages = useMemo(() => {
     if (!pageSearchTerm.trim()) return targetPages;
-    const term = pageSearchTerm.trim().toLowerCase();
+    const term = pageSearchTerm.trim();
     return targetPages.filter(p => {
       if (p.toString().includes(term)) return true;
       const surahs = pageSurahsMap[p] || [];
-      return surahs.some(sId => surahNames[sId]?.toLowerCase().includes(term));
+      return surahs.some(sId => matchesArabicSmartSearch(surahNames[sId], term));
     });
   }, [targetPages, pageSearchTerm]);
 

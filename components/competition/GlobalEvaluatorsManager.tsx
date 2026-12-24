@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import ConfirmDeleteModal from '../ConfirmDeleteModal';
-import { compareArabicNames } from '../../utils/juzUtils';
+import { compareArabicNames, matchesArabicSmartSearchAny } from '../../utils/juzUtils';
 
 export const GlobalEvaluatorsManager: React.FC = () => {
   const context = useContext(AppContext);
@@ -65,14 +65,9 @@ export const GlobalEvaluatorsManager: React.FC = () => {
   const filteredEvaluators = useMemo(() => {
     const baseList = !searchTerm.trim()
       ? [...globalEvaluators]
-      : globalEvaluators.filter(e => {
-          const term = searchTerm.toLowerCase().trim();
-          return (
-            e.name.toLowerCase().includes(term) ||
-            e.pin.toLowerCase().includes(term) ||
-            (e.notes || '').toLowerCase().includes(term)
-          );
-        });
+      : globalEvaluators.filter(e =>
+          matchesArabicSmartSearchAny([e.name, e.pin, e.notes], searchTerm)
+        );
     return baseList.sort((a, b) => compareArabicNames(a.name, b.name));
   }, [globalEvaluators, searchTerm]);
 

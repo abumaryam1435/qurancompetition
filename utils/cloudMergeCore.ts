@@ -27,8 +27,17 @@ export const normalizeToArraySafe = (val: any): any[] => {
   return [];
 };
 
-export const evalPairTombstoneKey = (evaluatorId: any, participantId: any): string =>
-  `${Number(evaluatorId || 0)}_${Number(participantId || 0)}`;
+export const getEvalRound = (ev: any): 1 | 2 =>
+  Number(ev?.round) === 2 ? 2 : 1;
+
+export const evalPairTombstoneKey = (
+  evaluatorId: any,
+  participantId: any,
+  round?: any
+): string => {
+  const base = `${Number(evaluatorId || 0)}_${Number(participantId || 0)}`;
+  return Number(round) === 2 ? `${base}_r2` : base;
+};
 
 export const isEvalSuppressedByTombstone = (comp: any, evalItem: any): boolean => {
   if (!comp || !evalItem) return false;
@@ -39,7 +48,11 @@ export const isEvalSuppressedByTombstone = (comp: any, evalItem: any): boolean =
   }
   const tombstones = comp?.deletedEvalTombstones;
   if (tombstones && typeof tombstones === 'object') {
-    const pairKey = evalPairTombstoneKey(evalItem?.evaluatorId, evalItem?.participantId);
+    const pairKey = evalPairTombstoneKey(
+      evalItem?.evaluatorId,
+      evalItem?.participantId,
+      evalItem?.round
+    );
     const pairDeletedAt = Number(tombstones[pairKey] || 0);
     if (pairDeletedAt > 0 && evalTs <= pairDeletedAt) {
       return true;
@@ -181,7 +194,7 @@ export const mergeEvaluationsArraysSafe = (arrays: any[][], compForTombstone?: a
       if (compForTombstone && isEvalSuppressedByTombstone(compForTombstone, ev)) {
         continue;
       }
-      const key = `${Number(ev.evaluatorId)}_${Number(ev.participantId)}`;
+      const key = evalPairTombstoneKey(ev.evaluatorId, ev.participantId, ev.round);
       const prev = byPair.get(key);
       if (!prev || Number(ev.timestamp || 0) >= Number(prev.timestamp || 0)) {
         byPair.set(key, ev);
@@ -349,10 +362,12 @@ export const applySingleEvaluationToStateCompetitions = (
     if (isEvalSuppressedByTombstone(comp, reconciledEval)) return comp;
 
     const currentEvals = Array.isArray(comp.evaluations) ? [...comp.evaluations] : [];
+    const targetRound = getEvalRound(reconciledEval);
     const existingIdx = currentEvals.findIndex(
       (ev: any) =>
         Number(ev?.participantId) === Number(reconciledEval?.participantId) &&
-        Number(ev?.evaluatorId) === Number(reconciledEval?.evaluatorId)
+        Number(ev?.evaluatorId) === Number(reconciledEval?.evaluatorId) &&
+        getEvalRound(ev) === targetRound
     );
     if (existingIdx >= 0) {
       if (Number(reconciledEval?.timestamp || 0) >= Number(currentEvals[existingIdx]?.timestamp || 0)) {
@@ -388,7 +403,12 @@ export interface DeleteEvalOpRequest {
   evaluationId?: string | number;
   evaluationIds?: Array<string | number>;
   participantId?: number;
-  targetPairs?: Array<{ evaluatorId: number; participantId: number; id?: string | number }>;
+  targetPairs?: Array<{
+    evaluatorId: number;
+    participantId: number;
+    id?: string | number;
+    round?: 1 | 2;
+  }>;
 }
 
 const matchesDeleteOp = (ev: any, req: DeleteEvalOpRequest): boolean => {
@@ -413,7 +433,8 @@ const matchesDeleteOp = (ev: any, req: DeleteEvalOpRequest): boolean => {
     return req.targetPairs.some(
       tp =>
         Number(tp.evaluatorId) === Number(ev.evaluatorId) &&
-        Number(tp.participantId) === Number(ev.participantId)
+        Number(tp.participantId) === Number(ev.participantId) &&
+        (tp.round === undefined || getEvalRound(tp) === getEvalRound(ev))
     );
   }
   return false;
@@ -474,14 +495,14 @@ export const applyDeleteEvaluationOpToCompetitions = (
       nextResetAt = Math.max(Number(nextResetAt || 0), now);
     } else {
       removedEvals.forEach((ev: any) => {
-        nextTombstones[evalPairTombstoneKey(ev.evaluatorId, ev.participantId)] = now;
+        nextTombstones[evalPairTombstoneKey(ev.evaluatorId, ev.participantId, ev.round)] = now;
         if (ev.id !== undefined && ev.id !== null) {
           nextTombstones[`id_${String(ev.id)}`] = now;
         }
       });
       if (Array.isArray(req.targetPairs)) {
         req.targetPairs.forEach(tp => {
-          nextTombstones[evalPairTombstoneKey(tp.evaluatorId, tp.participantId)] = now;
+          nextTombstones[evalPairTombstoneKey(tp.evaluatorId, tp.participantId, tp.round)] = now;
           if (tp.id !== undefined && tp.id !== null) {
             nextTombstones[`id_${String(tp.id)}`] = now;
           }

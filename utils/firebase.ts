@@ -543,111 +543,56 @@ const savePendingCloudEvaluations = (items: PendingCloudEvaluationItem[]) => {
   } catch {}
 };
 
-interface BootHarvestSnapshot {
-  competitions: any[];
-  users: any[];
-  globalEvaluators: any[];
-  config: Record<string, any> | null;
-}
-
-const readBootPhoneStorageSnapshot = (): BootHarvestSnapshot => {
-  const empty: BootHarvestSnapshot = {
-    competitions: [],
-    users: [],
-    globalEvaluators: [],
-    config: null,
-  };
-  if (typeof window === 'undefined' || !window.localStorage) return empty;
-  try {
-    let appDataComps: any[] = [];
-    let appDataUsers: any[] = [];
-    const rawApp =
-      window.localStorage.getItem('competitionAppData') ||
-      window.localStorage.getItem('halaqaAppData');
-    if (rawApp) {
-      try {
-        const parsedApp = JSON.parse(rawApp);
-        if (parsedApp && typeof parsedApp === 'object') {
-          appDataComps = normalizeToArray(parsedApp.competitions);
-          appDataUsers = normalizeToArray(parsedApp.users);
-        }
-      } catch {}
-    }
-
-    let rawCompsList: any[] = [];
-    try {
-      const rawComps = window.localStorage.getItem('competitions');
-      if (rawComps) rawCompsList = normalizeToArray(JSON.parse(rawComps));
-    } catch {}
-
-    let globalEvaluators: any[] = [];
-    try {
-      const rawEvals = window.localStorage.getItem('competitionGlobalEvaluators');
-      if (rawEvals) globalEvaluators = normalizeToArray(JSON.parse(rawEvals));
-    } catch {}
-
-    const appName = window.localStorage.getItem('competitionAppName');
-    const supPass = window.localStorage.getItem('competitionSupervisorPassword');
-    const customLogo = window.localStorage.getItem('competitionCustomLogo');
-    const hasConfig = Boolean(appName || supPass || customLogo);
-
-    const combinedComps =
-      appDataComps.length > 0 && rawCompsList.length > 0
-        ? mergeTwoCompetitionListsZeroLoss(appDataComps, rawCompsList)
-        : appDataComps.length > 0
-        ? appDataComps
-        : rawCompsList;
-
-    return {
-      competitions: combinedComps,
-      users: appDataUsers,
-      globalEvaluators,
-      config: hasConfig
-        ? {
-            ...(appName ? { appName } : {}),
-            ...(supPass ? { supervisorPassword: supPass } : {}),
-            ...(customLogo !== null ? { customLogo } : {}),
-          }
-        : null,
-    };
-  } catch {
-    return empty;
+export const clearPendingCloudEvaluations = (options?: { keepNewerThanMs?: number }): number => {
+  const existing = getPendingCloudEvaluations();
+  if (existing.length === 0) return 0;
+  const cutoff = Number(options?.keepNewerThanMs || 0);
+  if (cutoff > 0) {
+    const kept = existing.filter(item => {
+      const itemTs = Math.max(Number(item?.newEval?.timestamp || 0), Number(item?.queuedAt || 0));
+      return itemTs > cutoff;
+    });
+    savePendingCloudEvaluations(kept);
+    return existing.length - kept.length;
   }
+  savePendingCloudEvaluations([]);
+  return existing.length;
 };
 
-const harvestLocalPhoneEvaluationsOnBoot = (): BootHarvestSnapshot => {
-  const snapshot = readBootPhoneStorageSnapshot();
-  if (typeof window === 'undefined' || snapshot.competitions.length === 0) {
-    return snapshot;
-  }
-  // مهم جداً: لا نعيد ضخ التقييمات المخزنة في كاش القراءة المحلي (localStorage.competitions)
-  // إلى طابور الرفع المعلق، لأن التقييمات الفعلية غير المرفوعة تُحفظ مباشرة في PENDING_CLOUD_EVALUATIONS_KEY
-  // عند الضغط على الحفظ. بدلاً من ذلك ننظف أي عناصر قديمة في الطابور سبق تصفيرها أو حذفها.
+/**
+ * لا نقوم أبداً بسحب أو دمج أي نسخ احتياطية أو بيانات مسابقات مخزنة في الهاتف عند التشغيل.
+ * يقتصر الفحص المحلي على تنظيف العناصر التالفة في طابور التقييمات المعلقة (PENDING_CLOUD_EVALUATIONS_KEY)
+ * التي لم تُرفع بعد بسبب انقطاع الإنترنت.
+ */
+const sanitizePendingEvaluationQueueOnBoot = (): void => {
+  if (typeof window === 'undefined') return;
   try {
     const existingPending = getPendingCloudEvaluations();
-    if (existingPending.length > 0) {
-      const compById = new Map<string, any>();
-      for (const comp of snapshot.competitions) {
-        if (comp && comp.id) compById.set(String(comp.id), comp);
-      }
-      const filteredPending = existingPending.filter(item => {
-        if (!item || !item.compId || !item.newEval) return false;
-        const localComp = compById.get(String(item.compId));
-        if (localComp && isEvaluationSuppressedByTombstone(localComp, item.newEval)) {
-          return false;
-        }
-        return true;
-      });
-      if (filteredPending.length !== existingPending.length) {
-        savePendingCloudEvaluations(filteredPending);
-      }
+    if (existingPending.length === 0) return;
+    const validPending = existingPending.filter(
+      item =>
+        item &&
+        typeof item === 'object' &&
+        Boolean(item.compId) &&
+        item.newEval &&
+        typeof item.newEval === 'object'
+    );
+    if (validPending.length !== existingPending.length) {
+      savePendingCloudEvaluations(validPending);
     }
   } catch {}
-  return snapshot;
 };
 
-const evalPairTombstoneKey = (evaluatorId: any, participantId: any): string =>
-  `${Number(evaluatorId || 0)}_${Number(participantId || 0)}`;
+const evalRoundNum = (ev: any): 1 | 2 => (Number(ev?.round) === 2 ? 2 : 1);
+
+const evalPairTombstoneKey = (
+  evaluatorId: any,
+  participantId: any,
+  round?: any
+): string => {
+  const base = `${Number(evaluatorId || 0)}_${Number(participantId || 0)}`;
+  return Number(round) === 2 ? `${base}_r2` : base;
+};
 
 const isEvaluationSuppressedByTombstone = (comp: any, evalItem: any): boolean => {
   if (!comp || !evalItem) return false;
@@ -658,7 +603,11 @@ const isEvaluationSuppressedByTombstone = (comp: any, evalItem: any): boolean =>
   }
   const tombstones = comp?.deletedEvalTombstones;
   if (tombstones && typeof tombstones === 'object') {
-    const pairKey = evalPairTombstoneKey(evalItem?.evaluatorId, evalItem?.participantId);
+    const pairKey = evalPairTombstoneKey(
+      evalItem?.evaluatorId,
+      evalItem?.participantId,
+      evalItem?.round
+    );
     const pairDeletedAt = Number(tombstones[pairKey] || 0);
     if (pairDeletedAt > 0 && evalTs <= pairDeletedAt) {
       return true;
@@ -697,7 +646,12 @@ export interface DeleteEvaluationsRequest {
   evaluationId?: string | number;
   evaluationIds?: Array<string | number>;
   participantId?: number;
-  targetPairs?: Array<{ evaluatorId: number; participantId: number; id?: string | number }>;
+  targetPairs?: Array<{
+    evaluatorId: number;
+    participantId: number;
+    id?: string | number;
+    round?: 1 | 2;
+  }>;
 }
 
 const matchesDeleteRequest = (ev: any, req: DeleteEvaluationsRequest): boolean => {
@@ -722,7 +676,8 @@ const matchesDeleteRequest = (ev: any, req: DeleteEvaluationsRequest): boolean =
     return req.targetPairs.some(
       tp =>
         Number(tp.evaluatorId) === Number(ev.evaluatorId) &&
-        Number(tp.participantId) === Number(ev.participantId)
+        Number(tp.participantId) === Number(ev.participantId) &&
+        (tp.round === undefined || evalRoundNum(tp) === evalRoundNum(ev))
     );
   }
   return false;
@@ -796,10 +751,12 @@ const stripInternalShardMeta = (comp: any): any => {
 
 const mergeEvaluationIntoArray = (evals: any[], cleanEval: any): any[] => {
   const next = Array.isArray(evals) ? [...evals] : [];
+  const targetRound = evalRoundNum(cleanEval);
   const existingIdx = next.findIndex(
     (ev: any) =>
       Number(ev?.participantId) === Number(cleanEval.participantId) &&
-      Number(ev?.evaluatorId) === Number(cleanEval.evaluatorId)
+      Number(ev?.evaluatorId) === Number(cleanEval.evaluatorId) &&
+      evalRoundNum(ev) === targetRound
   );
   if (existingIdx >= 0) {
     if (Number(cleanEval.timestamp || 0) >= Number(next[existingIdx]?.timestamp || 0)) {
@@ -821,7 +778,7 @@ const mergeEvaluationsArraysUnique = (arrays: any[][], compForTombstone?: any): 
       if (compForTombstone && isEvaluationSuppressedByTombstone(compForTombstone, ev)) {
         continue;
       }
-      const key = `${Number(ev.evaluatorId)}_${Number(ev.participantId)}`;
+      const key = evalPairTombstoneKey(ev.evaluatorId, ev.participantId, ev.round);
       const prev = byPair.get(key);
       if (!prev || Number(ev.timestamp || 0) >= Number(prev.timestamp || 0)) {
         byPair.set(key, ev);
@@ -954,7 +911,9 @@ const purgeStaleLocalDraftsForCompetitions = (comps: any[]) => {
     for (let i = 0; i < window.localStorage.length; i++) {
       const k = window.localStorage.key(i);
       if (!k || !k.startsWith('quran_eval_draft_')) continue;
-      const rest = k.slice('quran_eval_draft_'.length);
+      const rawRest = k.slice('quran_eval_draft_'.length);
+      const isRound2Draft = rawRest.endsWith('_r2');
+      const rest = isRound2Draft ? rawRest.slice(0, -3) : rawRest;
       const parts = rest.split('_');
       if (parts.length < 3) continue;
       const participantId = parts[parts.length - 1];
@@ -968,7 +927,9 @@ const purgeStaleLocalDraftsForCompetitions = (comps: any[]) => {
         const parsed = JSON.parse(raw);
         const draftTs = Number(parsed?.updatedAt || 0);
         const pairDeletedAt = Number(
-          meta.tombstones[evalPairTombstoneKey(evaluatorId, participantId)] || 0
+          meta.tombstones[
+            evalPairTombstoneKey(evaluatorId, participantId, isRound2Draft ? 2 : 1)
+          ] || 0
         );
         const cutoff = Math.max(meta.resetAt, pairDeletedAt);
         if (cutoff > 0 && draftTs <= cutoff) {
@@ -1004,7 +965,7 @@ const mergeAllPendingEvaluationsIntoList = (comps: any[]): any[] => {
       queueModified = true;
       effectiveItem = {
         ...item,
-        key: `${item.compId}_${reconciledEval.evaluatorId}_${reconciledEval.participantId}`,
+        key: `${item.compId}_${evalPairTombstoneKey(reconciledEval.evaluatorId, reconciledEval.participantId, reconciledEval.round)}`,
         newEval: reconciledEval,
         ...(item.participantPatch
           ? {
@@ -1109,7 +1070,7 @@ const mergeTwoCompetitionListsZeroLoss = (primaryList: any[], secondaryList: any
   return mergeAllPendingEvaluationsIntoList(orderedIds.map(id => byId.get(id)).filter(Boolean));
 };
 
-const INITIAL_BOOT_PHONE_HARVEST = harvestLocalPhoneEvaluationsOnBoot();
+sanitizePendingEvaluationQueueOnBoot();
 
 const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> => {
   return new Promise<T>((resolve, reject) => {
@@ -1451,24 +1412,23 @@ class FirestoreRealtimeDbAdapter {
     this.hasConfirmedCloudSnapshot = true;
     this.hasLoadedCompetitionsFromCloud = true;
 
+    const hasCompsKey = Array.isArray(state.competitions);
     const remoteComps = normalizeToArray(state.competitions).filter(
       (c: any) => c && !c._isIncompleteStub
     );
     this.recordConfirmedCloudComps(remoteComps);
-    this.cloudCompetitionsDocExists = remoteComps.length > 0;
-    const localComps = this.getBestLocalCompetitionsSnapshot();
-    const mergedComps =
-      remoteComps.length > 0
-        ? mergeTwoCompetitionListsZeroLoss(remoteComps, localComps)
-        : mergeAllPendingEvaluationsIntoList(localComps);
+    this.cloudCompetitionsDocExists = hasCompsKey ? remoteComps.length > 0 : this.cloudCompetitionsDocExists;
 
-    if (mergedComps.length > 0 || remoteComps.length > 0) {
+    // السحابة هي المرجع الوحيد المعتمد: لا ندمج أي بيانات محلية من الهاتف في حالة السحابة
+    // ونُظهر فقط التقييمات المعلقة التي حفظها المقيم أثناء انقطاع الإنترنت بانتظار رفعها
+    if (hasCompsKey) {
+      const authoritativeComps = mergeAllPendingEvaluationsIntoList(remoteComps);
       const ts = Number(state.updatedAt || Date.now());
       if (ts > this.lastCompUpdatedAt) this.lastCompUpdatedAt = ts;
-      this.memoryCache['data/competitions'] = mergedComps;
-      this.syncRemoteCompHashes(mergedComps);
+      this.memoryCache['data/competitions'] = authoritativeComps;
+      this.syncRemoteCompHashes(authoritativeComps);
       this.resolveWaitersFor(['data/competitions', 'data']);
-      this.notify('data/competitions', mergedComps);
+      this.notify('data/competitions', authoritativeComps);
     } else {
       this.resolveWaitersFor(['data/competitions', 'data']);
     }
@@ -1541,18 +1501,17 @@ class FirestoreRealtimeDbAdapter {
   }
 
   private mirrorFullStateToRelayBackground() {
-    if (!this.relayEndpoint) return;
-    const comps = this.getBestLocalCompetitionsSnapshot();
-    const users =
-      normalizeToArray(this.memoryCache['data/users']).length > 0
-        ? normalizeToArray(this.memoryCache['data/users'])
-        : INITIAL_BOOT_PHONE_HARVEST.users;
-    const globalEvaluators =
-      normalizeToArray(this.memoryCache['data/globalEvaluators']).length > 0
-        ? normalizeToArray(this.memoryCache['data/globalEvaluators'])
-        : INITIAL_BOOT_PHONE_HARVEST.globalEvaluators;
-    const config = this.memoryCache['config'] || INITIAL_BOOT_PHONE_HARVEST.config || null;
-    if (comps.length === 0 && users.length === 0 && !config) return;
+    if (!this.relayEndpoint || !this.hasConfirmedCloudSnapshot) return;
+    const comps = normalizeToArray(this.memoryCache['data/competitions']).filter(
+      (c: any) => c && !c._isIncompleteStub
+    );
+    const users = normalizeToArray(this.memoryCache['data/users']);
+    const globalEvaluators = normalizeToArray(this.memoryCache['data/globalEvaluators']);
+    const config =
+      this.memoryCache['config'] && typeof this.memoryCache['config'] === 'object'
+        ? this.memoryCache['config']
+        : null;
+    if (comps.length === 0 && users.length === 0 && globalEvaluators.length === 0 && !config) return;
     void this.postOperationToRelay({
       type: 'sync_state',
       ...(comps.length > 0 ? { competitions: sanitizeForFirebase(comps) } : {}),
@@ -1654,33 +1613,11 @@ class FirestoreRealtimeDbAdapter {
 
     this.setConnectionIssue(null);
 
-    // 1. جلب أحدث حالة من السحابة البديلة ودمجها مع بيانات الهاتف المحلية
-    await this.pollRelayOnce();
+    // 1. جلب أحدث حالة معتمدة من السحابة البديلة (بدون ضخ بيانات الهاتف المحلية القديمة)
+    await this.pollRelayOnce(true);
 
-    // 2. دفع أي بيانات أو تقييمات موجودة على الهاتف إلى السحابة فوراً بعد التحديث
-    if (!this.hasSeededRelayOnConnect) {
-      this.hasSeededRelayOnConnect = true;
-      const localComps = this.getBestLocalCompetitionsSnapshot();
-      const users =
-        normalizeToArray(this.memoryCache['data/users']).length > 0
-          ? normalizeToArray(this.memoryCache['data/users'])
-          : INITIAL_BOOT_PHONE_HARVEST.users;
-      const evals =
-        normalizeToArray(this.memoryCache['data/globalEvaluators']).length > 0
-          ? normalizeToArray(this.memoryCache['data/globalEvaluators'])
-          : INITIAL_BOOT_PHONE_HARVEST.globalEvaluators;
-      const cfg = this.memoryCache['config'] || INITIAL_BOOT_PHONE_HARVEST.config;
-      if (localComps.length > 0 || users.length > 0 || evals.length > 0 || cfg) {
-        await this.postOperationToRelay({
-          type: 'sync_state',
-          ...(localComps.length > 0 ? { competitions: sanitizeForFirebase(localComps) } : {}),
-          ...(users.length > 0 ? { users: sanitizeForFirebase(users) } : {}),
-          ...(evals.length > 0 ? { globalEvaluators: sanitizeForFirebase(evals) } : {}),
-          ...(cfg ? { config: sanitizeForFirebase(cfg) } : {}),
-        });
-      }
-    }
-
+    // 2. رفع أي تقييمات محفوظة أثناء انقطاع الإنترنت من طابور التقييمات المعلقة فقط
+    this.hasSeededRelayOnConnect = true;
     await this.flushPendingEvaluations().catch(() => {});
 
     // 3. تشغيل المزامنة اللحظية عبر SSE (في بيئة الخادم) + الاستطلاع الذكي السريع (في Netlify)
@@ -1731,9 +1668,10 @@ class FirestoreRealtimeDbAdapter {
       // عادت قاعدة Firebase للعمل! نقوم بدمج كل ما جُمع في السحابة البديلة داخل Firestore بسلاسة
       this.quotaExceededUntil = 0;
       this.setSlotCooldown(this.activeSlot, 0);
-      await this.pollRelayOnce();
-
-      const relayComps = this.getBestLocalCompetitionsSnapshot();
+      const relayState = await this.pollRelayOnce(true);
+      const relayComps = normalizeToArray(relayState?.competitions).filter(
+        (c: any) => c && !c._isIncompleteStub
+      );
       const now = Date.now();
       if (relayComps.length > 0) {
         await withTimeout(
@@ -1744,16 +1682,16 @@ class FirestoreRealtimeDbAdapter {
         );
       }
 
-      const users = normalizeToArray(this.memoryCache['data/users']);
+      const users = normalizeToArray(relayState?.users);
       if (users.length > 0) {
         await this.safeWriteDoc('appData', 'users', { list: sanitizeForFirebase(users), updatedAt: now }, false, activeFs).catch(() => {});
       }
-      const globalEvals = normalizeToArray(this.memoryCache['data/globalEvaluators']);
+      const globalEvals = normalizeToArray(relayState?.globalEvaluators);
       if (globalEvals.length > 0) {
         await this.safeWriteDoc('appData', 'evaluators', { list: sanitizeForFirebase(globalEvals), updatedAt: now }, false, activeFs).catch(() => {});
       }
-      if (this.memoryCache['config']) {
-        await this.safeWriteDoc('appConfig', 'main', { ...sanitizeForFirebase(this.memoryCache['config']), updatedAt: now }, true, activeFs).catch(() => {});
+      if (relayState?.config && typeof relayState.config === 'object') {
+        await this.safeWriteDoc('appConfig', 'main', { ...sanitizeForFirebase(relayState.config), updatedAt: now }, true, activeFs).catch(() => {});
       }
 
       this.activeTransport = 'firestore';
@@ -2319,7 +2257,9 @@ class FirestoreRealtimeDbAdapter {
         }
       }
 
-      const cachedComps = normalizeToArray(this.memoryCache['data/competitions']);
+      const cachedComps = this.hasConfirmedCloudSnapshot
+        ? normalizeToArray(this.memoryCache['data/competitions'])
+        : [];
       const cachedById = new Map<string, any>();
       cachedComps.forEach((c: any) => {
         if (c?.id && !c?._isIncompleteStub) cachedById.set(String(c.id), c);
@@ -2329,7 +2269,9 @@ class FirestoreRealtimeDbAdapter {
         const compId = String(comp?.id || '');
         const serverComp = serverMap.get(compId);
         const confirmedComp = this.lastConfirmedCloudCompsById.get(compId);
-        const cachedComp = cachedById.get(compId) || this.splitCompDataById.get(compId);
+        const cachedComp = this.hasConfirmedCloudSnapshot
+          ? cachedById.get(compId) || this.splitCompDataById.get(compId)
+          : undefined;
         const mergedResetAt =
           Math.max(
             Number(comp?.evaluationsResetAt || 0),
@@ -3768,7 +3710,8 @@ class FirestoreRealtimeDbAdapter {
           if (isCurrentLiveSubmit) {
             const pairKey = evalPairTombstoneKey(
               item.newEval?.evaluatorId,
-              item.newEval?.participantId
+              item.newEval?.participantId,
+              item.newEval?.round
             );
             const pairDeletedAt = Number(tombstones[pairKey] || 0);
             const idKey =
@@ -4286,7 +4229,7 @@ class FirestoreRealtimeDbAdapter {
           }
         : participantPatch;
 
-    const queueKey = `${compId}_${cleanEval.evaluatorId}_${cleanEval.participantId}`;
+    const queueKey = `${compId}_${evalPairTombstoneKey(cleanEval.evaluatorId, cleanEval.participantId, cleanEval.round)}`;
     const newItem: PendingCloudEvaluationItem = {
       key: queueKey,
       compId: String(compId),
@@ -4682,14 +4625,14 @@ class FirestoreRealtimeDbAdapter {
         nextTombstones = {};
       } else {
         for (const ev of toRemove) {
-          nextTombstones[evalPairTombstoneKey(ev.evaluatorId, ev.participantId)] = now;
+          nextTombstones[evalPairTombstoneKey(ev.evaluatorId, ev.participantId, ev.round)] = now;
           if (ev.id !== undefined && ev.id !== null) {
             nextTombstones[`id_${String(ev.id)}`] = now;
           }
         }
         if (Array.isArray(req.targetPairs)) {
           for (const tp of req.targetPairs) {
-            nextTombstones[evalPairTombstoneKey(tp.evaluatorId, tp.participantId)] = now;
+            nextTombstones[evalPairTombstoneKey(tp.evaluatorId, tp.participantId, tp.round)] = now;
             if (tp.id !== undefined && tp.id !== null) {
               nextTombstones[`id_${String(tp.id)}`] = now;
             }
@@ -4935,8 +4878,8 @@ class FirestoreRealtimeDbAdapter {
         };
       }
 
-      // 3. دمج صفري للفقدان بين (Firestore + Relay + المحلي + الطابور المعلق)
-      // نُقدّم النسخة السحابية على المحلية في الإعدادات مع الاحتفاظ بكافة التقييمات والمشاركين دون فقدان
+      // 3. السحابة (Firestore + Relay) هي المرجع الوحيد المعتمد، مع إضافة التقييمات المعلقة فقط (التي لم تُرفع بسبب انقطاع الإنترنت)
+      // لا ندمج أبداً أي نسخ قديمة أو كاش محلي من الهاتف داخل السحابة
       const remoteMerged =
         firestoreComps.length > 0 && relayComps.length > 0
           ? mergeTwoCompetitionListsZeroLoss(firestoreComps, relayComps)
@@ -4944,12 +4887,7 @@ class FirestoreRealtimeDbAdapter {
           ? firestoreComps
           : relayComps;
 
-      const mergedWithLocal =
-        remoteMerged.length > 0
-          ? mergeTwoCompetitionListsZeroLoss(remoteMerged, currentList)
-          : currentList;
-
-      const finalWithPending = mergeAllPendingEvaluationsIntoList(mergedWithLocal);
+      const finalWithPending = mergeAllPendingEvaluationsIntoList(remoteMerged);
       const now = Date.now();
 
       // 4. تحديث كافة الكاشات الداخلية بما فيها كاش المستندات المجزأة لمنع استبدال البيانات بلقطة قديمة
@@ -5054,11 +4992,14 @@ class FirestoreRealtimeDbAdapter {
   }
 
   public async persistCompetitionsDirectly(
-    list: any[]
+    list: any[],
+    options?: { authoritativeReplace?: boolean; allowEvaluationDeletion?: boolean }
   ): Promise<{ ok: boolean; byteSize: number; error?: string }> {
     const sanitizedList = normalizeToArray(sanitizeForFirebase(list));
     const prevSnapshot = normalizeToArray(this.memoryCache['data/competitions']);
     const now = Date.now();
+    const isAuthoritativeReplace = Boolean(options?.authoritativeReplace);
+    const allowEvaluationDeletion = Boolean(options?.allowEvaluationDeletion);
 
     let byteSize = this.measureUtf8ByteSize({ list: sanitizedList, updatedAt: now });
 
@@ -5067,6 +5008,12 @@ class FirestoreRealtimeDbAdapter {
       const prevUpdatedAt = this.lastCompUpdatedAt;
       this.lastCompUpdatedAt = now;
       this.memoryCache['data/competitions'] = sanitizedList;
+      if (isAuthoritativeReplace) {
+        this.hasConfirmedCloudSnapshot = true;
+        this.hasLoadedCompetitionsFromCloud = true;
+        this.cloudCompetitionsDocExists = sanitizedList.length > 0;
+        this.syncInternalSplitCachesFromList(sanitizedList);
+      }
       this.notify('data/competitions', sanitizedList);
       if (broadcastChannel) {
         try {
@@ -5091,7 +5038,7 @@ class FirestoreRealtimeDbAdapter {
         return {
           ok: false,
           byteSize,
-          error: 'تعذر حفظ التعديلات في السحابة حالياً، تم الحفظ محلياً مؤقتاً.',
+          error: 'تعذر حفظ التعديلات في السحابة حالياً، يرجى التحقق من الاتصال والمحاولة مرة أخرى.',
         };
       }
 
@@ -5101,7 +5048,9 @@ class FirestoreRealtimeDbAdapter {
       let persisted;
       try {
         persisted = await withTimeout(
-          this.persistCompetitionListToFirestore(sanitizedList, now, forceIds),
+          this.persistCompetitionListToFirestore(sanitizedList, now, forceIds, {
+            allowEvaluationDeletion,
+          }),
           15000
         );
       } catch (persistErr) {
@@ -5109,7 +5058,15 @@ class FirestoreRealtimeDbAdapter {
         throw persistErr;
       }
       byteSize = persisted.byteSize;
-      this.scheduleMirrorToRelayBackground(450);
+      if (isAuthoritativeReplace && this.relayEndpoint) {
+        void this.postOperationToRelay({
+          type: 'sync_state',
+          competitions: sanitizedList,
+          authoritativeReplace: true,
+        });
+      } else {
+        this.scheduleMirrorToRelayBackground(450);
+      }
       return { ok: true, byteSize };
     } catch (err: any) {
       await this.activateRelayFailoverMode();
@@ -5156,24 +5113,13 @@ class FirestoreRealtimeDbAdapter {
   }
 
   private getBestLocalCompetitionsSnapshot(): any[] {
-    let comps = normalizeToArray(this.memoryCache['data/competitions']).filter(
-      (c: any) => c && !c._isIncompleteStub
-    );
-    if (comps.length === 0 && typeof window !== 'undefined' && window.localStorage) {
-      try {
-        const raw = window.localStorage.getItem('competitions');
-        if (raw) {
-          comps = normalizeToArray(JSON.parse(raw)).filter(
-            (c: any) => c && !c._isIncompleteStub
-          );
-        }
-      } catch {}
-    }
-    if (comps.length === 0 && INITIAL_BOOT_PHONE_HARVEST.competitions.length > 0) {
-      comps = INITIAL_BOOT_PHONE_HARVEST.competitions.filter(
-        (c: any) => c && !c._isIncompleteStub
-      );
-    }
+    // نعتمد حصرياً على أحدث نسخة مؤكدة من السحابة في الذاكرة، مضافاً إليها طابور التقييمات المعلقة فقط
+    // ولا نقوم أبداً بسحب نسخ احتياطية أو بيانات قديمة من localStorage.competitions
+    const comps = this.hasConfirmedCloudSnapshot
+      ? normalizeToArray(this.memoryCache['data/competitions']).filter(
+          (c: any) => c && !c._isIncompleteStub
+        )
+      : [];
     return mergeAllPendingEvaluationsIntoList(comps);
   }
 
@@ -5429,9 +5375,9 @@ class FirestoreRealtimeDbAdapter {
       readSlotSafe('backup', backupHandle.firestore),
     ]);
 
-    const localComps = this.getBestLocalCompetitionsSnapshot();
+    // ندمج حصرياً القاعدتين السحابيتين مع التقييمات المعلقة فقط (دون سحب أي بيانات قديمة من ذاكرة الهاتف)
     const mergedPB = mergeTwoCompetitionListsZeroLoss(pState.comps, bState.comps);
-    const mergedAll = mergeTwoCompetitionListsZeroLoss(mergedPB, localComps);
+    const mergedAll = mergeAllPendingEvaluationsIntoList(mergedPB);
     const now = Date.now();
 
     const writeMergedTo = async (
@@ -5543,8 +5489,11 @@ class FirestoreRealtimeDbAdapter {
 // إنشاء مثيل وحيد للمحول الفوري المباشر لقاعدة بيانات Firestore
 const realtimeAdapterInstance = new FirestoreRealtimeDbAdapter();
 
-export const persistCompetitionsDirectlyToCloud = (list: any[]) => {
-  return realtimeAdapterInstance.persistCompetitionsDirectly(list);
+export const persistCompetitionsDirectlyToCloud = (
+  list: any[],
+  options?: { authoritativeReplace?: boolean; allowEvaluationDeletion?: boolean }
+) => {
+  return realtimeAdapterInstance.persistCompetitionsDirectly(list, options);
 };
 
 export const recoverCloudEvaluationsFromFirestore = (
@@ -5577,12 +5526,14 @@ export const flushPendingEvaluationsToCloud = () => {
 
 export const getPendingCloudEvaluationsForEvaluator = (
   compId: number | string,
-  evaluatorId: number | string
+  evaluatorId: number | string,
+  round?: 1 | 2
 ): PendingCloudEvaluationItem[] => {
   return getPendingCloudEvaluations().filter(
     item =>
       String(item.compId) === String(compId) &&
-      Number(item.newEval?.evaluatorId) === Number(evaluatorId)
+      Number(item.newEval?.evaluatorId) === Number(evaluatorId) &&
+      (round === undefined || evalRoundNum(item.newEval) === round)
   );
 };
 
@@ -5597,6 +5548,7 @@ export const getParticipantLocalDraftStatus = (
   resetMeta?: {
     evaluationsResetAt?: number;
     deletedEvalTombstones?: Record<string, number>;
+    round?: 1 | 2;
   }
 ): {
   hasDraft: boolean;
@@ -5614,7 +5566,8 @@ export const getParticipantLocalDraftStatus = (
     };
   }
   try {
-    const draftKey = `quran_eval_draft_${compId}_${evaluatorId}_${participantId}`;
+    const draftRound = resetMeta?.round === 2 ? 2 : 1;
+    const draftKey = `quran_eval_draft_${compId}_${evalPairTombstoneKey(evaluatorId, participantId, draftRound)}`;
     const raw = localStorage.getItem(draftKey);
     if (!raw) {
       return {
@@ -5637,7 +5590,7 @@ export const getParticipantLocalDraftStatus = (
     const resetAt = Number(resetMeta?.evaluationsResetAt || 0);
     const pairDeletedAt = Number(
       resetMeta?.deletedEvalTombstones?.[
-        evalPairTombstoneKey(evaluatorId, participantId)
+        evalPairTombstoneKey(evaluatorId, participantId, draftRound)
       ] || 0
     );
     const cutoff = Math.max(resetAt, pairDeletedAt);

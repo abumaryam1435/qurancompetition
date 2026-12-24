@@ -511,6 +511,142 @@ export function sortByArabicName<T extends { name?: string }>(items: T[]): T[] {
   return [...(items || [])].sort((a, b) => compareArabicNames(a?.name, b?.name));
 }
 
+/**
+ * تطبيع النص العربي للبحث المرن (توحيد الهمزات والتاء المربوطة والياء وإزالة التشكيل والمد)
+ */
+export function normalizeArabicForSearch(text: string | undefined | null): string {
+  if (!text) return '';
+  return String(text)
+    .toLowerCase()
+    .trim()
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ؤ/g, 'و')
+    .replace(/[ىئ]/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/\s+/g, ' ');
+}
+
+/**
+ * البحث الذكي في الأسماء والنصوص العربية بأجزاء جزئية وغير متتالية
+ * مثال: "حم نا" يطابق "حمد بن ناصر" و"حمد بن سعيد بن ناصر الغافري"
+ */
+export function matchesArabicSmartSearch(
+  target: string | undefined | null,
+  query: string | undefined | null
+): boolean {
+  const normQuery = normalizeArabicForSearch(query);
+  if (!normQuery) return true;
+  const normTarget = normalizeArabicForSearch(target);
+  if (!normTarget) return false;
+  if (normTarget.includes(normQuery)) return true;
+
+  const queryTokens = normQuery.split(' ').filter(Boolean);
+  return queryTokens.every(token => normTarget.includes(token));
+}
+
+/**
+ * البحث الذكي بأجزاء غير متتالية عبر عدة حقول نصية معاً
+ */
+export function matchesArabicSmartSearchAny(
+  fields: Array<string | undefined | null>,
+  query: string | undefined | null
+): boolean {
+  const normQuery = normalizeArabicForSearch(query);
+  if (!normQuery) return true;
+  const combined = fields
+    .map(f => normalizeArabicForSearch(f))
+    .filter(Boolean)
+    .join(' ');
+  if (!combined) return false;
+  if (combined.includes(normQuery)) return true;
+
+  const queryTokens = normQuery.split(' ').filter(Boolean);
+  return queryTokens.every(token => combined.includes(token));
+}
+
+const wordMatchesTokenPrefix = (word: string, token: string): boolean => {
+  if (word.startsWith(token)) return true;
+  if (word.startsWith('ال') && word.length > 2 && word.slice(2).startsWith(token)) {
+    return true;
+  }
+  return false;
+};
+
+/**
+ * ترتيب نتائج البحث الذكي بحيث تظهر المطابقات الأقرب (بداية الكلمات وبنفس الترتيب) في الأعلى
+ * مثال: عند البحث بـ "حم نا" يظهر "حمد بن ناصر" قبل "أحمد بن ناصر" أو "محمد بن ناصر"
+ */
+export function scoreArabicSmartMatch(
+  target: string | undefined | null,
+  query: string | undefined | null
+): number {
+  const normQuery = normalizeArabicForSearch(query);
+  if (!normQuery) return 0;
+  const normTarget = normalizeArabicForSearch(target);
+  if (!normTarget) return 0;
+
+  let score = 0;
+  if (normTarget.includes(normQuery)) {
+    score += 1000;
+    if (normTarget.startsWith(normQuery)) score += 250;
+  }
+
+  const queryTokens = normQuery.split(' ').filter(Boolean);
+  const rawWords = normTarget.split(' ').filter(Boolean);
+  const coreWords = rawWords.filter(w => w !== 'بن' && w !== 'بنت');
+  const words = coreWords.length > 0 ? coreWords : rawWords;
+
+  if (queryTokens.length > 0 && words.length > 0) {
+    if (wordMatchesTokenPrefix(words[0], queryTokens[0])) {
+      score += 180;
+    }
+
+    let searchFromIdx = 0;
+    let allInOrderPrefix = true;
+    let allInOrderContains = true;
+    let containsSearchFrom = 0;
+
+    for (const token of queryTokens) {
+      let matchedPrefix = false;
+      for (let i = 0; i < words.length; i++) {
+        if (wordMatchesTokenPrefix(words[i], token)) {
+          matchedPrefix = true;
+          break;
+        }
+      }
+      if (matchedPrefix) {
+        score += 200;
+      } else if (normTarget.includes(token)) {
+        score += 50;
+      }
+
+      const nextPrefixIdx = words.findIndex(
+        (w, i) => i >= searchFromIdx && wordMatchesTokenPrefix(w, token)
+      );
+      if (nextPrefixIdx !== -1) {
+        searchFromIdx = nextPrefixIdx + 1;
+      } else {
+        allInOrderPrefix = false;
+      }
+
+      const nextContainsIdx = words.findIndex(
+        (w, i) => i >= containsSearchFrom && w.includes(token)
+      );
+      if (nextContainsIdx !== -1) {
+        containsSearchFrom = nextContainsIdx + 1;
+      } else {
+        allInOrderContains = false;
+      }
+    }
+
+    if (allInOrderPrefix) score += 350;
+    else if (allInOrderContains) score += 120;
+  }
+
+  return score;
+}
+
 const COMMITTEE_ORDINAL_NAMES = [
   'اللجنة الأولى',
   'اللجنة الثانية',

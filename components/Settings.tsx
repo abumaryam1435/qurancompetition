@@ -6,10 +6,11 @@ import { MobileInstallModal } from './MobileInstallModal';
 import ConfirmDeleteModal from './ConfirmDeleteModal';
 import DeletedCompetitionsRestoreModal from './competition/DeletedCompetitionsRestoreModal';
 import { usePWAInstall } from '../utils/usePWAInstall';
-import type { Competition } from '../types';
+import type { Competition, FullBackupData } from '../types';
 import {
   flushPendingEvaluationsToCloud,
   getDb,
+  getPendingCloudEvaluations,
   persistCompetitionsDirectlyToCloud,
   reconnectFirebaseCloud,
   sanitizeForFirebase,
@@ -19,6 +20,11 @@ import {
   importFullBackupFromExcel,
 } from '../utils/backupExcelExport';
 import {
+  validateAndNormalizeBackupPayload,
+  computeBackupSummary,
+  type BackupValidationSummary,
+} from '../utils/backupExcelImport';
+import {
   Cloud,
   RefreshCw,
   Upload,
@@ -26,6 +32,8 @@ import {
   FileSpreadsheet,
   Trash2,
   History,
+  AlertTriangle,
+  CheckCircle2,
 } from 'lucide-react';
 
 export const Settings: React.FC = () => {
@@ -60,6 +68,17 @@ export const Settings: React.FC = () => {
   const [isUploadingToNewDb, setIsUploadingToNewDb] = useState(false);
   const [isSyncingNow, setIsSyncingNow] = useState(false);
   const [isImportingExcel, setIsImportingExcel] = useState(false);
+  const [pendingBackupImport, setPendingBackupImport] = useState<{
+    fileName: string;
+    format: 'JSON' | 'Excel (XLSX)';
+    data: FullBackupData;
+    summary: BackupValidationSummary;
+    pendingOfflineEvalsCount: number;
+  } | null>(null);
+  const [pendingEvalStrategy, setPendingEvalStrategy] = useState<
+    'keep_newer' | 'keep_all' | 'clear_all'
+  >('keep_newer');
+  const [isApplyingBackup, setIsApplyingBackup] = useState(false);
 
   const logoInputRef = useRef<HTMLInputElement>(null);
   const backupInputRef = useRef<HTMLInputElement>(null);
@@ -169,14 +188,18 @@ export const Settings: React.FC = () => {
     showFeedback('success', 'تمت استعادة الشعار الافتراضي للمسابقات القرآنية');
   };
 
-  const handleExportBackup = () => {
-    let setupPdfColumns: Record<string, any> | undefined;
+  const readSetupPdfColumns = (): Record<string, any> | undefined => {
     try {
       const rawPdfCols = localStorage.getItem('competitionSetupPdfVisibleColumns_v1');
-      if (rawPdfCols) setupPdfColumns = JSON.parse(rawPdfCols);
+      if (rawPdfCols) return JSON.parse(rawPdfCols);
     } catch {
       // ignore storage error
     }
+    return undefined;
+  };
+
+  const handleExportBackup = () => {
+    const setupPdfColumns = readSetupPdfColumns();
 
     // ضمان تضمين جميع التفاصيل بالكامل (المستويات، رؤساء المستويات، اللجان، المقيمين، كلمات المرور، المشاركين، التقييمات، لوحة المتابعة، المقاطع اليدوية، والأخطاء)
     const fullCompetitions = (competitions || []).map(comp => ({
@@ -311,6 +334,7 @@ export const Settings: React.FC = () => {
 
   const handleExportExcelBackup = () => {
     try {
+      const setupPdfColumns = readSetupPdfColumns();
       const summary = exportFullBackupToStyledExcel({
         appName: appName || DEFAULT_APP_NAME,
         activeCompetitionId: activeCompetitionId ?? null,
@@ -319,6 +343,7 @@ export const Settings: React.FC = () => {
         users: users || [],
         customLogo: customLogo,
         supervisorPassword: supervisorPassword,
+        setupPdfColumns: setupPdfColumns,
         darkMode: darkMode,
       });
       showFeedback(
@@ -330,6 +355,84 @@ export const Settings: React.FC = () => {
         'error',
         `تعذر تصدير ملف الإكسل: ${String(err?.message || err || 'خطأ غير متوقع')}`
       );
+    }
+  };
+
+  const openBackupConfirmation = (
+    fileName: string,
+    format: 'JSON' | 'Excel (XLSX)',
+    rawParsed: FullBackupData
+  ) => {
+    const normalized: FullBackupData = {
+      ...rawParsed,
+      users:
+        Array.isArray(rawParsed.users) && rawParsed.users.length > 0 ? rawParsed.users : users,
+      globalEvaluators: Array.isArray(rawParsed.globalEvaluators)
+        ? rawParsed.globalEvaluators
+        : [],
+      customLogo:
+        rawParsed.version === '3.0-excel-restored'
+          ? customLogo
+          : rawParsed.customLogo !== undefined
+          ? rawParsed.customLogo
+          : customLogo,
+      supervisorPassword: rawParsed.supervisorPassword || supervisorPassword,
+      appName: rawParsed.appName || appName,
+      activeCompetitionId:
+        rawParsed.activeCompetitionId !== undefined
+          ? rawParsed.activeCompetitionId
+          : activeCompetitionId,
+      setupPdfColumns:
+        rawParsed.setupPdfColumns && typeof rawParsed.setupPdfColumns === 'object'
+          ? rawParsed.setupPdfColumns
+          : undefined,
+      darkMode: typeof rawParsed.darkMode === 'boolean' ? rawParsed.darkMode : undefined,
+    };
+
+    const summary = computeBackupSummary(normalized);
+    const pendingOfflineEvalsCount = getPendingCloudEvaluations().length;
+    setPendingEvalStrategy(rawParsed.exportedAt ? 'keep_newer' : 'keep_all');
+    setPendingBackupImport({
+      fileName,
+      format,
+      data: normalized,
+      summary,
+      pendingOfflineEvalsCount,
+    });
+  };
+
+  const handleConfirmBackupRestore = async () => {
+    if (!pendingBackupImport || isApplyingBackup) return;
+    setIsApplyingBackup(true);
+    try {
+      const result = await importFullBackup(pendingBackupImport.data, {
+        pendingEvalStrategy,
+      });
+      if (!result.ok) {
+        showFeedback(
+          'error',
+          `تعذر إتمام الاستعادة السحابية: ${result.error || 'يرجى التحقق من الاتصال بالإنترنت وإعادة المحاولة.'}`
+        );
+        return;
+      }
+
+      const s = pendingBackupImport.summary;
+      const clearedNote =
+        result.clearedPendingCount && result.clearedPendingCount > 0
+          ? ` (تم تنظيف ${result.clearedPendingCount} تقييم معلق أقدم من تاريخ النسخة).`
+          : '';
+      showFeedback(
+        'success',
+        `تمت استعادة النسخة الاحتياطية وحفظها في السحابة بنجاح (${s.competitionsCount} مسابقة، ${s.levelsCount} مستوى، ${s.committeesCount} لجنة، ${s.participantsCount} متسابق، ${s.evaluationsCount} تقييم)${clearedNote}`
+      );
+      setPendingBackupImport(null);
+    } catch (err: any) {
+      showFeedback(
+        'error',
+        `حدث خطأ أثناء استعادة النسخة الاحتياطية: ${String(err?.message || err || 'خطأ غير متوقع')}`
+      );
+    } finally {
+      setIsApplyingBackup(false);
     }
   };
 
@@ -345,30 +448,18 @@ export const Settings: React.FC = () => {
     const reader = new FileReader();
     reader.onload = () => {
       try {
-        const parsed = JSON.parse(String(reader.result));
-        const importedComps = Array.isArray(parsed.competitions) ? parsed.competitions : competitions;
-        importFullBackup({
-          competitions: importedComps,
-          users: Array.isArray(parsed.users) ? parsed.users : users,
-          globalEvaluators: Array.isArray(parsed.globalEvaluators) ? parsed.globalEvaluators : globalEvaluators,
-          customLogo: parsed.customLogo !== undefined ? parsed.customLogo : customLogo,
-          supervisorPassword: parsed.supervisorPassword || supervisorPassword,
-          appName: parsed.appName || appName,
-          activeCompetitionId:
-            parsed.activeCompetitionId !== undefined ? parsed.activeCompetitionId : activeCompetitionId,
-          setupPdfColumns:
-            parsed.setupPdfColumns && typeof parsed.setupPdfColumns === 'object'
-              ? parsed.setupPdfColumns
-              : undefined,
-          darkMode: typeof parsed.darkMode === 'boolean' ? parsed.darkMode : undefined,
-        });
+        const rawParsed = JSON.parse(String(reader.result));
+        const validated = validateAndNormalizeBackupPayload(rawParsed);
+        openBackupConfirmation(file.name, 'JSON', validated);
+      } catch (err: any) {
         showFeedback(
-          'success',
-          `تم استيراد واستعادة النسخة الاحتياطية بالكامل (${importedComps.length} مسابقة مع توزيع اللجان ورؤساء المستويات والمقيمين وكلمات المرور والمتسابقين والتقييمات والإعدادات).`
+          'error',
+          `ملف النسخة الاحتياطية غير صالح: ${String(err?.message || err || 'تعذر قراءة الملف')}`
         );
-      } catch {
-        showFeedback('error', 'ملف النسخة الاحتياطية غير صالح');
       }
+    };
+    reader.onerror = () => {
+      showFeedback('error', 'تعذر قراءة ملف النسخة الاحتياطية من الجهاز.');
     };
     reader.readAsText(file);
     if (backupInputRef.current) backupInputRef.current.value = '';
@@ -386,35 +477,8 @@ export const Settings: React.FC = () => {
     try {
       setIsImportingExcel(true);
       const parsed = await importFullBackupFromExcel(file);
-      const importedComps = Array.isArray(parsed.competitions) ? parsed.competitions : (competitions || []);
-      const totalLevels = importedComps.reduce((s, c) => s + (c.levels?.length || 0), 0);
-      const totalCommittees = importedComps.reduce(
-        (s, c) => s + (c.levels || []).reduce((ls, l) => ls + (l.committees?.length || 0), 0),
-        0
-      );
-      const totalParticipants = importedComps.reduce((s, c) => s + (c.participants?.length || 0), 0);
-      const totalEvaluations = importedComps.reduce((s, c) => s + (c.evaluations?.length || 0), 0);
-
-      importFullBackup({
-        competitions: importedComps,
-        users: Array.isArray(parsed.users) ? parsed.users : users,
-        globalEvaluators: Array.isArray(parsed.globalEvaluators) ? parsed.globalEvaluators : globalEvaluators,
-        customLogo: parsed.customLogo !== undefined ? parsed.customLogo : customLogo,
-        supervisorPassword: parsed.supervisorPassword || supervisorPassword,
-        appName: parsed.appName || appName,
-        activeCompetitionId:
-          parsed.activeCompetitionId !== undefined ? parsed.activeCompetitionId : activeCompetitionId,
-        setupPdfColumns:
-          parsed.setupPdfColumns && typeof parsed.setupPdfColumns === 'object'
-            ? parsed.setupPdfColumns
-            : undefined,
-        darkMode: typeof parsed.darkMode === 'boolean' ? parsed.darkMode : undefined,
-      });
-
-      showFeedback(
-        'success',
-        `تم استيراد واستعادة النسخة الاحتياطية من ملف الإكسل بنجاح (${importedComps.length} مسابقة، ${totalLevels} مستوى، ${totalCommittees} لجنة، ${totalParticipants} متسابق، ${totalEvaluations} تقييم، مع اللجان والمقيمين والنتائج والإعدادات).`
-      );
+      const validated = validateAndNormalizeBackupPayload(parsed);
+      openBackupConfirmation(file.name, 'Excel (XLSX)', validated);
     } catch (err: any) {
       showFeedback(
         'error',
@@ -507,8 +571,8 @@ export const Settings: React.FC = () => {
         </div>
 
         <div className="p-4 sm:p-5 bg-slate-50/70 dark:bg-slate-900/80 flex flex-wrap items-center justify-between gap-3">
-          <p className="text-xs text-slate-600 dark:text-slate-400 font-bold">
-            يتم دمج ورفع تقييمات الهواتف تلقائياً في السحابة، ويمكنك أيضاً دفع نسخة من البيانات الحالية يدوياً عند الحاجة.
+          <p className="text-xs text-slate-600 dark:text-slate-400 font-bold leading-relaxed">
+            السحابة هي المرجع الوحيد المعتمد للبيانات. لا يتم سحب أي نسخ احتياطية من الهاتف تلقائياً، وتُحفظ فقط التقييمات التي تتم أثناء انقطاع الإنترنت لرفعها فور عودة الشبكة.
           </p>
           <button
             type="button"
@@ -674,6 +738,141 @@ export const Settings: React.FC = () => {
         existingCompetitions={competitions}
         onRestoreCompetition={handleRestoreCompetitionFromArchive}
       />
+
+      {pendingBackupImport && (
+        <div
+          className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-3 sm:p-4"
+          dir="rtl"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="backup-confirm-title"
+        >
+          <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+            <div className="bg-gradient-to-l from-amber-700 via-amber-600 to-amber-700 text-white px-4 py-3.5 sm:px-5 sm:py-4 flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5 text-amber-100" />
+              </div>
+              <div className="min-w-0">
+                <h3 id="backup-confirm-title" className="text-sm sm:text-base font-black">
+                  تأكيد استيراد واستعادة النسخة الاحتياطية
+                </h3>
+                <p className="text-xs text-amber-100 mt-0.5 truncate">
+                  {pendingBackupImport.format} — {pendingBackupImport.fileName}
+                </p>
+              </div>
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-4 max-h-[75vh] overflow-y-auto">
+              <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 p-3 text-xs text-amber-900 dark:text-amber-200 leading-relaxed font-bold">
+                تنبيه مهم: عند التأكيد سيتم استبدال البيانات الحالية في السحابة بالبيانات الموجودة في هذا الملف فقط.
+              </div>
+
+              {pendingBackupImport.data.exportedAt && (
+                <div className="text-xs text-slate-600 dark:text-slate-300 font-bold flex items-center justify-between gap-2 bg-slate-50 dark:bg-slate-800/60 px-3 py-2 rounded-lg border border-slate-200/70 dark:border-slate-700/70">
+                  <span>تاريخ إنشاء النسخة:</span>
+                  <span dir="ltr" className="font-mono text-slate-800 dark:text-slate-100">
+                    {new Date(pendingBackupImport.data.exportedAt).toLocaleString('ar-OM')}
+                  </span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {[
+                  { label: 'المسابقات', value: pendingBackupImport.summary.competitionsCount },
+                  { label: 'المستويات', value: pendingBackupImport.summary.levelsCount },
+                  { label: 'اللجان', value: pendingBackupImport.summary.committeesCount },
+                  {
+                    label: 'المقيمون',
+                    value:
+                      pendingBackupImport.summary.evaluatorsCount +
+                      pendingBackupImport.summary.globalEvaluatorsCount,
+                  },
+                  { label: 'المتسابقون', value: pendingBackupImport.summary.participantsCount },
+                  { label: 'التقييمات', value: pendingBackupImport.summary.evaluationsCount },
+                ].map(item => (
+                  <div
+                    key={item.label}
+                    className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 px-3 py-2.5 text-center"
+                  >
+                    <div className="text-lg font-black text-emerald-800 dark:text-amber-300">
+                      {item.value}
+                    </div>
+                    <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                      {item.label}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {pendingBackupImport.pendingOfflineEvalsCount > 0 && (
+                <div className="rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 p-3 space-y-2">
+                  <p className="text-xs font-extrabold text-blue-900 dark:text-blue-200">
+                    يوجد ({pendingBackupImport.pendingOfflineEvalsCount}) تقييم معلق على هذا الهاتف لم يُرفع للسحابة بعد:
+                  </p>
+                  <div className="space-y-1.5 text-xs font-bold text-blue-900 dark:text-blue-100">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="pendingEvalStrategy"
+                        checked={pendingEvalStrategy === 'keep_newer'}
+                        onChange={() => setPendingEvalStrategy('keep_newer')}
+                      />
+                      <span>الاحتفاظ فقط بالتقييمات الأحدث من تاريخ هذه النسخة (مستحسن)</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="pendingEvalStrategy"
+                        checked={pendingEvalStrategy === 'keep_all'}
+                        onChange={() => setPendingEvalStrategy('keep_all')}
+                      />
+                      <span>الاحتفاظ بجميع التقييمات المعلقة الحالية</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="pendingEvalStrategy"
+                        checked={pendingEvalStrategy === 'clear_all'}
+                        onChange={() => setPendingEvalStrategy('clear_all')}
+                      />
+                      <span>مسح التقييمات المعلقة والالتزام التام بما في الملف</span>
+                    </label>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-700">
+                <button
+                  type="button"
+                  disabled={isApplyingBackup}
+                  onClick={() => setPendingBackupImport(null)}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs sm:text-sm cursor-pointer disabled:opacity-50"
+                >
+                  إلغاء وتراجع
+                </button>
+                <button
+                  type="button"
+                  disabled={isApplyingBackup}
+                  onClick={handleConfirmBackupRestore}
+                  className="min-h-[44px] px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-black text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer shadow-sm disabled:opacity-60"
+                >
+                  {isApplyingBackup ? (
+                    <>
+                      <RefreshCw size={15} className="animate-spin" />
+                      <span>جاري الاستعادة والحفظ السحابي...</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 size={16} />
+                      <span>تأكيد الاستيراد والاستعادة</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showInstallModal && <MobileInstallModal onClose={() => setShowInstallModal(false)} />}
     </div>

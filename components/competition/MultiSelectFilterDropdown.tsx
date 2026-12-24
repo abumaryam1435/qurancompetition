@@ -8,6 +8,10 @@ import React, {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { Filter, Search, Check, ChevronDown, X } from 'lucide-react';
+import {
+  matchesArabicSmartSearchAny,
+  scoreArabicSmartMatch,
+} from '../../utils/juzUtils';
 
 export interface MultiSelectFilterOption {
   value: string;
@@ -155,13 +159,20 @@ export default function MultiSelectFilterDropdown({
   }, [isOpen, isMobile]);
 
   const filteredOptions = useMemo(() => {
-    const q = searchText.trim().toLowerCase();
+    const q = searchText.trim();
     if (!q) return options;
-    return options.filter(
-      opt =>
-        opt.label.toLowerCase().includes(q) ||
-        opt.value.toLowerCase().includes(q)
-    );
+    return options
+      .filter(opt => matchesArabicSmartSearchAny([opt.label, opt.value], q))
+      .map((opt, idx) => ({
+        opt,
+        idx,
+        score: Math.max(
+          scoreArabicSmartMatch(opt.label, q),
+          scoreArabicSmartMatch(opt.value, q)
+        ),
+      }))
+      .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx))
+      .map(item => item.opt);
   }, [options, searchText]);
 
   const isFilteredActive =

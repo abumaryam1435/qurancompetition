@@ -22,9 +22,16 @@ import {
   formatJuzsOrSurahsDisplay,
   compareArabicNames,
   normalizeArabicForSort,
-  resolveLevelCommittees,
-  resolveParticipantCommitteeId,
+  matchesArabicSmartSearch,
+  scoreArabicSmartMatch,
 } from '../../utils/juzUtils';
+import { getEvalRound } from '../../utils/cloudMergeCore';
+import {
+  getCompetitionActiveRound,
+  isParticipantQualifiedForRound2,
+  resolveRoundCommitteesForLevel,
+  resolveRoundParticipantCommitteeId,
+} from '../../utils/round2Utils';
 import {
   getParticipantLocalDraftStatus,
   getPendingCloudEvaluationsForEvaluator,
@@ -189,11 +196,13 @@ export default function EvaluatorDashboard({
     );
   }
 
+  const activeRound = getCompetitionActiveRound(comp);
+
   const pendingCloudEvals = useMemo(() => {
     void syncTick;
     void selectedParticipantId;
-    return getPendingCloudEvaluationsForEvaluator(comp.id, evaluator.id);
-  }, [comp.id, evaluator.id, syncTick, selectedParticipantId, comp.evaluations]);
+    return getPendingCloudEvaluationsForEvaluator(comp.id, evaluator.id, activeRound);
+  }, [comp.id, evaluator.id, activeRound, syncTick, selectedParticipantId, comp.evaluations]);
 
   const handleManualFlushPending = async () => {
     if (isSyncingPending) return;
@@ -265,7 +274,7 @@ export default function EvaluatorDashboard({
     return inMembers || isCommHead;
   };
 
-  // المستويات المسندة لهذا المقيم (سواء عبر لجنته أو كرئيس لجنة/مستوى أو عبر قائمة مستوياته)
+  // المستويات المسندة لهذا المقيم (تراعي لجان التصفية الثانية عند تفعيلها)
   const assignedLevels = useMemo(() => {
     const allLevels = comp.levels || [];
     const allowedSet =
@@ -273,26 +282,27 @@ export default function EvaluatorDashboard({
         ? new Set(evaluator.levelIds.map(id => Number(id)))
         : null;
 
-    const assignedExplicitlyInAnyCommitteeOrHead = allLevels.some(
-      l =>
+    const assignedExplicitlyInAnyCommitteeOrHead = allLevels.some(l => {
+      const comms = resolveRoundCommitteesForLevel(comp, l, activeRound);
+      return (
         (l.headEvaluatorId !== undefined &&
           effectiveEvaluatorIds.has(Number(l.headEvaluatorId))) ||
-        (l.committees || []).some(c => isEvaluatorInCommittee(c))
-    );
+        comms.some(c => isEvaluatorInCommittee(c))
+      );
+    });
 
     return allLevels.filter(l => {
       const isLvlHead =
         l.headEvaluatorId !== undefined &&
         effectiveEvaluatorIds.has(Number(l.headEvaluatorId));
-      const inCommittee = (l.committees || []).some(c =>
-        isEvaluatorInCommittee(c)
-      );
+      const comms = resolveRoundCommitteesForLevel(comp, l, activeRound);
+      const inCommittee = comms.some(c => isEvaluatorInCommittee(c));
       if (inCommittee || isLvlHead) return true;
+      if (activeRound === 2 && assignedExplicitlyInAnyCommitteeOrHead) return false;
       if (allowedSet) return allowedSet.has(Number(l.id));
-      // إذا لم تكن للمقيم levelIds محددة ولكنه مُسند صراحةً إلى لجان معينة، نكتفي بمستويات لجانه
       return !assignedExplicitlyInAnyCommitteeOrHead;
     });
-  }, [comp.levels, evaluator.levelIds, effectiveEvaluatorIds]);
+  }, [comp, comp.levels, evaluator.levelIds, effectiveEvaluatorIds, activeRound]);
 
   // إعادة ضبط فلتر المستوى عند تبديل المسابقة أو تغير المستويات المسندة
   useEffect(() => {
@@ -309,7 +319,7 @@ export default function EvaluatorDashboard({
     if (assignedLevels.length === 0) return '';
     return assignedLevels
       .map(lvl => {
-        const committees = resolveLevelCommittees(lvl, comp.evaluators || []);
+        const committees = resolveRoundCommitteesForLevel(comp, lvl, activeRound);
         const myComms = committees.filter(c => isEvaluatorInCommittee(c));
         if (committees.length > 1) {
           if (myComms.length > 0) {
@@ -329,24 +339,36 @@ export default function EvaluatorDashboard({
         return lvl.name;
       })
       .join(' • ');
-  }, [assignedLevels, comp.evaluators, effectiveEvaluatorIds]);
+  }, [comp, assignedLevels, effectiveEvaluatorIds, activeRound]);
 
   const allParticipants = comp.participants || [];
+  const activeRoundEvaluations = useMemo(
+    () => (comp.evaluations || []).filter(ev => getEvalRound(ev) === activeRound),
+    [comp.evaluations, activeRound]
+  );
 
-  // المتسابقون الذين يقعون ضمن لجنة المقيم فقط في كل مستوى مسند إليه (مرتبين هجائياً)
+  // المتسابقون الذين يقعون ضمن لجنة المقيم فقط في كل مستوى مسند إليه (وفي التصفية الثانية: المتأهلون فقط)
   const myLevelParticipants = useMemo(() => {
     const assignedLevelIds = new Set(assignedLevels.map(l => Number(l.id)));
 
     return allParticipants
       .filter(p => {
         if (!assignedLevelIds.has(Number(p.levelId))) return false;
+        if (activeRound === 2 && !isParticipantQualifiedForRound2(comp, p)) {
+          return false;
+        }
         const lvl = (comp.levels || []).find(
           l => Number(l.id) === Number(p.levelId)
         );
-        const committees = resolveLevelCommittees(lvl, comp.evaluators || []);
+        const committees = resolveRoundCommitteesForLevel(comp, lvl, activeRound);
         if (committees.length > 1) {
           const myCommittees = committees.filter(c => isEvaluatorInCommittee(c));
-          const pCommId = resolveParticipantCommitteeId(p, committees);
+          const pCommId = resolveRoundParticipantCommitteeId(
+            comp,
+            p,
+            committees,
+            activeRound
+          );
           if (myCommittees.length > 0) {
             return myCommittees.some(c => Number(c.id) === Number(pCommId));
           }
@@ -363,7 +385,7 @@ export default function EvaluatorDashboard({
         return true;
       })
       .sort((a, b) => compareArabicNames(a.name, b.name));
-  }, [allParticipants, assignedLevels, comp.levels, comp.evaluators, effectiveEvaluatorIds]);
+  }, [comp, allParticipants, assignedLevels, comp.levels, effectiveEvaluatorIds, activeRound]);
 
   // خريطة حالة التقييم المحفوظ محلياً (غير المعتمد بعد) لكل متسابق
   const participantDraftMap = useMemo(() => {
@@ -386,6 +408,7 @@ export default function EvaluatorDashboard({
         {
           evaluationsResetAt: comp.evaluationsResetAt,
           deletedEvalTombstones: comp.deletedEvalTombstones,
+          round: activeRound,
         }
       );
     }
@@ -397,25 +420,26 @@ export default function EvaluatorDashboard({
     comp.evaluationsResetAt,
     comp.deletedEvalTombstones,
     evaluator.id,
+    activeRound,
     selectedParticipantId,
     syncTick,
   ]);
 
-  // إحصائيات تقييم هذا المقيم
+  // إحصائيات تقييم هذا المقيم في التصفية النشطة
   const evaluatedByMeCount = useMemo(() => {
     return myLevelParticipants.filter(p =>
-      (comp.evaluations || []).some(
+      activeRoundEvaluations.some(
         ev =>
           Number(ev.participantId) === Number(p.id) &&
           effectiveEvaluatorIds.has(Number(ev.evaluatorId))
       )
     ).length;
-  }, [myLevelParticipants, comp.evaluations, effectiveEvaluatorIds]);
+  }, [myLevelParticipants, activeRoundEvaluations, effectiveEvaluatorIds]);
 
   // عدد الطلاب الذين تم تقييم بعض مقاطعهم أو كلها محلياً ولم يتم اعتماد التقييم بعد
   const inProgressForMeCount = useMemo(() => {
     return myLevelParticipants.filter(p => {
-      const hasMyEval = (comp.evaluations || []).some(
+      const hasMyEval = activeRoundEvaluations.some(
         ev =>
           Number(ev.participantId) === Number(p.id) &&
           effectiveEvaluatorIds.has(Number(ev.evaluatorId))
@@ -424,7 +448,7 @@ export default function EvaluatorDashboard({
       const draft = participantDraftMap[Number(p.id)];
       return Boolean(draft?.hasDraft);
     }).length;
-  }, [myLevelParticipants, comp.evaluations, effectiveEvaluatorIds, participantDraftMap]);
+  }, [myLevelParticipants, activeRoundEvaluations, effectiveEvaluatorIds, participantDraftMap]);
 
   const pendingForMeCount = myLevelParticipants.length - evaluatedByMeCount;
 
@@ -440,12 +464,12 @@ export default function EvaluatorDashboard({
 
       if (
         searchQuery.trim() &&
-        !p.name.toLowerCase().includes(searchQuery.trim().toLowerCase())
+        !matchesArabicSmartSearch(p.name, searchQuery)
       ) {
         return false;
       }
 
-      const hasMyEval = (comp.evaluations || []).some(
+      const hasMyEval = activeRoundEvaluations.some(
         ev =>
           Number(ev.participantId) === Number(p.id) &&
           effectiveEvaluatorIds.has(Number(ev.evaluatorId))
@@ -458,13 +482,19 @@ export default function EvaluatorDashboard({
       if (statusFilter === 'pending' && hasMyEval) return false;
 
       return true;
+    }).sort((a, b) => {
+      if (!searchQuery.trim()) return 0;
+      const diff =
+        scoreArabicSmartMatch(b.name, searchQuery) -
+        scoreArabicSmartMatch(a.name, searchQuery);
+      return diff !== 0 ? diff : compareArabicNames(a.name, b.name);
     });
   }, [
     myLevelParticipants,
     selectedLevelId,
     searchQuery,
     statusFilter,
-    comp.evaluations,
+    activeRoundEvaluations,
     effectiveEvaluatorIds,
     participantDraftMap,
   ]);
@@ -518,10 +548,11 @@ export default function EvaluatorDashboard({
     if (participant) {
       return (
         <ParticipantEvaluation
-          key={participant.id}
+          key={`${participant.id}_r${activeRound}`}
           comp={comp}
           evaluator={evaluator}
           participant={participant}
+          round={activeRound}
           onBack={() => setSelectedParticipantId(null)}
         />
       );
@@ -546,6 +577,23 @@ export default function EvaluatorDashboard({
       />
 
       <main className="p-2.5 sm:p-6 max-w-5xl mx-auto space-y-3.5 sm:space-y-5 w-full">
+        {/* شارة التصفية الثانية عند تفعيلها من قِبل المشرف */}
+        {activeRound === 2 && (
+          <div className="bg-gradient-to-l from-[#09152C] to-[#13325E] text-white border-2 border-amber-400 rounded-2xl p-3 sm:p-4 flex items-center justify-between gap-3 shadow-sm">
+            <div className="space-y-0.5">
+              <p className="text-xs sm:text-sm font-black text-amber-300">
+                التصفية الثانية مفعّلة حالياً (تم إيقاف التصفية الأولى تلقائياً)
+              </p>
+              <p className="text-[11px] font-bold text-blue-100 leading-relaxed">
+                تظهر أمامك الآن أسماء المتأهلين للتصفية الثانية فقط ضمن لجنتك، ويُحفظ تقييم التصفية الثانية بشكل مستقل تماماً عن التصفية الأولى.
+              </p>
+            </div>
+            <span className="px-3 py-1 rounded-full bg-amber-400 text-[#09152C] text-xs font-black shrink-0">
+              الجولة 2
+            </span>
+          </div>
+        )}
+
         {/* تنبيه التقييمات المعتمدة المحفوظة بانتظار عودة الإنترنت */}
         {pendingCloudEvals.length > 0 && (
           <div className="bg-amber-50 dark:bg-amber-950/60 border-2 border-amber-400 dark:border-amber-700 rounded-2xl p-3 sm:p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-xs">
@@ -674,7 +722,7 @@ export default function EvaluatorDashboard({
                 مستوياتك ولجانك المعتمدة من المشرف:
               </span>
               {assignedLevels.map(lvl => {
-                const lvlComms = resolveLevelCommittees(lvl, comp.evaluators || []);
+                const lvlComms = resolveRoundCommitteesForLevel(comp, lvl, activeRound);
                 const myComms = lvlComms.filter(c => isEvaluatorInCommittee(c));
                 const commLabel =
                   myComms.length > 0
@@ -838,27 +886,30 @@ export default function EvaluatorDashboard({
               const level = (comp.levels || []).find(
                 l => Number(l.id) === Number(p.levelId)
               );
-              const levelCommittees = resolveLevelCommittees(
+              const levelCommittees = resolveRoundCommitteesForLevel(
+                comp,
                 level,
-                comp.evaluators || []
+                activeRound
               );
-              const pCommitteeId = resolveParticipantCommitteeId(
+              const pCommitteeId = resolveRoundParticipantCommitteeId(
+                comp,
                 p,
-                levelCommittees
+                levelCommittees,
+                activeRound
               );
               const pCommittee = levelCommittees.find(
                 c => Number(c.id) === Number(pCommitteeId)
               );
 
-              // تقييم هذا المقيم تحديداً لهذا الطالب
-              const myEval = (comp.evaluations || []).find(
+              // تقييم هذا المقيم تحديداً لهذا الطالب في التصفية النشطة
+              const myEval = activeRoundEvaluations.find(
                 ev =>
                   Number(ev.participantId) === Number(p.id) &&
                   effectiveEvaluatorIds.has(Number(ev.evaluatorId))
               );
 
-              // جميع التقييمات المرصودة لهذا الطالب من كافة المقيمين
-              const allStudentEvals = (comp.evaluations || []).filter(
+              // جميع التقييمات المرصودة لهذا الطالب في التصفية النشطة
+              const allStudentEvals = activeRoundEvaluations.filter(
                 ev => Number(ev.participantId) === Number(p.id)
               );
 

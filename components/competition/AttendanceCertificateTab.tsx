@@ -63,6 +63,7 @@ import {
   buildCompetitionAttendanceCertUrl,
   generateLiveShareToken,
 } from '../../utils/liveShareUrl';
+import { matchesArabicSmartSearchAny } from '../../utils/juzUtils';
 import { safeLocalStorage } from '../../utils/storage';
 import { AttendanceCertificatePreview } from './AttendanceCertificatePreview';
 import { AttendanceCertificatePublicPage } from './AttendanceCertificatePublicPage';
@@ -185,7 +186,7 @@ export const AttendanceCertificateTab: React.FC<AttendanceCertificateTabProps> =
   const printedSet = useMemo(() => new Set(printedIds), [printedIds]);
 
   const filteredEntries = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = searchQuery.trim();
     return evaluatedEntries.filter(entry => {
       const pid = Number(entry.participant.id);
       if (
@@ -213,13 +214,16 @@ export const AttendanceCertificateTab: React.FC<AttendanceCertificateTabProps> =
         return false;
       }
       if (!q) return true;
-      return (
-        entry.participant.name.toLowerCase().includes(q) ||
-        entry.levelName.toLowerCase().includes(q) ||
-        entry.committeeName.toLowerCase().includes(q) ||
-        entry.wilayat.toLowerCase().includes(q) ||
-        entry.civilId.toLowerCase().includes(q) ||
-        entry.requestNumber.toLowerCase().includes(q)
+      return matchesArabicSmartSearchAny(
+        [
+          entry.participant.name,
+          entry.levelName,
+          entry.committeeName,
+          entry.wilayat,
+          entry.civilId,
+          entry.requestNumber,
+        ],
+        q
       );
     });
   }, [

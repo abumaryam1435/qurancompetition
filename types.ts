@@ -98,6 +98,30 @@ export interface CompetitionSegmentEvaluation {
   isUnmemorized?: boolean;
 }
 
+export type CompetitionRound = 1 | 2;
+
+export interface Round2LevelSettings {
+  topCount: number;
+  minScorePercent?: number;
+  excludeWeak?: boolean;
+  qualifiedParticipantIds: number[];
+  excludedParticipantIds?: number[];
+  includedParticipantIds?: number[];
+  committeeMode: 'same' | 'merged' | 'custom';
+  committees?: CompetitionCommittee[];
+  participantCommitteeMap?: Record<string, number>;
+}
+
+export interface CompetitionRound2Config {
+  enabled: boolean;
+  defaultTopCount?: number;
+  defaultMinScorePercent?: number;
+  defaultExcludeWeak?: boolean;
+  levelConfigs: Record<string, Round2LevelSettings>;
+  activatedAt?: number;
+  updatedAt?: number;
+}
+
 export interface CompetitionEvaluation {
   id: number;
   participantId: number;
@@ -109,6 +133,7 @@ export interface CompetitionEvaluation {
   timestamp: number;
   notes?: string;
   isUnmemorized?: boolean;
+  round?: CompetitionRound;
 }
 
 export type PassageSelectionMode = 'random' | 'international' | 'manual';
@@ -191,6 +216,8 @@ export interface Competition {
   attendanceCertificate?: CompetitionAttendanceCertificateConfig;
   evaluationsResetAt?: number;
   deletedEvalTombstones?: Record<string, number>;
+  activeRound?: CompetitionRound;
+  round2Config?: CompetitionRound2Config;
 }
 
 export interface FullBackupData {

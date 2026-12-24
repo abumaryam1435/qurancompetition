@@ -104,6 +104,145 @@ function findSheet(wb: XLSX.WorkBook, patterns: (string | RegExp)[]): XLSX.WorkS
   return null;
 }
 
+export interface BackupValidationSummary {
+  competitionsCount: number;
+  levelsCount: number;
+  committeesCount: number;
+  evaluatorsCount: number;
+  globalEvaluatorsCount: number;
+  participantsCount: number;
+  evaluationsCount: number;
+}
+
+export function computeBackupSummary(backup: FullBackupData): BackupValidationSummary {
+  const comps = Array.isArray(backup.competitions) ? backup.competitions : [];
+  return {
+    competitionsCount: comps.length,
+    levelsCount: comps.reduce((s, c) => s + (Array.isArray(c.levels) ? c.levels.length : 0), 0),
+    committeesCount: comps.reduce(
+      (s, c) =>
+        s +
+        (Array.isArray(c.levels)
+          ? c.levels.reduce(
+              (ls, l) => ls + (Array.isArray(l.committees) ? l.committees.length : 0),
+              0
+            )
+          : 0),
+      0
+    ),
+    evaluatorsCount: comps.reduce(
+      (s, c) => s + (Array.isArray(c.evaluators) ? c.evaluators.length : 0),
+      0
+    ),
+    globalEvaluatorsCount: Array.isArray(backup.globalEvaluators)
+      ? backup.globalEvaluators.length
+      : 0,
+    participantsCount: comps.reduce(
+      (s, c) => s + (Array.isArray(c.participants) ? c.participants.length : 0),
+      0
+    ),
+    evaluationsCount: comps.reduce(
+      (s, c) => s + (Array.isArray(c.evaluations) ? c.evaluations.length : 0),
+      0
+    ),
+  };
+}
+
+/**
+ * التحقق الصارم من سلامة هيكل النسخة الاحتياطية وتنظيفها ومنع تكرار المعرفات أو التقييمات
+ */
+export function validateAndNormalizeBackupPayload(parsed: any): FullBackupData {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('بنية ملف النسخة الاحتياطية غير صالحة (يجب أن يكون كائن بيانات صحيح).');
+  }
+  if (!Array.isArray(parsed.competitions)) {
+    throw new Error('ملف النسخة الاحتياطية لا يحتوي على قائمة المسابقات (competitions).');
+  }
+
+  const seenCompIds = new Set<string>();
+  const normalizedComps: Competition[] = parsed.competitions.map((raw: any, idx: number) => {
+    if (!raw || typeof raw !== 'object') {
+      throw new Error(`يوجد سجل مسابقة غير صالح في الموضع رقم ${idx + 1}.`);
+    }
+    const name = String(raw.name || '').trim();
+    if (!name) {
+      throw new Error(`المسابقة رقم ${idx + 1} لا تحتوي على اسم.`);
+    }
+    let id = String(raw.id || `comp_${Date.now()}_${idx}`).trim();
+    if (!id) id = `comp_${Date.now()}_${idx}`;
+    while (seenCompIds.has(id)) {
+      id = `${id}_${idx + 1}`;
+    }
+    seenCompIds.add(id);
+
+    const levels = Array.isArray(raw.levels) ? raw.levels.filter((l: any) => l && typeof l === 'object') : [];
+    const evaluators = Array.isArray(raw.evaluators)
+      ? raw.evaluators.filter((e: any) => e && typeof e === 'object')
+      : [];
+    const participants = Array.isArray(raw.participants)
+      ? raw.participants.filter((p: any) => p && typeof p === 'object')
+      : [];
+
+    // منع تكرار التقييمات لنفس (المقيم + المتسابق) مع الاحتفاظ بالأحدث زمناً
+    const evalsByPair = new Map<string, any>();
+    const rawEvaluations = Array.isArray(raw.evaluations) ? raw.evaluations : [];
+    rawEvaluations.forEach((ev: any) => {
+      if (!ev || typeof ev !== 'object') return;
+      const pId = Number(ev.participantId || 0);
+      const eId = Number(ev.evaluatorId || 0);
+      if (pId <= 0 && !ev.participantName) return;
+      const pairKey = `${eId}_${pId}`;
+      const prev = evalsByPair.get(pairKey);
+      if (!prev || Number(ev.timestamp || 0) >= Number(prev.timestamp || 0)) {
+        evalsByPair.set(pairKey, {
+          ...ev,
+          segments: Array.isArray(ev.segments) ? ev.segments : [],
+        });
+      }
+    });
+
+    return {
+      ...raw,
+      id,
+      name,
+      levels,
+      evaluators,
+      participants,
+      evaluations: Array.from(evalsByPair.values()),
+      errors: Array.isArray(raw.errors) ? raw.errors : [],
+      errorCategories: Array.isArray(raw.errorCategories) ? raw.errorCategories : [],
+      manualPassages: Array.isArray(raw.manualPassages) ? raw.manualPassages : [],
+    } as Competition;
+  });
+
+  return {
+    version: typeof parsed.version === 'string' ? parsed.version : '3.0-validated',
+    exportedAt: typeof parsed.exportedAt === 'string' ? parsed.exportedAt : undefined,
+    appName: typeof parsed.appName === 'string' ? parsed.appName : undefined,
+    customLogo: parsed.customLogo !== undefined ? parsed.customLogo : null,
+    supervisorPassword:
+      typeof parsed.supervisorPassword === 'string' ? parsed.supervisorPassword : undefined,
+    activeCompetitionId:
+      parsed.activeCompetitionId !== undefined ? parsed.activeCompetitionId : null,
+    setupPdfColumns:
+      parsed.setupPdfColumns && typeof parsed.setupPdfColumns === 'object'
+        ? parsed.setupPdfColumns
+        : undefined,
+    darkMode: typeof parsed.darkMode === 'boolean' ? parsed.darkMode : undefined,
+    backupSummary:
+      parsed.backupSummary && typeof parsed.backupSummary === 'object'
+        ? parsed.backupSummary
+        : undefined,
+    competitions: normalizedComps,
+    globalEvaluators: Array.isArray(parsed.globalEvaluators)
+      ? parsed.globalEvaluators.filter((g: any) => g && typeof g === 'object')
+      : [],
+    users: Array.isArray(parsed.users)
+      ? parsed.users.filter((u: any) => u && typeof u === 'object')
+      : [],
+  };
+}
+
 /**
  * استيراد واستعادة النسخة الاحتياطية الكاملة من ملف إكسل (.xlsx / .xls)
  * يدعم كلاً من:
@@ -133,9 +272,7 @@ export async function importFullBackupFromExcel(
       }
       if (assembled.trim().startsWith('{')) {
         const parsed = JSON.parse(assembled);
-        if (Array.isArray(parsed.competitions) && parsed.competitions.length > 0) {
-          return parsed as FullBackupData;
-        }
+        return validateAndNormalizeBackupPayload(parsed);
       }
     } catch (err) {
       console.warn('تعذر قراءة الورقة التقنية، سيتم الانتقال للتحليل الذكي لأوراق العمل:', err);
@@ -209,6 +346,16 @@ export async function importFullBackupFromExcel(
     });
   }
 
+  // روابط مؤقتة لربط رؤساء المستويات ورؤساء وأعضاء اللجان بعد قراءة ورقة المقيمين
+  const pendingLevelHeads: { compName: string; lvlName: string; headName: string }[] = [];
+  const pendingCommitteeLinks: {
+    compName: string;
+    lvlName: string;
+    commName: string;
+    headName: string;
+    memberNames: string[];
+  }[] = [];
+
   // ب. قراءة ورقة "المستويات واللجان"
   const levelsWs = findSheet(wb, ['المستويات واللجان', 'المستويات', 'اللجان']);
   if (levelsWs) {
@@ -235,6 +382,11 @@ export async function importFullBackupFromExcel(
         comp.levels.push(lvl);
       }
 
+      const levelHeadRaw = String(row['رئيس المستوى'] || '').trim();
+      if (levelHeadRaw && levelHeadRaw !== '-') {
+        pendingLevelHeads.push({ compName: comp.name, lvlName, headName: levelHeadRaw });
+      }
+
       const commName = String(row['اسم اللجنة'] || '').trim();
       if (commName && commName !== '-' && !commName.includes('بدون تقسيم')) {
         lvl.committees = lvl.committees || [];
@@ -246,6 +398,24 @@ export async function importFullBackupFromExcel(
             evaluatorIds: [],
           };
           lvl.committees.push(cm);
+        }
+        const commHeadRaw = String(row['رئيس اللجنة'] || '').trim();
+        const commMembersRaw = String(row['مقيمو اللجنة'] || '').trim();
+        const memberNames =
+          commMembersRaw && commMembersRaw !== '-'
+            ? commMembersRaw
+                .split(/[،,]/)
+                .map(s => s.trim())
+                .filter(s => s && s !== '-')
+            : [];
+        if ((commHeadRaw && commHeadRaw !== '-') || memberNames.length > 0) {
+          pendingCommitteeLinks.push({
+            compName: comp.name,
+            lvlName,
+            commName,
+            headName: commHeadRaw !== '-' ? commHeadRaw : '',
+            memberNames,
+          });
         }
       }
     });
@@ -322,6 +492,32 @@ export async function importFullBackupFromExcel(
       }
     });
   }
+
+  // ربط رؤساء المستويات ورؤساء وأعضاء اللجان بأسماء المقيمين المستوردة
+  pendingLevelHeads.forEach(({ compName, lvlName, headName }) => {
+    const comp = compsMap.get(compName);
+    const lvl = comp?.levels.find(l => l.name === lvlName);
+    const headEv = comp?.evaluators.find(e => e.name === headName);
+    if (lvl && headEv) {
+      lvl.headEvaluatorId = headEv.id;
+    }
+  });
+  pendingCommitteeLinks.forEach(({ compName, lvlName, commName, headName, memberNames }) => {
+    const comp = compsMap.get(compName);
+    const lvl = comp?.levels.find(l => l.name === lvlName);
+    const cm = lvl?.committees?.find(c => c.name === commName);
+    if (!comp || !cm) return;
+    if (headName) {
+      const headEv = comp.evaluators.find(e => e.name === headName);
+      if (headEv) cm.headEvaluatorId = headEv.id;
+    }
+    memberNames.forEach(name => {
+      const memberEv = comp.evaluators.find(e => e.name === name);
+      if (memberEv && !cm.evaluatorIds.includes(memberEv.id)) {
+        cm.evaluatorIds.push(memberEv.id);
+      }
+    });
+  });
 
   // د. قراءة ورقة "المتسابقون"
   const partWs = findSheet(wb, ['المتسابقون', 'المتسابقين', 'المشاركون', 'المشاركين']);
@@ -430,20 +626,23 @@ export async function importFullBackupFromExcel(
         comp.evaluators.push(matchedEv);
       }
 
-      // استخراج درجات المقاطع
+      // استخراج درجات المقاطع (تخطي الخلايا الفارغة أو '-')
       const segments: any[] = [];
       Object.keys(row).forEach(k => {
         const segMatch = k.match(/تقييم:\s*م(\d+)/i) || k.match(/^م(\d+)$/i);
         if (segMatch && segMatch[1]) {
           const segNum = Number(segMatch[1]);
           const rawScore = row[k];
-          const scoreNum = Number(rawScore);
-          const isSegUnmemorized = String(rawScore).includes('غير حافظ') || rawScore === '0' || rawScore === 0;
+          const rawStr = rawScore !== undefined && rawScore !== null ? String(rawScore).trim() : '';
+          if (!rawStr || rawStr === '-') return;
+          const isSegUnmemorized = rawStr.includes('غير حافظ');
+          const scoreNum = Number(rawStr);
+          if (!isSegUnmemorized && !Number.isFinite(scoreNum)) return;
           segments.push({
             segmentNumber: segNum,
-            score: Number.isFinite(scoreNum) ? scoreNum : 0,
+            score: isSegUnmemorized ? 0 : scoreNum,
             errorsCount: {},
-            isUnmemorized: isSegUnmemorized && String(row['حالة الحفظ'] || '').includes('غير حافظ'),
+            isUnmemorized: isSegUnmemorized,
           });
         }
       });
@@ -517,10 +716,10 @@ export async function importFullBackupFromExcel(
     );
   }
 
-  // تحديد المسابقة النشطة تلقائياً
+  // تحديد المسابقة النشطة تلقائياً والتحقق النهائي من صحة البيانات
   const activeComp = parsedComps.find(c => c.isActive) || parsedComps[0];
 
-  return {
+  return validateAndNormalizeBackupPayload({
     version: '3.0-excel-restored',
     exportedAt: new Date().toISOString(),
     competitions: parsedComps,
@@ -528,5 +727,5 @@ export async function importFullBackupFromExcel(
     users,
     customLogo: null,
     activeCompetitionId: activeComp ? activeComp.id : null,
-  };
+  });
 }

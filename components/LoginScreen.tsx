@@ -11,7 +11,7 @@ import Logo from './Logo';
 import { OfficialBannerCrestsBand } from './competition/EvaluatorReportHeader';
 import MobileInstallModal from './MobileInstallModal';
 import { usePWAInstall } from '../utils/usePWAInstall';
-import { compareArabicNames } from '../utils/juzUtils';
+import { compareArabicNames, matchesArabicSmartSearchAny } from '../utils/juzUtils';
 import { Download, Smartphone, Trophy, ShieldCheck, Search, ArrowRight, Eye, EyeOff, CheckCircle2 } from 'lucide-react';
 
 const REMEMBERED_EVALUATOR_PINS_KEY = 'competitionRememberedEvaluatorPins';
@@ -108,10 +108,9 @@ const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin }) => {
   }, [context?.competitions]);
 
   const filteredEvaluators = useMemo(() => {
-    if (!evaluatorSearchTerm) return allEvaluators;
+    if (!evaluatorSearchTerm.trim()) return allEvaluators;
     return allEvaluators.filter(e =>
-      e.name.toLowerCase().includes(evaluatorSearchTerm.toLowerCase()) ||
-      e.competitionName.toLowerCase().includes(evaluatorSearchTerm.toLowerCase())
+      matchesArabicSmartSearchAny([e.name, e.competitionName], evaluatorSearchTerm)
     );
   }, [allEvaluators, evaluatorSearchTerm]);
 
